@@ -2,7 +2,7 @@
 
 from itertools import islice
 
-from agent.tools.analysis.figure_fonts import save_figure
+from agent.tools.analysis.figure_fonts import save_pair
 
 
 PLOTS = {'gwas-fold-enrichment': 'GWAS fold enrichment by original interval population',
@@ -13,8 +13,7 @@ PLOTS = {'gwas-fold-enrichment': 'GWAS fold enrichment by original interval popu
 def save(fig, destination):
     from matplotlib import pyplot as plt
 
-    for extension in ('png', 'pdf'):
-        save_figure(fig, destination.with_suffix('.' + extension), dpi=180, bbox_inches='tight')
+    save_pair(fig, destination, dpi=180, pdf_dpi=180)
     plt.close(fig)
 
 

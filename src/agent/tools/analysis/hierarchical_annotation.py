@@ -630,24 +630,36 @@ def summary(hierarchy):
         inherited_label_cells=inherited, branch_summary=rows, branches_omitted=max(0,len(branches)-len(rows)))
 
 
-def presentation_data(path, sha, *, level=None):
+def presentation_data(path, sha, *, level=None, marker_only=False, before=None):
     """Bounded activity columns from accepted evidence; no tests, rankings or fitting."""
     from collections import Counter
-    import anndata as ad
-    from agent.tools._file_identity import checked_file
+    from anndata.io import sparse_dataset
+    from .categorical import selected_observations
+    from .peak_h5ad import _axis_names
+    from agent.tools._file_identity import checked_file, snapshot, snapshots
+    if before is not None:
+        before[str(path)] = snapshot(path)
     manifest, actual = publication.load(path, sha)
     pins = {Path(p['path']).name:p for p in manifest['files']}
+    if before is not None:
+        before.update(snapshots(p['path'] for p in pins.values() if p['path'] not in before))
     checked_file(pins['annotated.h5ad']['path'], pins['annotated.h5ad']['sha256'])
     hierarchy = read_evidence(pins['hierarchy.json']['path'],pins['hierarchy.json']['sha256'])
     annotations = read_evidence(pins['annotations.json']['path'],pins['annotations.json']['sha256'])
-    with h5py.File(pins['annotated.h5ad']['path'], 'r') as f:
-        obs = read_elem(f['obs'])
     reached = max((r['level'] for r in hierarchy['branches']),default=0)
     if level is not None and (type(level) is not int or not 1 <= level <= reached):
         raise ValueError('Select a hierarchy level actually reached')
     label_column = 'cell_type_final' if level is None else 'cell_type_level_' + str(level)
     branch_column = 'annotation_branch_id' if level is None else 'annotation_branch_level_' + str(level)
-    labels = [None if pd.isna(x) else str(x) for x in obs[label_column]]
+    status_column = 'annotation_resolution' if 'identity_reference' in hierarchy else 'annotation_status'
+    label_fields = ['cell_type_final', *(f'cell_type_level_{i}' for i in range(1, reached + 1))]
+    with h5py.File(pins['annotated.h5ad']['path'], 'r') as f:
+        fields = [branch_column]
+        if not marker_only:
+            fields.extend(label_fields)
+            fields.extend(k for k in ('annotation_branch_id', status_column, 'annotation_status', 'annotation_relation')
+                          if k in f['obs'])
+        obs = selected_observations(f, fields)
     groups = [None if pd.isna(x) else str(x) for x in obs[branch_column]]
     group_order = list(dict.fromkeys(g for g in groups if g is not None))[:30]
     selected, genes = [], []
@@ -678,13 +690,14 @@ def presentation_data(path, sha, *, level=None):
                 selected.append(dict(group=row['branch_id'],gene=gene,round=row['annotation_round'],
                     native_cluster=row['cluster']))
     activity = hierarchy['input_results'][-1]
+    if before is not None:
+        before.setdefault(activity['matrix_path'], snapshot(activity['matrix_path']))
     checked_file(activity['matrix_path'],activity['matrix_sha256'])
-    matrix = ad.read_h5ad(activity['matrix_path'], backed='r')
-    try:
+    with h5py.File(activity['matrix_path'], 'r') as handle:
         # Coordinator/marker handoff proved source correspondence; keep its exact order.
-        if matrix.obs_names.tolist() != obs.index.tolist():
+        if not obs.index.equals(pd.Index(_axis_names(handle, 'obs'))):
             raise AuthorityError('Accepted activity axis differs from the original ordered cell axis')
-        feature_names = matrix.var_names.tolist()
+        feature_names = _axis_names(handle, 'var').tolist()
         feature_counts = Counter(feature_names)
         ambiguous = [g for g in genes if feature_counts[g] > 1]
         genes = [g for g in genes if feature_counts[g]==1]
@@ -692,22 +705,37 @@ def presentation_data(path, sha, *, level=None):
         # AnnData label indexing requires the entire axis to be unique. The
         # selected names already have exactly one source column; use its position.
         positions = [feature_names.index(g) for g in genes]
-        values = matrix[:,positions].X if genes else np.empty((len(obs),0))
-        if hasattr(values,'toarray'): values=values.toarray()
-        values=np.asarray(values,dtype=float)
-    finally:
-        matrix.file.close()
+        values = np.empty((len(obs), len(positions)), dtype=float)
+        if positions:
+            node = handle['X']
+            if isinstance(node, h5py.Group):
+                matrix = sparse_dataset(node)
+                if matrix.format == 'csc':
+                    values[:] = matrix[:, positions].toarray()
+                else:
+                    for start in range(0, len(obs), 4096):
+                        rows = slice(start, start+4096)
+                        values[rows] = matrix[rows, :][:, positions].toarray()
+            else:
+                for j, i in enumerate(positions):
+                    values[:, j] = node[:, i]
+    activity_data = dict(cells=obs.index.tolist(), genes=genes, per_cell_activity=values,
+        selected_marker_sources=selected, ambiguous_marker_names=ambiguous,
+        measurement='Accepted Gene Activity X; accessibility-derived, not measured RNA expression',
+        source_sha256=hierarchy['source']['sha256'],
+        sources=[dict(path=str(path), sha256=actual), *pins.values(),
+                 dict(path=activity['matrix_path'], sha256=activity['matrix_sha256'])])
+    if marker_only:
+        return activity_data
+    labels = [None if pd.isna(x) else str(x) for x in obs[label_column]]
     mean, fraction = [], []
     for group in group_order:
         rows = values[np.asarray([g==group for g in groups])]
         mean.append(rows.mean(axis=0).tolist());fraction.append((rows>0).mean(axis=0).tolist())
     counts=Counter(labels)
-    status_column = 'annotation_resolution' if 'identity_reference' in hierarchy else 'annotation_status'
     statuses = obs[status_column] if status_column in obs else ()
     status_cells = Counter(statuses)
     status_populations = Counter(status for _,status in dict.fromkeys(zip(obs['annotation_branch_id'],statuses)))
-    sources=[dict(path=str(path),sha256=actual),*pins.values(),
-        dict(path=activity['matrix_path'],sha256=activity['matrix_sha256'])]
     branch_views = []
     for row in hierarchy['branches']:
         annotation = row.get('annotation')
@@ -715,24 +743,20 @@ def presentation_data(path, sha, *, level=None):
         label = annotation['preferred'][0]['cell_name'] if status == 'assigned' else None
         branch_views.append(dict({k: row[k] for k in ('branch_id','parent','level','n_cells','stopping_reason')},
                                  label=label, status=status))
-    return dict(cells=obs.index.tolist(),labels=labels,groups=groups,group_order=group_order,
+    return dict(activity_data, labels=labels, groups=groups, group_order=group_order,
         group_counts=[groups.count(g) for g in group_order],groups_omitted=max(0,len(set(groups)-{None})-len(group_order)),
-        genes=genes,mean_activity=mean,fraction_positive=fraction,per_cell_activity=values.tolist(),
-        selected_marker_sources=selected,marker_selection=(
+        mean_activity=mean, fraction_positive=fraction, level_labels={k:obs[k] for k in label_fields},
+        marker_selection=(
             'Up to two measured signature markers per displayed AGCELL identity, ordered by distinct publication count and feature position.'
             if 'marker_reference' in hierarchy else 'First two directional V2 markers per displayed branch ordered by AUROC; at most 12 genes and 30 branches.' if 'identity_reference' in hierarchy else 'First two positive accepted native markers per displayed branch in recorded rank order; at most 12 distinct genes and 30 branches.'),
-        ambiguous_marker_names=ambiguous,
-        measurement='Accepted Gene Activity X; accessibility-derived, not measured RNA expression',
         composition=[dict(label=k,n_cells=v) for k,v in counts.items()],
-        palette_labels=sorted({str(value) for column in ['cell_type_final',
-            *['cell_type_level_' + str(i) for i in range(1, reached + 1)]]
+        palette_labels=sorted({str(value) for column in label_fields
             for value in obs[column] if pd.notna(value)}),
         population_summary=[dict(status=status, cells=status_cells[status], populations=status_populations[status])
             for status in (('Fine','Broad','Unknown','unassigned') if status_column=='annotation_resolution' else ('assigned','ambiguous','unresolved','insufficient_evidence','unassigned'))] if status_cells else [],
         inherited_label_cells=int(obs['annotation_relation'].isin(['inherited','parent_child_conflict']).sum()) if 'annotation_relation' in obs else int(sum(pd.notna(label) and status != 'assigned'
             for label, status in zip(obs['cell_type_final'], obs['annotation_status']))) if 'annotation_status' in obs else 0,
-        source_sha256=hierarchy['source']['sha256'],
-        sources=sources,level=level,levels_reached=reached,
+        level=level,levels_reached=reached,
         coordinate_source_sha256s=[hierarchy['source']['sha256'],*(r['matrix_sha256'] for r in hierarchy['input_results'][:-1])],
         group_labels={row['branch_id']: row['label'] or row['status'].replace('_', ' ').capitalize()
                       for row in branch_views if row['branch_id'] in group_order},

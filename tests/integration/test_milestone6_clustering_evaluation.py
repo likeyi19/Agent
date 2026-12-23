@@ -56,11 +56,15 @@ def _artifacts(tmp_path: Path) -> tuple[Path, Path, tuple[str, ...]]:
     return reference_path, analysis_path, ids
 
 
+@pytest.mark.parametrize('settings,expected', [({}, 2), ({'plot_umap':False}, 1), ({'plot':False}, 0)])
 def test_real_evaluation_through_registry_verifier_and_durable_runtime(
-    tmp_path: Path,
+    tmp_path: Path, settings, expected,
 ) -> None:
     reference_path, analysis_path, ids = _artifacts(tmp_path)
     output_dir = tmp_path / "outputs"
+    analysis = ad.read_h5ad(analysis_path)
+    analysis.obsm['X_umap'] = np.arange(16).reshape(8, 2)
+    analysis.write_h5ad(analysis_path)
     plan = AgentPlan(
         "milestone6-2-real",
         "request-1",
@@ -74,16 +78,17 @@ def test_real_evaluation_through_registry_verifier_and_durable_runtime(
                     "analysis_path": str(analysis_path),
                     "reference_h5ad_path": StepOutputRef("inspect", "input_path"),
                     "label_key": "celltype",
-                    "output_dir": str(output_dir),
+                    "output_dir": str(output_dir), **settings,
                 },
                 ("inspect",),
             ),
         ),
     )
+    store = FileRunStore(tmp_path / "store")
     runtime = AgentRuntime(
         planner=FixedPlanner(plan),
         registry=build_default_tool_registry(),
-        run_store=FileRunStore(tmp_path / "store"),
+        run_store=store,
     )
     result = runtime.run(AgentRequest("request-1", "evaluate clustering", {}))
     assert result.status is RunStatus.SUCCEEDED
@@ -98,6 +103,26 @@ def test_real_evaluation_through_registry_verifier_and_durable_runtime(
     assert report["validation"] == {"cell_order_preserved": True, "finite": True}
     assert set(report["metrics"]) == {"nmi", "ari", "ami", "homogeneity"}
     json.dumps(result.to_dict(), allow_nan=False)
+    from agent.report.evidence import build_analysis_evidence
+    from agent.report.visualization import _verified_evidence_snapshot, _publish_visualizations
+    registry = build_default_tool_registry()
+    evidence = build_analysis_evidence(result, tmp_path/'evidence', registry=registry)
+    snapshot = _verified_evidence_snapshot(result, evidence, registry)
+    _publish_visualizations(snapshot, tmp_path/'views', True)
+    assert len(list((tmp_path/'views').rglob('*.png'))) == expected
+    from agent.application.result_reading import evaluation_plots, _coordinate_input
+    from agent.orchestration.prior_outputs import accepted_step_digest
+    from types import SimpleNamespace
+    sessions = SimpleNamespace(_application=SimpleNamespace(run_store=store))
+    selected = dict(run_id=result.run_id, step_id='evaluate', output_key='report_path',
+                    accepted_step_sha256=accepted_step_digest(evaluation))
+    (panel,), files = evaluation_plots(sessions, selected, ['clustering-metrics'])
+    assert not files and panel.figure_kind == 'clustering-metrics'
+    if payload.get('layout_path'):
+        from agent.tools._file_identity import file_sha256
+        _, xy, identity, *_ = _coordinate_input(sessions, selected)
+        assert identity['source_sha256'] == file_sha256(payload['analysis_path'])
+        np.testing.assert_array_equal(xy, analysis.obsm['X_umap'])
 
 
 

@@ -21,7 +21,8 @@ from agent.tools._native_process import call
 from agent.tools.data.authority_context import owned_verification
 from agent.tools.models import epizoo_sequence as native
 
-from agent.tools.analysis.figure_fonts import save_figure
+from agent.tools.analysis.figure_fonts import save_figure, optional_plot
+from .sequence_reference import assembly_labels_match
 from . import epizoo_sequence_inputs as inputs, sequence_prediction as shared
 
 TRAIN = 'train_regulatory_sequence_model'
@@ -58,7 +59,7 @@ PUBLICATIONS = {
                   'window-orientations.npz'),
                  (('sequences', 'sequences.fasta'), ('scores', 'accessibility.tsv'), ('track', 'genomic-track.tsv'))),
     EVAL_KIND: (shared.EVALUATE, 'epizoo-sequence-evaluation.v1',
-                ('epizoo-metrics.json', 'matched-accessibility.tsv', 'evaluation.png'),
+                ('epizoo-metrics.json', 'matched-accessibility.tsv'),
                 (('metrics', 'epizoo-metrics.json'),)),
 }
 
@@ -218,7 +219,7 @@ def table(path, columns, rows):
 
 
 def _output(args, execution_identity, kind, operation):
-    if kind not in (PREDICT_KIND, TRACK_KIND) or args.get('plot'):
+    if kind == TRAIN_KIND:
         from matplotlib import use
         use('Agg')
     start = time.monotonic()
@@ -238,6 +239,8 @@ def _output(args, execution_identity, kind, operation):
         provenance['runtime'] = dict(completion='succeeded', seconds=elapsed)
         if kind == TRAIN_KIND:
             summary['runtime_seconds'] = elapsed
+        if kind == EVAL_KIND:
+            summary['n_figures'] = int((stage/'evaluation.png').exists())
         names = definition['names'] + shared.sequence_figure_names(kind, summary)
         for name in names:
             os.link(stage / name, root / name)
@@ -600,13 +603,14 @@ def _predict(args, stage):
             group, metadata['measurement'], float(score))
            for row, values in zip(rows, scores) for group, score in zip(groups, values)))
     if args.get('plot'):
-        _plot_prediction(stage, groups, rows, scores, track)
+        with optional_plot(stage):
+            _plot_prediction(stage, groups, rows, scores, track)
     # Original reference identity is independent of the fixed model cell context.
     queried = None
     if reference:
         from .sequence_reference import genome_species_names
 
-        if args.get('assembly', reference['assembly']) != reference['assembly']:
+        if not assembly_labels_match((args.get('assembly', reference['assembly']), reference['assembly'])):
             raise ValueError('Declared DNA assembly differs from the exact accepted reference')
         if args.get('species') and args['species'] not in genome_species_names(reference['species']):
             raise ValueError('Declared DNA species differs from the exact accepted reference')
@@ -632,7 +636,7 @@ def _predict(args, stage):
                  batch_size=batch_size, device=device, use_amp=use_amp,
                  cuda_peak_allocated_bytes=torch.cuda.max_memory_allocated(device) if device.startswith('cuda') else None,
                  genomic_track=track_settings))
-    result = dict(n_sequences=len(rows), n_conditions=len(groups), n_figures=int(bool(args.get('plot'))), conditions=groups,
+    result = dict(n_sequences=len(rows), n_conditions=len(groups), n_figures=int((stage/'accessibility.png').exists()), conditions=groups,
                   model_family='EpiZooSeq', cell_context_species=metadata['cell_context_species'],
                   query_species=None if queried is None else queried['species'],
                   query_assembly=None if queried is None else queried['assembly'],
@@ -713,7 +717,8 @@ def _h5ad_observations(args, path, rows, query, measurement):
             raise ValueError('Observed feature identities must be unique')
         source_assembly = source.uns.get('assembly')
         observed_assembly = args.get('observed_assembly') or source_assembly
-        if not query or observed_assembly != query['assembly'] or (source_assembly and observed_assembly != source_assembly):
+        if not query or not observed_assembly or not assembly_labels_match((
+                observed_assembly, query['assembly'], source_assembly or observed_assembly)):
             raise ValueError('Declare the matching assembly of the observed matrix')
         source_measurement = source.uns.get('matrix_semantics')
         declared = args.get('observed_measurement') or source_measurement
@@ -760,7 +765,6 @@ def _h5ad_observations(args, path, rows, query, measurement):
 
 
 def _evaluate_track(args, stage, base, parent, prediction, path, bigwig):
-    from matplotlib.figure import Figure
     from epizoo.inference.track import compare_genomic_track, read_genomic_bigwig
 
     assembly = parent['provenance']['reference']['assembly']
@@ -772,26 +776,29 @@ def _evaluate_track(args, stage, base, parent, prediction, path, bigwig):
     if bigwig:
         group = args.get('observed_group') or (groups[0] if len(groups) == 1 else None)
         observed_measurement = args.get('observed_measurement')
-        if group not in group_indices or not observed_measurement or args.get('observed_assembly') != assembly:
+        if group not in group_indices or not observed_measurement or not assembly_labels_match((args.get('observed_assembly'), assembly)):
             raise ValueError('Declare the BigWig assembly, measured signal and corresponding model group')
         observed = read_genomic_bigwig(path, chrom, start, end)
         matched = {group: (positions, observed, observed_measurement)}
         missing_policy = 'BigWig positions without stored values are zero, as in Figure 6e–f'
     else:
         by_group = {}
+        assemblies = {assembly}
         with open(path, encoding='utf-8', newline='') as stream:
             for row in csv.DictReader(stream, delimiter='\t'):
                 coordinate = int(row['position'])
                 group = row.get('condition') or args.get('observed_group')
                 measurement = row.get('measurement') or args.get('observed_measurement')
                 if (group not in group_indices or not measurement or row.get('chrom') != chrom
-                        or (row.get('assembly') or args.get('observed_assembly')) != assembly
                         or not start <= coordinate < end):
                     raise ValueError('Match the observed position, assembly, group and measurement to the accepted track')
+                assemblies.add(row.get("assembly") or args.get("observed_assembly"))
                 values, label = by_group.setdefault(group, ({}, measurement))
                 if label != measurement or coordinate in values:
                     raise ValueError('Supply one observed signal per group and position in a consistent measurement')
                 values[coordinate] = float(row['value'])
+        if not assembly_labels_match(assemblies):
+            raise ValueError('Match the observed assembly to the accepted track')
         matched = {group: (np.array(sorted(values)), np.array([values[pos] for pos in sorted(values)]), label)
                    for group, (values, label) in by_group.items()}
         missing_policy = 'Use only explicitly matched TSV positions'
@@ -799,20 +806,16 @@ def _evaluate_track(args, stage, base, parent, prediction, path, bigwig):
         raise ValueError('Supply observed genomic positions for the accepted track')
 
     metrics, rows = [], []
-    fig = Figure(figsize=(10, 3 * len(matched)), layout='constrained')
-    for ax, (group, (coordinates, observed, measurement)) in zip(fig.subplots(len(matched), 1, squeeze=False).flat, matched.items()):
+    for group, (coordinates, observed, measurement) in matched.items():
         predicted = scores[coordinates - start, group_indices[group]]
         stats = compare_genomic_track(predicted, observed)
         metrics.append(dict(group=group, observed_measurement=measurement, **stats))
-        rows.append(zip(repeat(chrom), coordinates, repeat(group), observed, predicted))
-        ax.plot(coordinates, predicted, label='Predicted')
-        observed_axis = ax.twinx()
-        observed_axis.plot(coordinates, observed, color='C1', alpha=.7, label='Observed')
-        observed_axis.set_ylabel('Observed signal', color='C1')
-        ax.set(xlabel=f'{chrom} position (bp)', ylabel='Predicted accessibility', title=group)
-    save_figure(fig, stage / 'evaluation.png', dpi=140)
+        rows.append((group, coordinates, observed, predicted))
     table(stage / 'matched-accessibility.tsv', ('chrom', 'position', 'group', 'observed', 'predicted'),
-          (row for group_rows in rows for row in group_rows))
+          (row for group, x, y, p in rows for row in zip(repeat(chrom), x, repeat(group), y, p)))
+    if args.get('plot', True):
+        with optional_plot(stage):
+            save_figure(track_figure(rows, chrom), stage / 'evaluation.png', dpi=140)
     n_observations = sum(row['n'] for row in metrics)
     measurement = prediction['measurement']
     shared.write(stage / 'epizoo-metrics.json', dict(evaluation_level='genomic_position',
@@ -820,6 +823,18 @@ def _evaluate_track(args, stage, base, parent, prediction, path, bigwig):
                  predicted_measurement=measurement, missing_observed_signal=missing_policy, metrics=metrics))
     return dict(n_observations=n_observations, measurement=measurement, metrics=metrics, evaluation_level='genomic_position',
                 limitations='Genomic-position Pearson r after log1p for each matched group. ' + missing_policy)
+
+
+def track_figure(rows, chrom):
+    from matplotlib.figure import Figure
+    fig = Figure(figsize=(10, 3 * len(rows)), layout='constrained')
+    for ax, (group, coordinates, observed, predicted) in zip(fig.subplots(len(rows), 1, squeeze=False).flat, rows):
+        ax.plot(coordinates, predicted, label='Predicted')
+        observed_axis = ax.twinx()
+        observed_axis.plot(coordinates, observed, color='C1', alpha=.7, label='Observed')
+        observed_axis.set_ylabel('Observed signal', color='C1')
+        ax.set(xlabel=f'{chrom} position (bp)', ylabel='Predicted accessibility', title=group)
+    return fig
 
 
 def _observed_track_format(path):
@@ -833,10 +848,6 @@ def _observed_track_format(path):
 
 def _evaluate(args, stage):
     import pandas as pd
-    from matplotlib.figure import Figure
-    from matplotlib import pyplot as plt
-    from epizoo.visualization.density import plot_density_scatter
-
     parent_path, sha = args['prediction_manifest_path'], args['prediction_manifest_sha256']
     parent, _ = shared.load(parent_path, sha)
     prediction = VERIFIERS[parent['kind']](parent_path, expected_sha256=sha)
@@ -872,13 +883,12 @@ def _evaluate(args, stage):
     row_positions = {row['sequence_id']: i for i, row in enumerate(rows)}
     group_positions = {group: i for i, group in enumerate(groups)}
     by_coord, _ = _identity_maps(rows)
-    matched, pairs = [], set()
+    matched, pairs, assemblies = [], set(), set()
     for obs in observations:
         sequence_id = obs.get('sequence_id')
         coordinate = all(obs.get(k) not in (None, '') for k in ('chrom', 'start', 'end'))
         if coordinate:
-            if not query or obs.get('assembly', args.get('observed_assembly')) != query['assembly']:
-                raise ValueError('Observed interval assembly must match the queried DNA assembly')
+            assemblies.add(obs.get('assembly') or args.get('observed_assembly'))
             key = (obs['chrom'], int(obs['start']), int(obs['end']))
             candidates = by_coord.get(key, ())
             if not sequence_id and len(candidates) == 1:
@@ -907,6 +917,8 @@ def _evaluate(args, stage):
                             end=interval.get('end'), strand=interval.get('strand','')))
     if not matched:
         raise ValueError('No compatible sequence/group observations matched')
+    if assemblies and (not query or not assembly_labels_match(assemblies | {query['assembly']})):
+        raise ValueError('Observed interval assembly must match the queried DNA assembly')
     matched = pd.DataFrame.from_records(matched)
     result = []
     evaluations = [('all', matched)]
@@ -925,8 +937,23 @@ def _evaluate(args, stage):
                    evaluations=result)
     shared.write(stage / 'epizoo-metrics.json', details)
     matched.to_csv(stage / 'matched-accessibility.tsv', index=False, sep='\t')
-    group_stats = result[0]['per_group']
-    peak_stats = result[0]['per_peak']
+    if args.get('plot', True):
+        with optional_plot(stage):
+            save_figure(accessibility_figure(matched, result[0]), stage / 'evaluation.png', dpi=140)
+    sources = [*parent['files'], *file_pins([parent_path]), pin]
+    limitations = 'Only supplied, exactly matched accessibility observations are included. ' \
+                  'Undefined PCC remains null. The training holdout is documented by the model split.'
+    return dict(n_observations=len(matched), measurement=measurement, metrics=metrics, limitations=limitations), sources, {
+        'prediction_manifest_sha256': sha}
+
+
+def accessibility_figure(matched, overall):
+    from matplotlib.figure import Figure
+    from matplotlib import pyplot as plt
+    from epizoo.visualization.density import plot_density_scatter
+
+    group_stats = overall['per_group']
+    peak_stats = overall['per_peak']
     fig = Figure(figsize=(10, 8), layout='constrained')
     scatter, by_group, by_peak = fig.subplots(3, 1, gridspec_kw={'height_ratios': [2, 1, 1]})
     positive = matched['observed'] > 0
@@ -939,7 +966,7 @@ def _evaluate(args, stage):
             density_figure = None
         if density_figure is not None:
             density_figure.canvas.draw()
-            scatter.imshow(np.asarray(density_figure.canvas.buffer_rgba()).copy())
+            scatter.imshow(np.asarray(density_figure.canvas.buffer_rgba()))
             plt.close(density_figure)
         else:
             scatter.text(.5, .5, 'Density undefined for these observations', ha='center')
@@ -951,30 +978,21 @@ def _evaluate(args, stage):
     by_group.set_ylabel('Group PCC')
     by_peak.hist([s['pcc'] for s in peak_stats if s['pcc'] is not None], bins=np.linspace(-1, 1, 21))
     by_peak.set(xlabel='Peak PCC', ylabel='Peaks')
-    save_figure(fig, stage / 'evaluation.png', dpi=140)
-    sources = [*parent['files'], *file_pins([parent_path]), pin]
-    limitations = 'Only supplied, exactly matched accessibility observations are included. ' \
-                  'Undefined PCC remains null. The training holdout is documented by the model split.'
-    return dict(n_observations=len(matched), measurement=measurement, metrics=metrics, limitations=limitations), sources, {
-        'prediction_manifest_sha256': sha}
+    return fig
 
 
 def prepare_genome(arguments, context, species):
     from dataclasses import replace
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired, parameter_requirements
-    from .sequence_reference import genome_species_names, matching_genome_entries, qualified_genome_entries
+    from .sequence_reference import genome_choices, qualified_genome_entries
 
-    entries = [entry for entry in qualified_genome_entries()
-               if entry['kind'] == 'genome' and entry['resource']['assembly'] == arguments['assembly']
-               and (species is None or species in genome_species_names(entry['resource']['species']))]
-    if len(entries) > 1 and not arguments.get('genome_resource'):
+    entries = genome_choices(qualified_genome_entries(), arguments['assembly'], species, arguments.get('genome_resource'))
+    if len(entries) > 1:
         requirement, = parameter_requirements(context.tool, ('genome_resource',))
         raise ScientificInputRequired(replace(requirement, choices=tuple(entry['label'] for entry in entries)),
                                       bindings=arguments)
-    try:
-        matching_genome_entries(entries, arguments['assembly'], species, arguments.get('genome_resource'))
-    except ValueError as exc:
-        raise ScientificDiagnostic('SEQUENCE_REFERENCE_REQUIRED', str(exc)) from exc
+    if not entries:
+        raise ScientificDiagnostic('SEQUENCE_REFERENCE_REQUIRED', 'Select a qualified matching genome.')
     return arguments
 
 

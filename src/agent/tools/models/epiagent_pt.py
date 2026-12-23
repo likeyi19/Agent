@@ -3,8 +3,6 @@ import gzip
 from hashlib import sha256
 from io import BytesIO
 import json
-import tempfile
-from contextlib import nullcontext
 from importlib import metadata
 
 import anndata as ad
@@ -278,56 +276,6 @@ def train(data, checkpoint, frequency, root, options, provenance, bindings, reso
     return record
 
 
-def summarize_query(totals, measured, axis, requested, graph, codes, groups, context, root):
-    """Turn the per-context decoder sums into means and reuse the same storage for plots."""
-    from .scientific_figures import panels, save
-    from .response_summary import describe_change, extremes, overview
-    scope = f'grouped by {context}' if context else 'pooled'
-    limits = [[np.inf, -np.inf] for _ in range(2)]
-    series, largest, summaries = [], [], []
-    axis = np.asarray(axis)
-    if measured is not None and measured.shape != (len(codes), len(axis)):
-        raise ValueError('Prediction and measured control axes differ')
-    table = gzip.open(root/'changes.tsv.gz', 'wt', compresslevel=4) if measured is not None else nullcontext()
-    with table as stream:
-        for k, group in enumerate(groups):
-            rows = np.flatnonzero(codes == k)
-            if measured is not None:
-                controls = measured if len(groups) == 1 else measured[rows]
-                baseline = np.asarray(controls.mean(axis=0, dtype=np.float64)).ravel()
-            for i, gene in enumerate(requested):
-                values = totals[k, i]
-                mean = values[0]
-                mean /= len(rows)
-                if measured is not None:
-                    largest.extend(extremes(axis, mean, baseline, gene, group, len(rows)))
-                    np.subtract(mean, baseline, out=values[1])
-                    summaries.append(describe_change(gene, group, len(rows), values[1]))
-                    changes = pd.DataFrame(dict(target_gene=gene, target_hgnc_id=graph['hgnc'][gene],
-                        context_column=context, context=group, query_controls=len(rows), ccre=axis,
-                        predicted_mean=mean, measured_control_mean=baseline, predicted_change=values[1]))
-                    changes.to_csv(stream, sep='\t', index=False, header=not series)
-                    del changes
-                series.append((gene if not context else f'{gene} ({group})', values))
-                for limit, vector in zip(limits, values):
-                    limit[:] = min(limit[0], vector.min()), max(limit[1], vector.max())
-    for index, (title, output) in enumerate([
-            ('Predicted mean accessibility', 'pt-signal.png'),
-            ('Predicted change from measured Query controls', 'pt-change.png')]):
-        if index and measured is None:
-            return
-        edges = np.histogram_bin_edges(limits[index], bins=60)
-        fig, (ax,) = panels()
-        for label, values in series:
-            ax.stairs(np.histogram(values[index], bins=edges)[0], edges, label=label)
-        ax.set(title=f'{title}\nMeasured Query controls · {scope}', xlabel='Native TF-IDF', ylabel='cCREs',
-               xlim=(edges[0], edges[-1]))
-        ax.legend(loc='center left', bbox_to_anchor=(1, .5), fontsize=8)
-        save(fig, root, output)
-    overview(root, axis, largest, [(name, values[1]) for name, values in series[:24]], summaries,
-             title=f'Predicted changes from controls · {len(requested)} perturbations · {len(codes)} input cells')
-
-
 def predict(data, checkpoint, frequency, root, options, provenance, bindings, saved, hgnc_path):
     from epiagent.dataset import CellDataset, collate_fn
     from anndata.io import write_elem
@@ -359,9 +307,9 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
         raise ValueError('Control-only declaration conflicts with recorded Query conditions')
     if not data.n_obs or not data.obs_names.is_unique:
         raise ValueError('PT requires selected control cells with unique identities')
-    tfidf, sentences = _signals(data, frequency, options, provenance, bindings)
+    tfidf, sentences = _signals(data, frequency, provenance, bindings)
     from .response_summary import verify_scale
-    comparable = verify_scale(data, provenance, saved, bindings)
+    verify_scale(data, provenance, saved, bindings)
     axis = decoder_axis(tfidf, checkpoint, options, saved)
     device = options['device']
     model = load_model(checkpoint, graph, len(axis), device, from_backbone=False, config=saved.get('architecture')).eval()
@@ -382,14 +330,9 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
     source = CellDataset(sentences, max_length=options['max_length'], is_random=True)
     loader = DataLoader(source, batch_size=options['batch_size'], collate_fn=collate_fn)
     context = options['context_column']
-    strata = context_labels(data.obs, context) if context else np.full(data.n_obs, 'pooled')
-    codes, groups = pd.factorize(strata)
     device_type = torch.device(device).type
     with (torch.inference_mode(), torch.autocast(device_type=device_type, enabled=device_type=='cuda'),
-          h5py.File(path,'r+') as h, tempfile.TemporaryFile(dir=root) as scratch):
-        # File-backed sums and optional changes keep wide panels out of the Python heap.
-        totals = np.memmap(scratch, mode='w+', dtype=np.float64,
-                           shape=(len(groups), len(requested), 2 if comparable else 1, len(axis)))
+          h5py.File(path,'r+') as h):
         genes = model.gene_representations()
         X = h.create_dataset('X', shape=(len(obs),len(axis)), dtype='f4', chunks=True)
         shape = (len(obs), resting.shape[1])
@@ -411,19 +354,13 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
             if signal.shape != (len(batch), len(axis)) or not np.isfinite(signal).all():
                 raise ValueError('Invalid PT decoder dimensions or nonfinite predictions')
             X[start:stop] = signal
-            for offset, row in enumerate(signal, start):
-                target, cell = divmod(offset, data.n_obs)
-                totals[codes[cell], target, 0] += row
             conditioned[start:stop] = result['transformer_outputs'][:,0].float().cpu().numpy()
             start = stop
-        phase('prediction_summary')
-        measured = tfidf.X if comparable else None
-        if comparable and not _canonical_axis(tfidf, axis):
-            measured = measured[:, axis]
-        summarize_query(totals, measured, output.var_names, requested, graph, codes, groups, context, root)
-        query_contexts = sorted(set(map(str, groups))) if context else []
+        phase('saving_result')
+        query_contexts = sorted(set(map(str, context_labels(data.obs, context)))) if context else []
         known_contexts = set(saved.get('training_contexts', [])) if context and context == saved.get('context_column') else set()
-        provenance.update(condition_column=condition or saved.get('condition_column'),
+        condition = condition or saved.get('condition_column')
+        provenance.update(condition_column=condition if condition in data.obs else None,
             control_label=options['control_label'] or saved.get('control_label'), context_column=context, analysis_scope='grouped' if context else 'pooled',
             query_metadata=experimental_metadata(data.obs, context), requested_labels=original, target_hgnc_ids=target_ids,
             observed_query_modalities=sorted(set(data.obs['perturbation_type'].dropna().astype(str))) if 'perturbation_type' in data.obs else [],
@@ -431,7 +368,7 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
             unseen_query_contexts=sorted(set(query_contexts) - known_contexts) if known_contexts else [], target_genes=requested, supervised=saved.get('supervised', []),held_out=saved.get('held_out', []),
             predicted_cells=len(obs), query_controls=data.n_obs, decoder_features=len(axis), modality=saved.get('modality'),
             observed_training_modalities=saved.get('observed_modalities', []),
-            query_contexts=query_contexts, training_contexts=saved.get('training_contexts', []), state_projection='Not requested',
+            query_contexts=query_contexts, training_contexts=saved.get('training_contexts', []),
             measurement='pt_predicted_tfidf',trained_model_sha256=options['trained_model_sha256'])
         write_elem(h['uns'],'pt_prediction',{k:v for k,v in provenance.items() if v is not None})
     return len(obs)

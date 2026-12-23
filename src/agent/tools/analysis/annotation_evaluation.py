@@ -8,7 +8,8 @@ import numpy as np
 import pandas as pd
 
 from agent.tools._file_identity import checked_file
-from .categorical import annotation_fields, fields, has_field, is_label_table, label_table, matching_positions, selected_observations, table_fields
+from .figure_fonts import optional_plot
+from .categorical import annotation_fields, fields, is_label_table, label_table, matching_positions, selected_observations, table_fields
 
 MODES = ('original', 'standardized', 'hierarchical')
 SIDES = ('prediction', 'reference')
@@ -118,6 +119,8 @@ def aligned_observations(args):
         path = args[PATHS[side]]
         label, status = args[side + '_label'], args.get(side + '_status_column')
         columns = [label, status] if status else [label]
+        if side == 'prediction' and args.get('query_role'):
+            columns.append('epizoo_role')
         if is_label_table(path):
             output[side] = label_table(path, args.get(side + '_cell_id_column'), columns=columns)
             roles[side] = None
@@ -133,7 +136,7 @@ def aligned_observations(args):
                 if roles[side] == 'annotation':
                     extra = ('annotation_status', 'annotation_relation', 'agcell_id', 'cell_ontology_id', 'cell_ontology_mapping')
                     columns.extend(field for field in extra if field in available)
-                if roles[side] == 'label_transfer' and 'prediction_status' in available:
+                if columns[0] == 'predicted_label' and roles[side] == 'label_transfer' and 'prediction_status' in available:
                     columns.append('prediction_status')
             frame = selected_observations(handle, [field for cols in operands.values() for field in cols])
             for side, columns in operands.items():
@@ -142,7 +145,29 @@ def aligned_observations(args):
     selected = output['prediction'].index
     if not len(selected):
         raise ValueError('Select a nonempty prediction population.')
-    output['reference'] = output['reference'].iloc[matching_positions(selected, output['reference'].index)]
+    # A single H5AD frame shares its positional axis. Tables may select different ID columns.
+    if not any(len(operands) == 2 for operands in sources.values()):
+        output['reference'] = output['reference'].iloc[matching_positions(selected, output['reference'].index)]
+    role = args.get('query_role')
+    if role:
+        if args['input_path'] != args['reference_path'] or args['prediction_label'] != 'epizoo_prediction':
+            raise ValueError('Select the transferred labels and original query annotations in the joint result.')
+        query = output['prediction']['epizoo_role'].eq(role)
+        n_reference = int(query.sum())
+        truth = output['reference'][args['reference_label']]
+        selected = query & truth.notna() & truth.astype(str).str.strip().ne('')
+        output = {side: frame.loc[selected].copy() for side, frame in output.items()}
+        label = args['prediction_label']
+        votes = output['prediction'][label]
+        if not len(votes) or votes.isna().any():
+            raise ValueError('Select a query role with predictions and usable original annotations.')
+        mapping = args.get('label_correspondence') or {}
+        if any(not isinstance(v, str) or not v.strip() for pair in mapping.items() for v in pair):
+            raise ValueError('Choose a flat mapping of predicted labels to reference labels.')
+        output['prediction'][label] = [mapping.get(str(v), str(v)) for v in votes]
+        output['reference'][args['reference_label']] = truth[selected].astype(str)
+    elif args.get('label_correspondence'):
+        raise ValueError('Choose the query role for directional label correspondence.')
     return output, roles, n_reference
 
 
@@ -287,7 +312,12 @@ def comparison_keys(labels, statuses, identities=None):
     return keys, display
 
 
-def classification_statistics(keys, display):
+def reference_fractions(counts):
+    totals = counts.sum(axis=1, keepdims=True)
+    return np.divide(counts, totals, out=np.zeros_like(counts, dtype=float), where=totals != 0)
+
+
+def publish_statistics(root, keys, display, *, prefix='', query_role=None, plot=True):
     from epizoo.metrics.classification import compute_classification_metrics
     from sklearn.metrics import balanced_accuracy_score, classification_report, confusion_matrix, f1_score
 
@@ -304,39 +334,40 @@ def classification_statistics(keys, display):
         scores.update(micro_f1=f1_score(truth, prediction, average='micro', zero_division=0),
                       weighted_f1=f1_score(truth, prediction, average='weighted', zero_division=0),
                       balanced_accuracy=balanced_accuracy_score(truth, prediction))
-        report = classification_report(truth, prediction, labels=indices,
-                                       output_dict=True, zero_division=0)
         counts = confusion_matrix(truth, prediction, labels=indices)
-        normalized = confusion_matrix(truth, prediction, labels=indices, normalize='true')
-    rows = pd.DataFrame([dict(label=title, support=int(report[str(i)]['support']),
-                              **{k: report[str(i)][k] for k in ('precision', 'recall', 'f1-score')})
-                         for i, title in enumerate(names)])
-    per_class = rows.rename(columns={'f1-score': 'f1'})
+        if root is not None:
+            report = classification_report(truth, prediction, labels=indices, output_dict=True, zero_division=0)
+            normalized = reference_fractions(counts)
     metrics = {key: float(value) if np.isfinite(value) else None for key, value in scores.items()}
     metrics.update(accuracy=metrics['acc'], cohen_kappa=metrics['kappa'], label_set=names,
                    reference_label_set=[names[i] for i in sorted(set(truth))],
                    prediction_label_set=[names[i] for i in sorted(set(prediction))],
                    n_cells=len(truth), n_correct=int(counts.trace()), undefined=dict(per_class='zero', confusion_zero_reference_row='zero',
                                                      undefined_kappa=None))
-    return metrics, per_class, counts, normalized
+    if root is not None:
+        rows = pd.DataFrame([dict(label=title, support=int(report[str(i)]['support']),
+                                  **{k: report[str(i)][k] for k in ('precision', 'recall', 'f1-score')})
+                             for i, title in enumerate(names)])
+        per_class = rows.rename(columns={'f1-score': 'f1'})
+        table(per_class, root / (prefix + 'per-class.tsv'))
+        matrices = [('confusion-counts', counts), ('confusion-reference-normalized', normalized)]
+        for name, matrix in matrices:
+            data = pd.DataFrame(matrix, index=pd.Index(names, name='reference \\ prediction'), columns=names)
+            table(data, root / (prefix + name + '.tsv'), index=True)
+            if not prefix and plot:
+                with optional_plot(root):
+                    from agent.tools.models.scientific_figures import table_figure, save
+                    view = name.removesuffix('-counts')
+                    save(table_figure(view, data, query_role=query_role), root, view + '.png')
+        if not prefix and plot:
+            with optional_plot(root):
+                from agent.tools.models.scientific_figures import per_class_scores, save
+                save(per_class_scores(per_class), root, 'per-class.png')
+    return metrics
 
 
 def table(frame, path, *, index=False):
     frame.to_csv(path, sep='\t', index=index, na_rep='')
-
-
-def publish_statistics(root, keys, display, *, prefix='', figures=True):
-    from agent.tools.models.scientific_figures import classification_evaluation
-    metrics, per_class, counts, normalized = classification_statistics(keys, display)
-    if root is not None:
-        names = metrics['label_set']
-        table(per_class, root / (prefix + 'per-class.tsv'))
-        for name, matrix in [('confusion-counts', counts), ('confusion-reference-normalized', normalized)]:
-            data = pd.DataFrame(matrix, index=pd.Index(names, name='reference \\ prediction'), columns=names)
-            table(data, root / (prefix + name + '.tsv'), index=True)
-        if figures:
-            classification_evaluation(counts, normalized, per_class, root)
-    return metrics
 
 
 def evaluate_frames(data, roles, args, n_reference, root=None, *, source_pins=None):
@@ -354,7 +385,7 @@ def evaluate_frames(data, roles, args, n_reference, root=None, *, source_pins=No
         comparison[side + '_label'] = labels[side]
         comparison[side + '_status'] = statuses[side]
     keys, titles = comparison_keys(labels, statuses)
-    original = publish_statistics(root, keys, titles)
+    original = publish_statistics(root, keys, titles, query_role=args.get('query_role'), plot=args.get('plot', True))
     n = len(comparison)
     coverage = {side: dict(Counter(statuses[side])) for side in SIDES}
     scores = dict(original, reference_cells=n_reference, requested_prediction_cells=n,
@@ -365,19 +396,23 @@ def evaluate_frames(data, roles, args, n_reference, root=None, *, source_pins=No
                   status_counts=coverage, classification_mode=mode,
                   evaluation_fields={side: dict(label=args[side + '_label'], source_role=roles[side],
                                                 cell_id_column=args.get(side + '_cell_id_column')) for side in SIDES},
-                  denominators=dict(population='all selected prediction cell identities, exact join',
+                  denominators=dict(population='all selected prediction cells',
                                     metrics=n, macro='observed union of both comparison label sets',
                                     weighted='reference support', balanced='mean recall over reference classes',
                                     missing='role-specific outcomes with zero exact credit, including when both sides are missing'))
     if source_pins is not None:
         for side, entry in scores['evaluation_fields'].items():
             entry['source_sha256'] = source_pins[args[PATHS[side]]]['sha256']
+    if args.get('query_role'):
+        scores.update(query_role=args['query_role'], label_correspondence=args.get('label_correspondence', {}),
+                      requested_prediction_cells=n_reference, evaluation_coverage=n / n_reference)
+        scores['denominators']['population'] = 'selected query cells with usable original annotations'
     resource_pin = None
     if mode != 'original':
         scores['original'] = original
         identities, ontology, entry, unavailable = identity_rows(data, roles, labels, statuses, mapping, mode)
         keys_std, names = comparison_keys(labels, statuses, identities)
-        scores['standardized'] = publish_statistics(root, keys_std, names, prefix='standardized-', figures=False)
+        scores['standardized'] = publish_statistics(root, keys_std, names, prefix='standardized-')
         scores['standardized']['mapping_coverage'] = {side: sum(row[0] is not None for row in rows) / n
                                                       for side, rows in identities.items()}
         if entry is not None:
@@ -437,29 +472,48 @@ def evaluate_frames(data, roles, args, n_reference, root=None, *, source_pins=No
 
 
 def evaluation_figures(root, args, data, keys, titles, source_pins):
-    from agent.tools.models.scientific_figures import composition, save
     from .categorical_flow import sankey
 
     order = ('reference', 'prediction')
     plotted = {side.capitalize(): [titles[key] for key in keys[side]] for side in order}
-    composition(plotted, root, 'composition.png', 'Reference and predicted label composition')
+    plot = args.get('plot', True)
     ids = data['prediction'].index
-    sankey(ids, [args[side + '_label'] for side in order],
-           [pd.Series(values) for values in plotted.values()],
-           [source_pins[args[PATHS[side]]] for side in order], root,
-           stage_titles=('Reference labels', 'Predicted labels'))
+    flow = sankey(ids, [args[side + '_label'] for side in order],
+                  [pd.Series(values) for values in plotted.values()],
+                  [source_pins[args[PATHS[side]]] for side in order], root,
+                  plot=plot, classification=True)
 
-    from .categorical import coordinates
-    slot = args.get('umap_slot', 'X_umap')
-    paths = (args['coordinates_path'],) if args.get('coordinates_path') else (args[PATHS[side]] for side in SIDES)
-    for path in dict.fromkeys(paths):
-        try:
-            if not has_field(path, slot, axis='obsm'):
-                continue
-            coordinate_ids, xy = coordinates(path, source_pins[path]['sha256'], slot)
-            xy = xy[matching_positions(ids, coordinate_ids, source='UMAP')]
-        except (ValueError, KeyError, OSError):
-            continue
+    if not plot:
+        return {}
+    with optional_plot(root):
+        from agent.tools.models.scientific_figures import save
+        save(label_composition(flow), root, 'composition.png')
+    if args.get('plot_umap', True):
+        with optional_plot(root):
+            return comparison_umap(root, args, ids, plotted, source_pins)
+    return {}
+
+
+def label_composition(flow):
+    from agent.tools.models.scientific_figures import composition
+    counts = pd.DataFrame(flow['nodes']).pivot(index='label', columns='stage', values='count').fillna(0)
+    counts.columns = ['Reference', 'Prediction']
+    return composition(counts, 'Reference and predicted label composition')
+
+
+def comparison_umap(root, args, ids, plotted, source_pins):
+    from agent.tools.models.scientific_figures import save
+    paths = [args['coordinates_path']] if args.get('coordinates_path') else [args[PATHS[side]] for side in SIDES]
+    from .native_clustering import label_layout
+    result = label_layout(paths, ids, args)
+    if result is None:
+        return {}
+    xy, path, info = result
+    info.update(source_sha256=source_pins[path]['sha256'], n_cells=len(xy))
+    import anndata as ad
+    ad.AnnData(obs=pd.DataFrame(plotted, index=ids), obsm={'X_umap': xy},
+               uns={'layout': info}).write_h5ad(root/'layout.h5ad')
+    with optional_plot(root):
         from matplotlib.figure import Figure
         from agent.report.annotation_visualization import label_umap
         palette = sorted(set().union(*map(set, plotted.values())))
@@ -467,5 +521,4 @@ def evaluation_figures(root, args, data, keys, titles, source_pins):
         label_umap(fig, xy, plotted['Reference'], palette, 'Reference labels',
                    adjacent=(xy, 'Predicted labels'), adjacent_labels=plotted['Prediction'])
         save(fig, root, 'umap-comparison.png')
-        return dict(umap=dict(slot=slot, source_sha256=source_pins[path]['sha256'], n_cells=len(xy)))
-    return {}
+    return dict(umap=info)

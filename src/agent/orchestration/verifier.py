@@ -460,6 +460,12 @@ def _verify_clustering_evaluation(
         )
         expected_report = _report_from_snapshot(snapshot)
         report_valid = report == expected_report
+        if "layout_path" in result:
+            from agent.tools._file_identity import checked_file
+            layout = report_path.with_suffix(".h5ad")
+            report_valid = (report_valid and result["layout_path"] == str(layout)
+                            and resolved_arguments.get("plot", True) and resolved_arguments.get("plot_umap", True))
+            checked_file(layout, result["layout_sha256"])
         source_valid = (
             result.get("n_cells") == snapshot.n_cells
             and result.get("n_reference_classes") == snapshot.n_reference_classes
@@ -1216,6 +1222,8 @@ def verification_files(tool, arguments, result, contract_fields):
     paths = [result.get(key) for key in contract_fields if key.endswith("_path") and key != "checkpoint_path"]
     if not paths or not all(isinstance(path, str) for path in paths):
         return None
+    if tool == "evaluate_cell_clustering" and "layout_path" in result:
+        paths.append(result["layout_path"])
     if tool == "build_replicate_pseudobulk" and arguments.get("group_annotation_path"):
         paths.append(arguments["group_annotation_path"])
     if tool == "run_replicate_differential_accessibility":

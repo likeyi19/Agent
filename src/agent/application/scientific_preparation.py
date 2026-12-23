@@ -645,6 +645,18 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                             source = observation_input(app.run_store, app.registry, choice,
                                                        axis=spec.planning.observation_axis)
                             exact = _matches_observation_input(source, observed)
+                            if not exact and binding and spec.planning.observation_axis == 'obs':
+                                # A reference used by an accepted native step can survive
+                                # in its downstream matrix, unless a step rewrote it.
+                                from .result_reading import analysis_lineage
+                                for run_id, step, _ in analysis_lineage(app.run_store, binding.run_id,
+                                                                       binding.step_id, cell_axis=True):
+                                    if (not step.tool_name.startswith('run_')
+                                            or 'obs.' + choice['field'] in step.result.get('result_slots', ())):
+                                        break
+                                    if (run_id, step.step_id) == (choice['run_id'], choice['step_id']):
+                                        exact = source is not None and source[0] == step.resolved_arguments['input_path']
+                                        break
                         if (exact and choice['field'] not in overwritten
                                 and has_field(observed.path, choice['field'], axis=spec.planning.observation_axis)):
                             arguments[name] = choice['field']
@@ -866,6 +878,29 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 req['applicability'] = dict(req.get('applicability', {}), inline_parameter=True)
                 if spec.accepted_types == (bool,) and plan and plan.operand_message:
                     req['applicability']['boolean_parameter'] = True
+            if plan and plan.selection_options and req['kind'] == 'scalar':
+                options = plan.selection_options
+                if req['argument'] == 'representations':
+                    source = operation.arguments.get('input_path')
+                    if isinstance(source, PriorOutputRef):
+                        handles = {item.handle for item in context.items if item.binding == source.binding}
+                        row = next((r['cell_capabilities'] for r in context.results
+                                    if handles.intersection(r.get('reusable_inputs', ()))), {})
+                    else:
+                        ref = view.source_reference(source, selected)
+                        row = next((r for r in current.snapshot.get('dialogue', {}).get('source_fields', ())
+                                    if ref and r['resource_id'] == ref.get('resource_id')), {})
+                    if stored := row.get('representations'):
+                        options = tuple(k for k in options if k in stored or k == 'pca' and row.get('has_tfidf_slot'))
+                from .responses import conversation_language
+                from agent.locales import message
+                locale = conversation_language(state.interactions)
+                labels = {'integrated': 'preparation.integratedEmbedding', 'zero_shot': 'preparation.zeroShotEmbedding',
+                          'homogeneity': 'preparation.homogeneity'}
+                req['applicability'] = dict(req.get('applicability', {}), select_all=False,
+                    selection_options=True, multiple_selection=[
+                        dict(value=k, label=message(locale, labels[k]) if k in labels else k.upper() if k.islower() else k)
+                        for k in options])
             if plan and plan.waiting_on:
                 req['waiting_on'] = (*req.get('waiting_on', ()), *((req['step_id'], k) for k in plan.waiting_on))
             if plan and plan.operand_message:
@@ -1030,10 +1065,11 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                                       diagnostics=(dict(code=exc.code),))
             return dict(admitted, preparation_result=result), None, exc.error, None
         except IntentError as exc:
+            from agent.orchestration.error_policy import safe_message_for
             error = (ClientError('AMBIGUOUS_PARAMETER_SCOPE',
                                 'Please identify one unambiguous operation for the scoped scientific parameters.')
                      if exc.reason == 'ambiguous_parameter' else ClientError('PLANNER_OUTPUT_INVALID',
-                                'The candidate does not preserve the requested scientific operation or settings.'))
+                                safe_message_for('PLANNER_OUTPUT_INVALID')))
             result = records.question(record, interaction, (), status='INVALID',
                                       diagnostics=(dict(code=error.code),))
             return dict(admitted, preparation_result=result), None, error, None

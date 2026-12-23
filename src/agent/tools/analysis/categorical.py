@@ -111,7 +111,7 @@ def ordered_ids(index, *, source):
 
 def require_same_cells(left, right, *, left_source=None, right_source=None):
     if left_source is None or left_source != right_source:
-        if not left or not right or any(not value for value in (*left, *right)):
+        if not left or not right or not all(left) or not all(right):
             raise ValueError('Cross-artifact association requires nonempty cell identifiers.')
         if len(set(left)) != len(left) or len(set(right)) != len(right):
             raise ValueError('Cross-artifact association requires unique cell identifiers; repeated identifiers require the same pinned artifact for positional association.')
@@ -121,38 +121,40 @@ def require_same_cells(left, right, *, left_source=None, right_source=None):
         raise ValueError('Scientific entities must have identical cell identities and exact order.')
 
 
+def layout_values(handle, field, n_cells):
+    """Decode only the selected, finite two-column layout."""
+    from .peak_h5ad import inspect, metadata_item
+    if not isinstance(field, str) or '/' in field:
+        raise ValueError('Select an exact coordinate slot.')
+    key = 'obsm/' + field
+    item = metadata_item(handle, key)
+    if not isinstance(item, h5py.Dataset) or item.shape != (n_cells, 2) or item.dtype.kind not in 'fiu':
+        raise ValueError('Selected coordinates must be a two-dimensional cell layout.')
+    inspect(handle, require_matrix=False, metadata_paths=(key,))
+    values = item[()]
+    if not np.isfinite(values).all():
+        raise ValueError('Selected coordinates must be a finite two-dimensional cell layout.')
+    return values
+
+
+def layout_slots(handle, methods=('UMAP',)):
+    from .cell_result import layout_method
+    from .peak_h5ad import _axis_size
+    n = _axis_size(handle, 'obs')
+    return [key for key in fields(handle, axis='obsm') if layout_method(key) in methods
+            and handle['obsm'][key].shape == (n, 2) and handle['obsm'][key].dtype.kind in 'fiu']
+
+
 def coordinates(path, sha, field='X_umap'):
     """Read pinned two-dimensional coordinates and their exact ordered obs axis."""
-    from anndata.io import read_elem
     from agent.tools._file_identity import checked_file
     with h5py.File(checked_file(path, sha), 'r') as handle:
-        from .peak_h5ad import inspect
-        inspect(handle, require_matrix=False, observation_fields=())
-        obs = handle['obs']
-        inspect(handle, require_matrix=False, observation_fields=(obs.attrs['_index'],))
-        ids = ordered_ids(_series(obs[obs.attrs['_index']]), source='Coordinates')
-        if (not isinstance(handle.get('obsm', getlink=True), h5py.HardLink)
-                or not isinstance(handle['obsm'], h5py.Group)
-                or not isinstance(field, str) or '/' in field or field not in handle['obsm']):
-            raise ValueError('Select an exact coordinate slot.')
-        # Validate the selected storage before decoding, not unrelated X.
-        item = handle['obsm'][field]
-        if not isinstance(handle['obsm'].get(field, getlink=True), h5py.HardLink):
-            raise ValueError('Indirect coordinate storage is unsupported.')
-        if not isinstance(item, h5py.Dataset) or item.shape != (len(ids), 2):
-            raise ValueError('Selected coordinates must be a two-dimensional cell layout.')
-        if item.is_virtual or item.external or item.dtype.kind not in 'fi':
-            raise ValueError('Unsupported coordinate storage.')
-        import math
-        if item.chunks and math.prod(item.chunks) * item.dtype.itemsize > 16 * 1024**2:
-            raise ValueError('Coordinate storage chunk exceeds the read bound.')
-        creation = item.id.get_create_plist()
-        if any(creation.get_filter(i)[0] not in (1, 2, 3, 32001, 32015) for i in range(creation.get_nfilters())):
-            raise ValueError('Unsupported coordinate filter.')
-        values = np.asarray(read_elem(item))
-        if values.shape != (len(ids), 2) or values.dtype.kind not in 'fi' or not np.isfinite(values).all():
-            raise ValueError('Selected coordinates must be a finite two-dimensional cell layout.')
-        return ids, values
+        return coordinate_values(handle, field)
+
+
+def coordinate_values(handle, field):
+    ids = ordered_ids(selected_observations(handle, ()).index, source='Coordinates')
+    return ids, layout_values(handle, field, len(ids))
 
 
 def label_token(value, *, source, allow_boolean=False):
@@ -349,15 +351,10 @@ def selected_observations(handle, fields, *, axis='obs', include_index=True, max
                 target = obs[item.attrs['categories']]
             except (KeyError, TypeError, ValueError) as exc:
                 raise ValueError('Invalid legacy categorical reference') from exc
-            # Inspect every path component, including a referenced dataset's parents.
-            parent = handle
-            for part in target.name.strip('/').split('/'):
-                if not isinstance(parent.get(part, getlink=True), h5py.HardLink):
-                    raise ValueError('Indirect categorical levels are unsupported')
-                parent = parent[part]
             if not isinstance(target, h5py.Dataset) or target.ndim != 1:
                 raise ValueError('Categorical levels require a vector dataset')
-            dependencies.append(target.name)
+            # The shared metadata walk checks every component relative to the file root.
+            dependencies.append(target.name.lstrip('/'))
     inspect(handle, require_matrix=False, metadata_paths=tuple(dict.fromkeys(dependencies)), max_logical_bytes=max_logical_bytes)
     values = {field: _series(obs[field]) for field in fields}
     identities = values.pop(index) if index in values else None
@@ -383,9 +380,7 @@ def observations(path, sha, field, *, include_numeric=False):
     with h5py.File(path, 'r') as handle:
         frame = selected_observations(handle, (field,))
         ids = ordered_ids(frame.index, source='Accepted observation axis')
-        values = frame[field].reset_index(drop=True)
-    if len(values) != len(ids):
-        raise ValueError('Observation field and entity axis differ.')
+        values = frame[field]
     if not include_numeric or not is_continuous(values):
         _labels(values)
     return ids, values
@@ -394,8 +389,4 @@ def observations(path, sha, field, *, include_numeric=False):
 def axis(path, sha):
     from agent.tools._file_identity import checked_file
     with h5py.File(checked_file(path, sha), 'r') as handle:
-        from .peak_h5ad import inspect
-        inspect(handle, require_matrix=False, observation_fields=())
-        obs = handle['obs']
-        inspect(handle, require_matrix=False, observation_fields=(obs.attrs['_index'],))
-        return ordered_ids(_series(obs[obs.attrs['_index']]), source='Accepted observation axis')
+        return ordered_ids(selected_observations(handle, ()).index, source='Accepted observation axis')

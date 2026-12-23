@@ -17,7 +17,7 @@ def plot_delivery(interaction, coordinates, outcomes, layout):
                                              index=index, field=choice['field']))
                 options.append(dict(handle=handle, index=index, **choice))
     return dict(visualization='pending' if options else 'unavailable', plots=plots, layout=layout,
-                coordinates={k: coordinates[k] for k in ('revision_id', 'name')},
+                coordinates={k: coordinates[k] for k in ('revision_id', 'name', 'names', 'slot') if k in coordinates},
                 **({'options': options} if options else {}))
 
 
@@ -135,12 +135,16 @@ def typed_answer(sessions, interaction, preceding, model):
     candidate = replace(interaction, admitted=admitted)
     request = coordinate_plot_request(sessions, preceding.session_id, candidate)
     state, source_turn, origin, drawing, _ = request
-    from .result_reading import _captured_output, _selected_output
-    coordinate = (_selected_output(sessions, state, source_turn, 'visualization_coordinates')
-                  if drawing['coordinates'] == 'new' else _captured_output(
-                      sessions, state, origin, drawing['coordinates']))
-    admitted.update(target=dict(revision_id=coordinate['revision_id'], output_name=coordinate['name'],
-        accepted_step_sha256=coordinate['accepted_step_sha256'], subject=None), focus=origin.utterance)
+    from .result_reading import _captured_output, _selected_outputs
+    target = None
+    if not drawing['coordinates'].startswith('source.'):
+        coordinate = (_selected_outputs(sessions, state, source_turn, 'visualization_coordinates')[
+                          selected['index'] // len(drawing['colorings'])]
+                      if drawing['coordinates'] == 'new' else _captured_output(
+                          sessions, state, origin, drawing['coordinates']))
+        target = dict(revision_id=coordinate['revision_id'], output_name=coordinate['name'],
+                      accepted_step_sha256=coordinate['accepted_step_sha256'], subject=None)
+    admitted.update(target=target, focus=origin.utterance)
     _update(sessions, interaction.turn_id, admitted=admitted, status='admitted')
     presenter = replace(interaction, admitted=admitted)
     if any(r.turn_id == source_turn.turn_id for r in state.revisions):

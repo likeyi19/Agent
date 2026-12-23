@@ -45,6 +45,8 @@ _MANUAL = RecoveryDisposition.MANUAL_RECONCILIATION
 # Safe messages and static recovery classes for production boundary codes.  An
 # unknown code deliberately receives the fail-closed defaults below.
 _ERROR_POLICY_CATALOG: dict[str, ErrorPolicyEntry] = {
+    'PLANNER_OUTPUT_INVALID': ErrorPolicyEntry('The plan does not match the requested analysis or outputs. Specify the operation and results to keep.', _NO),
+    'PLANNED_FIGURE_UNAVAILABLE': ErrorPolicyEntry('The planned outputs cannot provide this plot. Check the selected embeddings and coloring fields.', _NO),
     'NATIVE_EXECUTION_UNAVAILABLE': ErrorPolicyEntry('The configured native execution backend is unavailable or could not confirm cleanup. Ask the operator to inspect the execution diagnostic. No automatic retry was performed.', _NO),
     'NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE': ErrorPolicyEntry('The isolated scientific runtime is unavailable or incompatible. Ask the operator to repair it before retrying.', _NO),
     'NATIVE_EXECUTION_BUSY': ErrorPolicyEntry('The configured native execution slot is occupied. No additional task was started; ask the operator to check execution availability.', _NO),
@@ -326,7 +328,6 @@ _BUILTIN_NO_AUTOMATIC_CODES = frozenset(
         "PLAN_PREFLIGHT_FAILED",
         "PLANNER_BINDING_INVALID",
         "PLANNER_CATALOG_INVALID",
-        "PLANNER_OUTPUT_INVALID",
         "PLANNER_REGISTRY_CONTRACT_MISMATCH",
         "PLANNER_STRUCTURE_INVALID",
         "PLANNER_UNEXPECTED_ERROR",

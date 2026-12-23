@@ -1,8 +1,5 @@
 """Render accepted EpiZoo variant evidence without invoking the model."""
 
-from pathlib import Path
-import json
-
 from agent.tools.analysis.figure_fonts import save_figure
 from agent.tools.models.scientific_figures import umap_point_size
 
@@ -16,7 +13,9 @@ def _match_label(record, match):
     return f"{record['id']}{alleles} [{match}]"
 
 
-def genomic_positions(genomic):
+def genomic_positions(ax, genomic):
+    from matplotlib.ticker import FuncFormatter, MaxNLocator
+
     contigs = list(dict.fromkeys(genomic['chrom']))
     offsets = {}
     cursor = 0
@@ -28,11 +27,23 @@ def genomic_positions(genomic):
     x = [int(r.pos)-offsets[r.chrom][0]+offsets[r.chrom][1]+contigs.index(r.chrom)*spacing
          for r in genomic.itertuples()]
     ticks = [offsets[chrom][1]+offsets[chrom][2]/2+i*spacing for i, chrom in enumerate(contigs)]
-    return x, contigs, ticks, offsets[contigs[0]][0]
+    ax.set(xticks=ticks, xticklabels=contigs, xlabel='Genomic position within chromosome')
+    if len(contigs) == 1:
+        first = offsets[contigs[0]][0]
+        ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda tick, _: f'{int(tick)+first:,}'))
+        ax.set_xlabel(f'{contigs[0]} position (1-based)')
+    return x
 
 
-def render(root, options):
-    import h5py
+def figure_match(options, matches):
+    displayed = options['figure_match']
+    if not 1 <= displayed <= len(matches) or options['figure_limit'] < 1:
+        raise ValueError('Choose a published variant–cCRE match and a positive figure limit.')
+    return displayed
+
+
+def render(root, options, matches, rows, point, coords):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
@@ -41,17 +52,10 @@ def render(root, options):
     from matplotlib.colors import TwoSlopeNorm
     from matplotlib.patches import Patch, Rectangle
 
-    root = Path(root)
-    with (root/'variant-evidence.json').open(encoding='utf-8') as stream:
-        matches = json.load(stream)['scored_candidates']
-    if not matches:
-        return
     displayed, limit = options['figure_match'], options['figure_limit']
-    if not 1 <= displayed <= len(matches) or limit < 1:
-        raise ValueError('Choose a published variant–cCRE match and a positive figure limit.')
-    table = pd.read_csv(root/'variant-effects.tsv.gz', sep='\t', dtype={'id': str, 'population': str},
-                        keep_default_na=False)
     signed = 'signed_mean_local_log2_fold_change'
+    table = pd.DataFrame(rows, columns=['rank', 'population', 'match', signed,
+        'directional_loa', 'chrom', 'resolved_chrom', 'pos']).fillna('')
     record = matches[displayed-1]
     title = f"{_match_label(record, displayed)} · {record['ccre']}"
 
@@ -127,32 +131,21 @@ def render(root, options):
 
     genomic = table[table['chrom'] != ''].copy()
     if not genomic.empty:
-        if 'resolved_chrom' in genomic:
-            genomic['chrom'] = genomic['resolved_chrom'].where(genomic['resolved_chrom'] != '', genomic['chrom'])
-        x, contigs, ticks, first = genomic_positions(genomic)
+        genomic['chrom'] = genomic['resolved_chrom'].where(genomic['resolved_chrom'] != '', genomic['chrom'])
         fig, ax = plt.subplots(figsize=(9, 3.7), layout='constrained')
-        ax.scatter(x, genomic['directional_loa'], c=_signed_colors(genomic[signed]), s=24, alpha=.75)
+        ax.scatter(genomic_positions(ax, genomic), genomic['directional_loa'], c=_signed_colors(genomic[signed]), s=24, alpha=.75)
         ax.axhline(0, color='0.5', lw=1)
-        ax.set(xticks=ticks, xticklabels=contigs, xlabel='Genomic position within chromosome',
-               ylabel='Directional LoA (−mean local log₂ fold change)')
-        if len(contigs) == 1:
-            from matplotlib.ticker import FuncFormatter
-            ax.xaxis.set_major_locator(plt.MaxNLocator(integer=True))
-            ax.xaxis.set_major_formatter(FuncFormatter(lambda tick, _: f'{int(tick)+first:,}'))
-            ax.set_xlabel(f'{contigs[0]} position (1-based)')
+        ax.set_ylabel('Directional LoA (−mean local log₂ fold change)')
         save(fig, 'genomic')
 
-    with h5py.File(root/'cell-effects.h5') as data:
-        point = data[f'matches/{displayed}/point'][:]
-        fig, ax = plt.subplots(figsize=(6, 4), layout='constrained')
-        if 'X_umap' in data:
-            coords = data['X_umap'][:]
-            im = ax.scatter(*coords.T, c=point, cmap='RdBu', norm=scale(point), s=umap_point_size(len(coords)))
-            ax.set(xlabel='Existing UMAP 1', ylabel='Existing UMAP 2')
-            fig.colorbar(im, ax=ax, label='Cell-local log₂ fold change')
-        else:
-            ax.hist(point, bins='auto', color='#4e7180')
-            ax.axvline(0, color='0.5', lw=1)
-            ax.set(xlabel='Cell-local log₂ fold change', ylabel='Cells')
-        ax.set_title(title)
-        save(fig, 'cells')
+    fig, ax = plt.subplots(figsize=(6, 4), layout='constrained')
+    if coords is not None:
+        im = ax.scatter(*coords.T, c=point, cmap='RdBu', norm=scale(point), s=umap_point_size(len(coords)))
+        ax.set(xlabel='Existing UMAP 1', ylabel='Existing UMAP 2')
+        fig.colorbar(im, ax=ax, label='Cell-local log₂ fold change')
+    else:
+        ax.hist(point, bins='auto', color='#4e7180')
+        ax.axvline(0, color='0.5', lw=1)
+        ax.set(xlabel='Cell-local log₂ fold change', ylabel='Cells')
+    ax.set_title(title)
+    save(fig, 'cells')

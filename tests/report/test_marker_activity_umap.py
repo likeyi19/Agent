@@ -6,6 +6,7 @@ from types import SimpleNamespace as N
 
 import numpy as np
 import pytest
+from agent.tools._file_identity import snapshots
 from matplotlib.figure import Figure
 from matplotlib.axes import Axes
 
@@ -20,7 +21,7 @@ def inputs():
         measurement='accepted native Gene Activity; accessibility-derived activity, not measured RNA expression')
     ids=('a','b','c');xy=np.array([[1.,2.],[3.,4.],[5.,6.]])
     source=dict(producing_step_id='annotation',tool_name='annotate_scATAC_cell_types',
-        artifact_kind='native_annotation_sidecar',artifact_path='/accepted/rp.npz',integrity=dict(sha256='a'*64))
+        artifact_kind='native_annotation_sidecar',artifact_path=__file__,integrity=dict(sha256='a'*64))
     return data,ids,xy,[source]
 
 
@@ -42,7 +43,7 @@ def test_exact_alignment_and_general_marker_rule_preserve_all_cells():
 def test_each_panel_uses_same_coordinates_and_actual_log_gene_activity_including_zero(monkeypatch):
     data,ids,xy,sources=inputs()
     value=annotation.marker_activity_input(data,ids,xy,sources,basis='exact_original_source')
-    projection,=annotation.marker_activity_projection(lambda:value)
+    projection,=annotation.marker_activity_projection(value)
     seen=[];scatter=Axes.scatter
     def observed(self,x,y,**kwargs):
         seen.append((np.column_stack((x,y)),kwargs['c']))
@@ -61,8 +62,8 @@ def test_each_panel_uses_same_coordinates_and_actual_log_gene_activity_including
 def test_marker_bundle_is_an_existing_interaction_publication(tmp_path):
     data,ids,xy,sources=inputs()
     value=annotation.marker_activity_input(data,ids,xy,sources,basis='exact_original_source')
-    result=build_cell_overlay_visualizations(lambda:value,tmp_path/'presentation',
-        publisher=dict(session_id='session',turn_id='markers'),kind='marker_activity_umap')
+    result=build_cell_overlay_visualizations(annotation.marker_activity_projection(value),tmp_path/'presentation',snapshots([__file__]),
+        publisher=dict(session_id='session',turn_id='markers'))
     manifest=json.loads(Path(result['manifest_path']).read_text())
     assert manifest['publisher']==dict(kind='interaction',session_id='session',turn_id='markers')
     figure,=manifest['figures']
@@ -79,12 +80,12 @@ def test_accepted_distinct_branches_require_common_source_and_exact_cells(monkey
     data['sources']=[dict(path='/accepted/annotation.json',sha256='b'*64)]
     identity=dict(source_sha256='a'*64,artifact_sha256='c'*64,
         run_id='coordinates-run',step_id='umap',accepted_step_sha256='d'*64)
-    monkeypatch.setattr(reader,'_coordinate_input',lambda *a:(ids,xy,identity,sources[0]))
+    monkeypatch.setattr(reader,'_coordinate_input',lambda *a:(ids,xy,identity,sources[0],snapshots([__file__])))
     step=N(step_id='annotation',tool_name='annotate_scATAC_cell_types',
         result=dict(manifest_path='/accepted/annotation.json',manifest_sha256='b'*64))
     monkeypatch.setattr(reader,'_accepted_step',lambda *a:(step,None,N(run_id='different-run')))
     monkeypatch.setattr(reader,'accepted_step_digest',lambda s:'e'*64)
-    monkeypatch.setattr(hierarchical_annotation,'presentation_data',lambda *a:data)
+    monkeypatch.setattr(hierarchical_annotation,'presentation_data',lambda *a, **kw:data)
     sessions=N(_application=N(run_store=object()))
     activity=dict(run_id='different-run',step_id='annotation',output_key='manifest_path',accepted_step_sha256='e'*64)
     value=reader.marker_activity_overlay(sessions,{},activity)

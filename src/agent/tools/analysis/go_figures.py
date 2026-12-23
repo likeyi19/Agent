@@ -2,7 +2,7 @@
 
 from textwrap import fill
 
-from agent.tools.analysis.figure_fonts import save_figure
+from agent.tools.analysis.figure_fonts import save_pair
 
 LABELS = {
     'adjusted_p_value': '−log₁₀(BH-adjusted P)',
@@ -22,11 +22,6 @@ def score(row, metric):
     from math import log10
     value = row[metric]
     return value if metric == 'fold_enrichment' else -log10(max(value, ZERO_FLOOR))
-
-
-def _save(fig, root, stem):
-    save_figure(fig, root / (stem + '.png'), dpi=170, bbox_inches='tight', facecolor='white')
-    save_figure(fig, root / (stem + '.pdf'), bbox_inches='tight', facecolor='white')
 
 
 def _dot(ax, fig, rows, group, metric):
@@ -143,7 +138,7 @@ def _heatmap(plt, root, groups, rows_by_group, selected, metric):
             ax.text(.5, 0, 'Native P = 0 shown at the float64 display limit.',
                     transform=note_transform, ha='center', va='top', fontsize=8)
     ax.set_title('GO enrichment across gene sets', loc='left', fontsize=13, fontweight='semibold', pad=12)
-    _save(fig, root, 'go-comparison')
+    save_pair(fig, root/'go-comparison', dpi=170, facecolor='white')
     plt.close(fig)
 
 
@@ -158,7 +153,7 @@ def render(root, rows_by_group, groups, metric, limit):
                              squeeze=False, gridspec_kw={'height_ratios': heights})
     for group, ax in zip(groups, axes[:, 0], strict=True):
         _dot(ax, fig, selected[group['name']], group, metric)
-    _save(fig, root, 'go-dotplot')
+    save_pair(fig, root/'go-dotplot', dpi=170, facecolor='white')
     plt.close(fig)
     if len(groups) > 1:
         _heatmap(plt, root, groups, rows_by_group, selected, metric)

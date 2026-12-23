@@ -81,7 +81,7 @@ RESULT_LIMITATIONS = {
     'identify_macro_ccres': 'Candidates are directed cosine neighbors within actual Louvain clusters. Gene relationships use transcript-start proximity and explicit identifiers. Fisher comparisons exclude unresolved evidence. Repeated elements or genes can make pairs dependent. These are candidates for functional analogy.',
     'initialize_epizoo_joint_model': 'The complete anchor vocabulary and all partner memberships are retained. Multiple partner cCREs may share one joint token. Initialization performs zero optimizer updates.',
     'compare_cross_species_cells': 'Harmony uses species as the batch covariate. UMAP is descriptive. Alignment alone does not establish conserved cell identities.',
-    'transfer_cross_species_cell_labels': 'Each species is centered independently before cosine search and majority voting. Winning neighbor fractions measure agreement. Accuracy and macro-F1 are calculated against the selected original query annotations using the supplied label correspondence when available.',
+    'transfer_cross_species_cell_labels': 'Each species is centered independently before cosine search and majority voting. Winning neighbor fractions measure agreement. Only a separately established comparison with original query annotations assesses accuracy.',
     'initialize_epizoo_species_model': 'Mapping coverage measures target intervals inheriting retained reference identity and decoder rows. Initialization records zero optimizer updates.',
     'posttrain_epizoo_model': 'Post-training warm-starts the selected EpiZooX checkpoint with a fresh optimizer and scheduler. Attempted steps, applied optimizer updates and AMP skips are distinct. Finite losses and completed updates do not establish biological convergence or better embeddings. Independent UMAP layouts cannot establish improvement.',
 
@@ -633,6 +633,23 @@ def _historical_group_summary(run, step, cache):
             run_id=run.run_id, step_id=owner.step_id, accepted_step_sha256=digest(owner.to_dict()))]))
 
 
+def _publication_model_facts(run, step, run_sha):
+    """Read model roles from the accepted publication, including pre-existing Runs."""
+    authority = step.verification.artifact_authority or {}
+    manifest = authority.get('resources', {}).get('manifest_identity', {})
+    index = next(i for i, item in enumerate(run.steps) if item.step_id == step.step_id)
+    pointer = f'/steps/{index}/verification/artifact_authority/resources/manifest_identity/'
+    if manifest.get('provenance', {}).get('model_source') == 'external':
+        yield EvidenceFact('model_source', 'available', 'external', pointer + 'provenance/model_source',
+                           artifact_name='accepted_run_result', artifact_sha256=run_sha)
+    if step.tool_name == 'infer_reference_embeddings' and manifest.get('reference'):
+        from agent.report.evidence import reference_models
+        roles = reference_models(manifest)
+        if roles:
+            yield EvidenceFact('representation_models', 'available', roles, pointer + 'reference',
+                               artifact_name='accepted_run_result', artifact_sha256=run_sha)
+
+
 def _project(sessions, state, revision, locator, fields, detail, *, accepted,
              historical_counts=None, operation=None):
     run, step, planned, value, evidence_sha = accepted
@@ -653,6 +670,11 @@ def _project(sessions, state, revision, locator, fields, detail, *, accepted,
         grouping = _historical_group_summary(run, step, historical_counts)
         if grouping is not None:
             parameters[grouping.field] = grouping
+    if operation is None and (step.tool_name == 'infer_reference_embeddings' and 'representation_models' not in facts
+                              or step.tool_name == 'score_dna_variants' and 'model_source' not in facts):
+        for fact in _publication_model_facts(run, step, value['run']['source_run_result_sha256']):
+            if fact.field not in facts:
+                parameters[fact.field] = fact
     if len(set(facts) | set(parameters)) > MAX_FIELDS:
         raise _Unavailable('evidence_field_limit')
     authority = None if step.verification.artifact_authority is None else VerifiedArtifactAuthority(
@@ -926,7 +948,7 @@ def _qdm_predictions(result, request):
     if (query, pin) != (result['analysis_path'], result['analysis_sha256']):
         raise _Unavailable('detail_result_binding_mismatch')
     provenance = manifest['provenance']
-    if provenance['transfer_status'] != 'performed':
+    if provenance.get('transfer_status') != 'performed':
         raise _Unavailable('qdm_predictions_unavailable')
     columns = qdm_columns(provenance['k'])
     left, right = columns['L2'], columns['cosine']
@@ -1041,9 +1063,10 @@ def _representation_context(manifest, pin, *, transfer):
     if transfer:
         correspondence = arguments.get('label_correspondence') or {}
         info.update({key: provenance[key] for key in ('representation', 'centering', 'normalizing', 'similarity')})
-        info['evaluation_reference'] = 'selected original query annotations'
-        info['provided_label_correspondence'] = {
-            name: bool(correspondence.get(name)) for name in provenance['directions']}
+        if any('evaluation' in row for row in provenance['directions'].values()):
+            info['evaluation_reference'] = 'selected original query annotations'
+            info['provided_label_correspondence'] = {
+                name: bool(correspondence.get(name)) for name in provenance['directions']}
         if len(vocabularies) == 2:
             shared = sorted(set.intersection(*vocabularies.values()))
             result['label_vocabulary_overlap'] = dict(count=len(shared), examples=shared[:32])
@@ -1404,8 +1427,7 @@ EXECUTION_DURATION_FIELDS = frozenset(('runtime_seconds',))
 
 def metric_dimension_label(tool, field):
     if tool == 'evaluate_reference_integration' and field.startswith('integration_metrics.'):
-        from agent.tools.analysis.integration_evaluation import TITLES, KEYS
-        return next((TITLES[name] for name, key in KEYS.items() if key == field.split('.')[1]), None)
+        return field.split('.')[1]
     if tool == 'evaluate_cell_predictions' and field.startswith('metrics.'):
         from agent.tools.analysis.prediction_evaluation import CORRELATION_TITLES
         metric, *subgroups = field.split('.')[1:]
@@ -1419,6 +1441,11 @@ def field_semantics(registry, tool, field, *, function=None):
     from agent.report.analysis_report import _FIELD_LABELS, _REPORT_FIELDS
     spec = registry.get(tool)
     semantics = {}
+    if field in ('model_source', 'representations', 'representation_models'):
+        semantics.update(kind='scientific_method', description_source='accepted_model_publication',
+            description={'model_source': 'External means the supplied model was used for this operation. Training history and performance are separate questions.',
+                         'representations': 'Embedding slots published for the accepted cells.',
+                         'representation_models': 'Verified model and source used for each published embedding.'}[field])
     if field in EXECUTION_DURATION_FIELDS:
         semantics.update(kind='execution_duration', unit='seconds')
     if field == 'study_metrics' or field.startswith('study_metrics.'):
@@ -1433,7 +1460,7 @@ def field_semantics(registry, tool, field, *, function=None):
     if tool == 'evaluate_cell_predictions' and (field == 'metrics' or field.startswith('metrics.')):
         semantics.update(kind='prediction_evaluation', description_source='accepted_prediction_metrics',
             description='For PT, Pearson compares per-cCRE mean predicted and measured perturbed TF-IDF. For OSP, fitted R² compares mean stimulated signals or their changes from the same measured resting baseline, across all or the top 1000 measured DA cCREs. Wasserstein uses the latter space. '
-            'OSP joint plots show the prediction Query resting and predicted cells with measured stimulated cells. A separate reference supplies its own resting mean for both changes. '
+            'Response layouts show input and predicted states. Only a measured extension adds observed outcomes. A separate reference supplies its own resting mean for both changes. '
             'DA ranks use measured populations. Direction accuracy compares the signs after subtracting the measured control mean.')
         parts = field.split('.')
         dimension = metric_dimension_label(tool, field if len(parts) <= 2 else field.rsplit('.', 1)[0])

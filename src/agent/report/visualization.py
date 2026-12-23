@@ -80,7 +80,6 @@ _PRIMARY_PALETTE = (
 )
 _METRIC_ORDER = ("NMI", "ARI", "AMI", "Homogeneity")
 _METRIC_FACT_KEYS = ("nmi", "ari", "ami", "homogeneity")
-_METRIC_COLORS = ("#4c78a8", "#f58518", "#54a24b", "#b279a2")
 _FIGURE_KIND_BY_TOOL: Mapping[str, str] = {
 
     "evaluate_cell_clustering": "clustering_metrics",
@@ -471,6 +470,8 @@ def _supported_figure_sources(
     by_id = {step["step_id"]: step for step in snapshot.payload["steps"]}
     for ordered in snapshot.payload["workflow"]["ordered_steps"]:
         step_id, tool_name = ordered["step_id"], ordered["tool_name"]
+        if tool_name == 'evaluate_cell_clustering' and not by_id[step_id]['facts'].get('plot', True):
+            continue
         kind = _FIGURE_KIND_BY_TOOL.get(tool_name)
         capability = snapshot.cell_results.get(step_id)
         if (automatic_coordinates and capability is not None and capability['coordinates']
@@ -494,6 +495,7 @@ def _derive_figure_projections(
         )
 
     projections: list[_FigureProjection] = []
+    layouts = {}
     for step_id, tool_name, kind, step in _supported_figure_sources(snapshot, automatic_coordinates=automatic_coordinates):
         if tool_name == "annotate_scATAC_cell_types":
             continue
@@ -514,10 +516,11 @@ def _derive_figure_projections(
             from agent.tools.analysis.categorical import coordinates, observations, require_same_cells
             try:
                 ids, xy = coordinates(path, capability['file']['sha256'], capability['coordinates'])
+                layouts[step_id] = ids, xy
                 grouping, labels = capability['groups'], ()
                 if grouping is not None:
                     other, values = observations(grouping['path'], grouping['sha256'], grouping['field'])
-                    require_same_cells(ids, other)
+                    require_same_cells(ids, other, left_source=capability['file']['sha256'], right_source=grouping['sha256'])
                     if values.isna().any():
                         raise ValueError('Accepted clustering contains missing labels')
                     labels = tuple(map(str, values))
@@ -576,6 +579,10 @@ def _derive_figure_projections(
                 kind="clustering_evaluation_json",
                 tool_name=tool_name,
             )
+            for item in artifacts:
+                if item['producing_step_id'] == step_id and item['artifact_kind'] == 'clustering_layout':
+                    from .annotation_visualization import clustering_projection
+                    projections.append(clustering_projection(step_id, item))
             data = _metric_data(facts)
             digest = _domain_digest(
                 "agent.visualization.clustering-metrics-data.v1",
@@ -613,14 +620,14 @@ def _derive_figure_projections(
     if annotation_figures:
         from .annotation_visualization import projections as annotation_projections
         try:
-            projections.extend(annotation_projections(snapshot, marker_activity=marker_activity_figures))
+            projections.extend(annotation_projections(snapshot, marker_activity=marker_activity_figures, layouts=layouts))
         except (ValueError, OSError, KeyError, TypeError) as exc:
             raise AnalysisVisualizationError("VISUALIZATION_SOURCE_INVALID", "Pinned annotation/comparison figure data are invalid.") from exc
         order = {s["step_id"]:i for i,s in enumerate(snapshot.payload["workflow"]["ordered_steps"])}
         projections.sort(key=lambda p:order[p.source_step_ids[0]])
     if qc_figures:
         for value in snapshot.qc_inputs:
-            projections.extend(_qc_projection(lambda value=value: value))
+            projections.extend(_qc_projection(value))
         order = {s['step_id']: i for i, s in enumerate(snapshot.payload['workflow']['ordered_steps'])}
         projections.sort(key=lambda p: order[p.source_step_ids[0]])
     return tuple(projections)
@@ -685,17 +692,31 @@ def _run_qc_inputs(run):
     return tuple(result)
 
 
-def _qc_projection(read_sources):
+def _qc_projection(inputs):
     """Descriptive plots from pinned obs/uns only; X and fragment arrays stay unread."""
     import h5py
     from anndata.io import read_elem
     from agent.tools._file_identity import checked_file
-    from agent.tools.analysis import peak_h5ad  # optional native HDF5 filters
-    inputs = read_sources(); primary = inputs['primary']
-    with h5py.File(checked_file(primary['path'], primary['sha256']), 'r') as handle:
-        obs = read_elem(handle['obs'])
-    if len(obs) != primary['n_cells'] or not obs.index.is_unique:
+    from agent.tools.analysis.categorical import selected_observations
+    primary = inputs['primary']
+    profiles = []
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        handles = {(p['path'], p['sha256']): None for p in (primary, *inputs['profiles'])}
+        for path, sha in handles:
+            handles[path, sha] = stack.enter_context(h5py.File(checked_file(path, sha), 'r'))
+        handle = handles[primary['path'], primary['sha256']]
+        fields = [k for k in ('n_fragment', 'tsse') if k in handle['obs']]
+        obs = selected_observations(handle, fields)
+        for p in inputs['profiles']:
+            handle = handles[p['path'], p['sha256']]
+            values = np.asarray(read_elem(handle['uns'][p['slot']]))
+            if values.ndim != 1 or not np.isfinite(values).all():
+                raise ValueError('Invalid saved native QC profile.')
+            profiles.append(dict(slot=p['slot'], n_cells=p['n_cells'], values=values.tolist()))
+    if len(obs) != primary['n_cells']:
         raise ValueError('QC observation population differs from accepted result.')
+
     def numeric(name):
         if name not in obs: return None
         values = np.asarray(obs[name], dtype=float)
@@ -703,13 +724,6 @@ def _qc_projection(read_sources):
     depth, tsse = numeric('n_fragment'), numeric('tsse')
     if depth is None and tsse is None:
         raise ValueError('No native QC observations are available.')
-    profiles = []
-    for p in inputs['profiles']:
-        with h5py.File(checked_file(p['path'], p['sha256']), 'r') as handle:
-            values = np.asarray(read_elem(handle['uns'][p['slot']]))
-        if values.ndim != 1 or not np.isfinite(values).all():
-            raise ValueError('Invalid saved native QC profile.')
-        profiles.append(dict(slot=p['slot'], n_cells=p['n_cells'], values=values.tolist()))
     value = dict(n_cells=len(obs), cell_ids=list(map(str, obs.index)), depth=depth, tsse=tsse,
         profiles=profiles, thresholds=inputs['thresholds'], selected_cells=inputs['selected_cells'])
     digest = _domain_digest('agent.numeric-native-qc.v1', value)
@@ -759,15 +773,6 @@ def _render_qc(figure, value):
     axes[1,2].text(0,.95, f"Measurement barcodes: {value['n_cells']:,}\nSelected filter output: {value['selected_cells'] if value['selected_cells'] is not None else 'not selected'}\n\nProfiles retain producer populations.\nNo QC recomputation, refiltering or\nscientific rerun.\n\nThresholds:\n"+'\n'.join(f'{k}: {v}' for k,v in value['thresholds'].items() if k in ('min_counts','max_counts','min_tsse','max_tsse')),va='top',fontsize=8)
 
 
-def _cell_overlay_projection(read_sources, *, umap_version=4) -> tuple[_FigureProjection, ...]:
-    """Categorical presentation of explicitly qualified, unchanged coordinates.
-
-    The application reader binds accepted sources; the existing categorical
-    owner supplies typed labels. This composer performs no scientific join.
-    """
-    return (_cell_plot(read_sources(), umap_version=umap_version),)
-
-
 def _cell_plot(value, *, umap_version=4):
     from agent.tools.analysis.categorical import _labels, is_continuous
     xy, ids = value['coordinates'], value['cell_ids']
@@ -781,7 +786,8 @@ def _cell_plot(value, *, umap_version=4):
         digest = _umap_plot_digest(ids, xy, ())
         figure_id = kind + '-coordinates-' + digest[:16]
         return _FigureProjection(figure_id, kind + '_coordinates', figure_id + '.png',
-            (value['sources'][0]['producing_step_id'],), tuple(value['sources']), digest, 8*_DPI, 6*_DPI, _DPI,
+            tuple(s['producing_step_id'] for s in value['sources'] if 'producing_step_id' in s),
+            tuple(value['sources']), digest, 8*_DPI, 6*_DPI, _DPI,
             dict(n_cells=len(ids), coordinate_shape=tuple(xy.shape), coordinate_dtype=str(xy.dtype),
                  legend_columns=1, correspondence=value['correspondence'], delivery='accepted_cell_overlay', **requested),
             _UmapData(ids, xy, (), (), (), point_size, coordinate_method=method))
@@ -801,7 +807,7 @@ def _cell_plot(value, *, umap_version=4):
             dict(n_cells=len(ids), continuous_field=value['field'], finite_count=int(finite.sum()),
                  nonfinite_count=int((~finite).sum()), correspondence=value['correspondence'],
                  coordinate_reused=True, legend_columns=1, delivery='accepted_cell_overlay', **requested), data)
-    tokens, labels, ordered = _labels(value['labels'])
+    tokens, labels, ordered = value.get('categories') or _labels(value['labels'])
     missing = '{"missing":true}'
     values = tuple(missing if t is None else t for t in tokens)
     observed = set(tokens)
@@ -839,23 +845,29 @@ def _cell_plot(value, *, umap_version=4):
         tuple(value['sources']), digest, int((8 + 1.5*(columns-1))*_DPI), 6*_DPI, _DPI, presentation, data)
 
 
-def _coordinate_plot_projections(read_sources):
-    layout, values = read_sources()
+def _coordinate_plot_projections(layout, values):
+    # A panel set shares a single coordinate source and its correspondence.
+    if layout == 'panels':
+        from itertools import groupby
+        return tuple(_coordinate_panels(tuple(_cell_plot(v) for v in group))
+                     for _, group in groupby(values, key=lambda v: v['sources'][0]))
     plots = tuple(_cell_plot(value) for value in values)
-    if layout == 'separate':
-        return tuple({p.figure_id: p for p in plots}.values())
-    sources = [plots[0].source_artifacts[0], *(p.source_artifacts[1] for p in plots)]
+    return tuple({p.figure_id: p for p in plots}.values())
+
+
+def _coordinate_panels(plots):
+    sources = [plots[0].source_artifacts[0], *(p.source_artifacts[1] for p in plots if len(p.source_artifacts) > 1)]
     digest = _sha256_bytes(_canonical_json_bytes([p.plotting_data_sha256 for p in plots]))
     identity = 'cell-panels-' + _sha256_bytes(_canonical_json_bytes([digest, sources]))[:16]
     columns = min(2, len(plots))
-    return (_FigureProjection(identity, plots[0].figure_kind, identity + '.png',
+    return _FigureProjection(identity, plots[0].figure_kind, identity + '.png',
         tuple(dict.fromkeys(s['producing_step_id'] for s in sources if 'producing_step_id' in s)),
         tuple(sources), digest, max(p.width_px for p in plots)*columns,
         plots[0].height_px*math.ceil(len(plots)/columns), _DPI,
         dict(delivery='accepted_cell_overlay', layout='panels', panels=[p.presentation for p in plots],
              requested_plot_indices=[i for p in plots for i in p.presentation['requested_plot_indices']],
              correspondence=plots[0].presentation['correspondence']),
-        _ScientificPanelData('coordinate_panels', plots)),)
+        _ScientificPanelData('coordinate_panels', plots))
 
 
 def get_supported_visualization_kinds(
@@ -986,33 +998,37 @@ def _render_umap(figure: Figure, data: _UmapData, *, legend_columns: int, box=(0
 
 
 def _render_metrics(figure: Figure, data: _MetricData) -> None:
-    axes = figure.add_axes((0.1, 0.16, 0.86, 0.74))
-    positions = np.arange(len(data.names))
-    bars = axes.bar(positions, data.values, color=_METRIC_COLORS, width=0.68)
-    axes.axhline(0.0, color="#333333", linewidth=0.8)
-    axes.set_ylim(-1.0, 1.0)
-    axes.set_xticks(positions, data.names)
-    axes.set_ylabel("Score")
-    axes.set_title("Clustering evaluation metrics")
-    axes.grid(axis="y", color="#dddddd", linewidth=0.6)
-    axes.set_axisbelow(True)
-    for bar, value in zip(bars, data.values, strict=True):
-        offset = 0.035 if value >= 0 else -0.035
-        vertical = "bottom" if value >= 0 else "top"
-        axes.text(
-            bar.get_x() + bar.get_width() / 2.0,
-            value + offset,
-            f"{value:.3f}",
-            ha="center",
-            va=vertical,
-            fontsize=8.0,
-        )
+    from agent.tools.models.scientific_figures import metric_bars
+    metric_bars(figure.add_axes((0.1, 0.16, 0.86, 0.74)), data.names, data.values, "Clustering evaluation metrics")
 
 
+def evaluation_projection(view, figure, sources):
+    identity = _domain_digest('agent.evaluation.figure.v1', [view, sources])
+    key = view + '-' + identity[:16]
+    if view == 'clustering-metrics':
+        width, height = 7 * _DPI, int(4.5 * _DPI)
+        data = _metric_data(figure)
+    elif view == 'sankey':
+        width, height = figure.layout.width * 2, figure.layout.height * 2
+        data = _ScientificPanelData('sankey', figure)
+    else:
+        if figure is None:
+            raise ValueError('No defined values for this view.')
+        width, height = (int(v * _DPI) for v in figure.get_size_inches())
+        data = _ScientificPanelData('evaluation', figure)
+    steps = tuple(dict.fromkeys(s['producing_step_id'] for s in sources if 'producing_step_id' in s))
+    return _FigureProjection(key, view, key + '.png', steps, tuple(sources), identity, width, height, _DPI,
+                             dict(delivery='evaluation_plot'), data)
 
 
 def _render_figure(projection: _FigureProjection, path: Path) -> None:
-    figure = Figure(
+    data = projection.data
+    if isinstance(data, _ScientificPanelData) and data.kind == 'sankey':
+        data.value.write_image(path, scale=2)
+        with path.open('rb') as handle:
+            os.fsync(handle.fileno())
+        return
+    figure = data.value if isinstance(data, _ScientificPanelData) and data.kind == 'evaluation' else Figure(
         figsize=(projection.width_px / projection.dpi, projection.height_px / projection.dpi),
         dpi=projection.dpi,
     )
@@ -1026,7 +1042,10 @@ def _render_figure(projection: _FigureProjection, path: Path) -> None:
         elif isinstance(projection.data, _MetricData):
             _render_metrics(figure, projection.data)
         elif isinstance(projection.data, _ScientificPanelData):
-            if projection.data.kind == 'qc_metrics':
+            if projection.data.kind == 'evaluation':
+                from agent.tools.analysis.figure_fonts import _prepare_fonts
+                _prepare_fonts(figure)
+            elif projection.data.kind == 'qc_metrics':
                 _render_qc(figure, projection.data.value)
             elif projection.data.kind == 'coordinate_panels':
                 plots = projection.data.value
@@ -1344,7 +1363,7 @@ def _visualization_reference(
     return Path(visualization).expanduser().resolve(), None
 
 
-def _build_bundle(output_dir, projections, recheck, manifest_builder, *, overwrite=False):
+def _build_bundle(output_dir, projections, sources, manifest_builder, *, overwrite=False):
     """Render and atomically install either publisher's qualified projections."""
     if not isinstance(overwrite, bool):
         raise TypeError("`overwrite` must be a boolean.")
@@ -1392,7 +1411,12 @@ def _build_bundle(output_dir, projections, recheck, manifest_builder, *, overwri
                     'The requested PNG exceeds the supported delivery size.')
             png_digests[projection.figure_id] = _sha256_file(figure_path)
         _fsync_directory(figures_dir)
-        recheck()
+        from agent.tools._file_identity import unchanged
+        try:
+            unchanged(sources)
+        except (ValueError, OSError) as exc:
+            raise AnalysisVisualizationError("VISUALIZATION_SOURCE_CHANGED",
+                "A visualization source changed during preparation.") from exc
         manifest = manifest_builder(projections, png_digests, renderer)
         manifest_bytes = _canonical_json_bytes(manifest)
         manifest_path = staging / ANALYSIS_VISUALIZATION_MANIFEST_FILENAME
@@ -1458,7 +1482,7 @@ def build_analysis_visualizations(
 
 
 def _publish_visualizations(snapshot, output_dir, automatic_coordinates, *, overwrite=False):
-    from agent.tools._file_identity import snapshots, unchanged
+    from agent.tools._file_identity import snapshots
     try:
         before = snapshots([value["file"]["path"] for value in snapshot.cell_results.values()
                             if value.get("file")])
@@ -1468,15 +1492,7 @@ def _publish_visualizations(snapshot, output_dir, automatic_coordinates, *, over
     if not projections:
         return None
 
-    def recheck():
-        try:
-            unchanged(before)
-            unchanged(snapshot.sources)
-        except (ValueError, OSError) as exc:
-            raise AnalysisVisualizationError("VISUALIZATION_SOURCE_CHANGED",
-                "A visualization source changed during preparation.") from exc
-
-    result, manifest = _build_bundle(output_dir, projections, recheck,
+    result, manifest = _build_bundle(output_dir, projections, {**before, **snapshot.sources},
         lambda projections, pngs, renderer: _manifest_payload(snapshot, projections, pngs, renderer,
                                                             automatic_coordinates=automatic_coordinates),
         overwrite=overwrite)
@@ -1484,12 +1500,12 @@ def _publish_visualizations(snapshot, output_dir, automatic_coordinates, *, over
                 run_id=snapshot.run_id, request_id=snapshot.request_id, plan_id=snapshot.plan_id), manifest
 
 
-def build_cell_overlay_visualizations(read_sources, output_dir, *, publisher, kind='cell_overlay'):
+def build_cell_overlay_visualizations(projections, output_dir, before, *, publisher):
     """Publish an Interaction's figure from existing qualified scientific inputs.
 
     The application reader owns source selection and correspondence. This uses
-    the native figure renderer and bundle writer without any scientific Run,
-    plan, evidence file or new scientific verification authority.
+    the source snapshots taken before reading, the native figure renderer
+    and the shared bundle writer. No scientific Run is created.
     """
     if (not isinstance(publisher, Mapping) or set(publisher) != {'session_id', 'turn_id'}
             or any(type(value) is not str or not value or len(value) > 256
@@ -1497,25 +1513,12 @@ def build_cell_overlay_visualizations(read_sources, output_dir, *, publisher, ki
                    for value in publisher.values())):
         raise ValueError('An exact Interaction publisher is required.')
     publisher = dict(publisher)
-    from .annotation_visualization import marker_activity_projection
-    project = {'qc': _qc_projection, 'cell_overlay': _cell_overlay_projection,
-               'marker_activity_umap': marker_activity_projection,
-               'coordinate_plot': _coordinate_plot_projections}[kind]
-    projections = project(read_sources)
-
-    def recheck():
-        def records(values):
-            return [_figure_manifest_record(value, "0" * 64) for value in values]
-        if records(projections) != records(project(read_sources)):
-            raise AnalysisVisualizationError("VISUALIZATION_SOURCE_CHANGED",
-                                             "A visualization source changed during preparation.")
-
-    result, _ = _build_bundle(output_dir, projections, recheck,
+    result, _ = _build_bundle(output_dir, projections, before,
         lambda projections, pngs, renderer: _interaction_manifest_payload(publisher, projections, pngs, renderer))
     return dict(result, publisher=dict(kind='interaction', **publisher))
 
 
-def _validate_visualizations(snapshot, visualization, cell_overlay=None):
+def _validate_visualizations(snapshot, visualization):
     manifest_path, expected_manifest_digest = _visualization_reference(visualization)
     manifest, manifest_bytes = _load_strict_manifest(manifest_path)
     figure_set = manifest.get("figure_set")
@@ -1535,13 +1538,10 @@ def _validate_visualizations(snapshot, visualization, cell_overlay=None):
     if versions not in (set(), {3}, {4}):
         raise AnalysisVisualizationError("VISUALIZATION_SOURCE_INVALID", "Invalid UMAP projection version.")
     umap_version = 3 if 3 in versions else 4
-    if cell_overlay is None:
-        projections = _derive_figure_projections(snapshot, annotation_figures=version == 2,
-            automatic_coordinates=automatic_coordinates, umap_version=umap_version,
-            qc_figures=figure_set.get('numeric_qc_projection_version') == 1,
-            marker_activity_figures=figure_set.get('marker_activity_projection_version') == 1)
-    else:
-        projections = _cell_overlay_projection(cell_overlay, umap_version=umap_version)
+    projections = _derive_figure_projections(snapshot, annotation_figures=version == 2,
+        automatic_coordinates=automatic_coordinates, umap_version=umap_version,
+        qc_figures=figure_set.get('numeric_qc_projection_version') == 1,
+        marker_activity_figures=figure_set.get('marker_activity_projection_version') == 1)
     if not projections:
         raise AnalysisVisualizationError("VISUALIZATION_NO_SUPPORTED_FIGURES", "No supported figures.")
     plotting = manifest.get('plotting')
@@ -1612,7 +1612,6 @@ def verify_analysis_visualizations(
     visualization: str | Path | AnalysisVisualizationResult,
     *,
     registry: ToolRegistry,
-    cell_overlay=None,
 ) -> VerificationResult:
     """Freshly verify source evidence, plotting metadata, and persisted PNGs."""
 
@@ -1657,7 +1656,7 @@ def verify_analysis_visualizations(
     )
 
     try:
-        _validate_visualizations(snapshot, visualization, cell_overlay)
+        _validate_visualizations(snapshot, visualization)
     except (AnalysisVisualizationError, OSError, TypeError) as exc:
         code = getattr(exc, "code", "VISUALIZATION_BUNDLE_INVALID")
         checks.append(

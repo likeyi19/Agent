@@ -38,12 +38,13 @@ def test_shallow_fields_preserve_unicode_and_source_identity_without_array_reads
     monkeypatch.setattr(h5py.Dataset, '__getitem__',
                         lambda *a, **k: pytest.fail('Field discovery read dataset values.'))
     choices = source_field_choices(binding)
+    axes = {k: dict(fields=[], complete=True) for k in ('var', 'uns', 'obsm')}
     assert choices == [dict(source='source.0', resource_id=binding.members[0]['resource_id'],
                            source_sha256=binding.members[0]['source_sha256'],
-                           fields=['Cell Type α', 'shared'], complete=True),
+                           fields=['Cell Type α', 'shared', 'continuous'], axes=axes, complete=True),
                        dict(source='source.1', resource_id=binding.members[1]['resource_id'],
                            source_sha256=binding.members[1]['source_sha256'],
-                           fields=['condition', 'shared'], complete=True)]
+                           fields=['condition', 'shared', 'continuous'], axes=axes, complete=True)]
     assert str(tmp_path) not in json.dumps(choices)
 
 
@@ -60,10 +61,10 @@ def test_selected_dataset_role_controls_field_names_and_replay_has_no_io(tmp_pat
              InputRole('transfer_cell_labels', 'query_dataset', 'source.0'),
              InputRole('evaluate_cell_clustering', 'ground_truth_dataset', 'source.0')]
     assert source_field_inputs(registry, binding, roles, choices) == {
-        ('transfer_cell_labels', 'reference_label_key'): ('condition', 'shared'),
-        ('evaluate_cell_clustering', 'label_key'): ('Cell Type α', 'shared')}
+        ('transfer_cell_labels', 'reference_label_key'): ('condition', 'shared', 'continuous'),
+        ('evaluate_cell_clustering', 'label_key'): ('Cell Type α', 'shared', 'continuous')}
     assert source_field_inputs(registry, binding, roles[:1], choices) == {
-        ('transfer_cell_labels', 'reference_label_key'): ('condition', 'shared')}
+        ('transfer_cell_labels', 'reference_label_key'): ('condition', 'shared', 'continuous')}
 
 
 def test_private_long_and_unavailable_fields_have_explicit_incomplete_offers(tmp_path):
@@ -73,7 +74,7 @@ def test_private_long_and_unavailable_fields_have_explicit_incomplete_offers(tmp
     binding = RegisteredInputGroup((member(source, 1), member(broken, 2),
                                     member(groups, 3, input_type='groups')), {})
     choices = source_field_choices(binding)
-    assert choices[0]['fields'] == ['cohort'] and choices[0]['complete'] is False
+    assert choices[0]['fields'] == ['cohort', 'continuous'] and choices[0]['complete'] is False
     assert all(row['fields'] == [] and row['complete'] is False for row in choices[1:])
     source.unlink()
     assert source_field_choices(binding)[0]['fields'] == []

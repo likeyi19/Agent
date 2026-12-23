@@ -16,7 +16,6 @@ from agent.tools.analysis.sequence_prediction import write
 
 def prediction_fixture(root, tool):
     """Supply fixed vectors and a synthetic parent, without a model or inference."""
-    from PIL import Image
     pt = tool == rep.PT_PREDICT
     folder = root / 'prediction'
     folder.mkdir()
@@ -37,7 +36,6 @@ def prediction_fixture(root, tool):
     data.obsm['X_epiagent_control' if pt else 'X_epiagent_resting'] = vectors
     data.obsm['X_epiagent_' + family] = vectors + 1
     data.write_h5ad(folder / 'predicted.h5ad')
-    Image.new('RGB', (8, 8)).save(folder / (family + '-signal.png'))
     pub = rep.OWNERS[tool].publication
     result = dict(status='success', method='epiagent', species='human', n_cells=len(data), runtime_seconds=1.)
     manifest = dict(arguments=arguments, contract=pub.contract, profile=pub.profile, result=result,
@@ -74,8 +72,8 @@ def test_joint_response_report(tmp_path, monkeypatch, prediction, combined):
             np.ones((2, 4)), 'c' * 64))
     # Stand in only for the joint fit. Exercise the native population, drawing,
     # file publication and verification code with deterministic coordinates.
-    def coordinates(vectors, states, ids, seed):
-        return dict(coordinates=np.vstack(vectors)[:, :2], n_neighbors=3, method='Joint UMAP')
+    def coordinates(vectors, seed):
+        return vectors[:, :2], 3
     monkeypatch.setattr(response_projection, 'state_projection', coordinates)
     result = response_projection.execute(args, None)
     states = ad.read_h5ad(output / 'states.h5ad')

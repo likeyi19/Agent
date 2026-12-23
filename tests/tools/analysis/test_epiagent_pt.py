@@ -96,13 +96,16 @@ def test_query_summaries_use_measured_controls_and_shared_edges(tmp_path, monkey
     monkeypatch.setattr(scientific_figures, 'save', lambda fig, root, name: figures.update({name:fig.axes[0]}))
     obs = pd.DataFrame(dict(batch=[0, 1], cell_line=['X', 'Y']))
     baseline = np.array([[1., 3.], [2., 4.]])
-    codes, groups = pd.factorize(obs.batch if grouped else np.array(['pooled', 'pooled']))
-    totals = np.zeros((len(groups), 2, 2, 2))
-    for cell, group in enumerate(codes):
-        totals[group, 0, 0] += baseline[cell] + 1
-        totals[group, 1, 0] += baseline[cell] - 3
-    epiagent_pt.summarize_query(totals, sparse.csr_matrix(baseline), ['x', 'y'], ['A', 'B'],
-        dict(hgnc={'A':'HGNC:1', 'B':'HGNC:2'}), codes, groups, 'batch' if grouped else None, tmp_path)
+    import anndata as ad
+    from agent.tools.models.response_summary import summarize
+    obs.index = ['a','b']
+    keys = dict(frequency_sha256='f'*64, vocabulary_sha256='b'*64)
+    measured = ad.AnnData(sparse.csr_matrix(baseline), obs=obs, uns=keys)
+    observations = pd.concat([obs,obs]).assign(query_cell_id=['a','b']*2, target_gene=['A','A','B','B'],
+        target_hgnc_id=['HGNC:1']*2+['HGNC:2']*2).set_axis(list('wxyz'))
+    pred = ad.AnnData(np.vstack([baseline+1,baseline-3]), obs=observations, uns=dict(**keys,
+        matrix_semantics='pt_predicted_tfidf',pt_prediction=dict(source_sha256='original')))
+    metrics = summarize(pred, measured, dict(context_column='batch' if grouped else None), tmp_path, dict(source_sha256='original'))
     rows = pd.read_csv(tmp_path/'changes.tsv.gz', sep='\t')
     for (key, gene), sub in rows.groupby(['context', 'target_gene']):
         np.testing.assert_equal(sub.measured_control_mean.to_numpy(), baseline[key] if grouped else baseline.mean(axis=0))
@@ -111,9 +114,17 @@ def test_query_summaries_use_measured_controls_and_shared_edges(tmp_path, monkey
     assert summary.positive.tolist()==[2,0]*(2 if grouped else 1)
     assert summary.negative.tolist()==[0,2]*(2 if grouped else 1)
     assert summary.zero.sum()==0
-    assert "response-overview.png" in figures
+    from agent.tools.models.response_summary import read_means
+    views = ['response-signal', 'response-change', 'response-overview']
+    saved = read_means(tmp_path/'changes.tsv.gz', metrics, views)
+    largest = pd.read_csv(tmp_path/'largest-changes.tsv', sep='\t')
+    axes = [scientific_figures.evaluation_figure(view, metrics, saved, largest, args={}).axes[0] for view in views]
+    np.testing.assert_array_equal(axes[-1].images[0].get_array(),
+                                  figures['response-overview.png'].images[0].get_array())
     for name in ("pt-signal.png", "pt-change.png"):
         ax = figures[name]
+        for actual, plotted in zip(axes.pop(0).patches, ax.patches, strict=True):
+            np.testing.assert_array_equal(actual.get_data().values, plotted.get_data().values)
         edges = [artist.get_data().edges for artist in ax.patches]
         assert len(edges) == (4 if grouped else 2)
         assert all(np.array_equal(e, edges[0]) for e in edges)
@@ -135,7 +146,7 @@ def test_decoder_scale_and_stable_extremes():
         verify_scale(measured,{},dict(keys,vocabulary_sha256='other'),bindings)
     declared['supplied_preprocessing_identity']=keys
     verify_scale(measured,declared,keys,bindings)
-    rows=extremes(list('abcde'),np.array([2.,0.,2.,-1.,1.]),np.ones(5),'Y',None,3)
+    rows=extremes(list('abcde'),np.array([2.,0.,2.,-1.,1.]),np.ones(5),np.array([1.,-1.,1.,-2.,0.]),'Y',None,3)
     assert [r['ccre'] for r in rows]==list('acdb')
     assert [r['predicted_change'] for r in rows]==[1,1,-2,-1]
 
@@ -160,22 +171,19 @@ def test_pt_feature_modes_preserve_axis_and_defaults():
 
 
 @pytest.mark.parametrize('distinct,groups', [(0, 1), (1, 1), (5, 10), (24, 6), (28, 30)])
-def test_shared_response_preview_labels_actual_features(tmp_path, monkeypatch, distinct, groups):
-    from agent.tools.models import scientific_figures, response_summary
+def test_shared_response_preview_labels_actual_features(distinct, groups):
+    from agent.tools.models import response_summary
     axis = [f'feature-{i}' for i in range(32)]
-    rows, summaries, series = [], [], []
+    rows, series = [], []
     for index in range(groups):
         label = f'group-{index}'
         delta = np.zeros(len(axis))
         for k in range(min(distinct, 4)):
             delta[(4 * index + k) % distinct] = (2, 1, -1, -2)[k]
         series.append((label, delta))
-        rows.extend(response_summary.extremes(axis, delta, np.zeros_like(delta), label, 'test', 3))
-        summaries.append(response_summary.describe_change(label, 'test', 3, delta))
-    figures = []
-    monkeypatch.setattr(scientific_figures, 'save', lambda fig, *_: figures.append(fig))
-    response_summary.overview(tmp_path, axis, rows, series, summaries, title='Changes')
-    heatmap = figures[0].axes[0]
+        rows.extend(response_summary.extremes(axis, delta, np.zeros_like(delta), delta, label, 'test', 3))
+    labels, values = zip(*series)
+    heatmap = response_summary.overview(axis, rows, labels, np.stack(values)).axes[0]
     title = heatmap.get_title()
     assert len(heatmap.get_yticklabels()) == (min(24, distinct) or 2)
     assert len(heatmap.get_xticklabels()) == min(24, groups)
@@ -185,4 +193,3 @@ def test_shared_response_preview_labels_actual_features(tmp_path, monkeypatch, d
     else:
         assert 'no nonzero changes' in title and 'decoder order' in title and 'top two' not in title
     assert ('first 24 of 30 groups' in title) == (groups > 24)
-    assert len((tmp_path / 'change-summary.tsv').read_text().splitlines()) == groups + 1

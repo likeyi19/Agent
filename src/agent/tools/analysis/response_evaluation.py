@@ -7,6 +7,9 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
+from .figure_fonts import optional_plot
+from .sequence_reference import assembly_labels_match
+
 
 def rank_measured_features(rest, truth):
     """Rank measured OSP changes on an already aligned decoder axis."""
@@ -65,11 +68,20 @@ def _labels(data, column):
 def _blocks(data, rows):
     # Bound dense reads even for a full canonical output.
     step = max(1, 1_000_000 // data.n_vars)
+    matrix = data.X
     for start in range(0, len(rows), step):
-        yield data.X[rows[start:start + step], :]
+        block = rows[start:start + step]
+        # h5py requires increasing selections. Restore the requested order within the block.
+        if np.any(np.diff(block) < 0):
+            order = np.argsort(block)
+            yield matrix[block[order], :][order.argsort()]
+        else:
+            if block[-1] - block[0] == len(block) - 1:
+                block = slice(block[0], block[-1] + 1)
+            yield matrix[block, :]
 
 
-def _measured(data, rows, cols, axis):
+def _measured(data, rows, cols, axis, *, label=None):
     chunks = []
     for block in _blocks(data, rows):
         matrix = sparse.csr_matrix(block[:, cols])
@@ -77,16 +89,23 @@ def _measured(data, rows, cols, axis):
             raise ValueError('Measured native TF-IDF must contain finite nonnegative values')
         matrix.eliminate_zeros()
         chunks.append(matrix)
-    return ad.AnnData(sparse.vstack(chunks, format='csr'),
-                      obs=pd.DataFrame(index=data.obs_names[rows]), var=pd.DataFrame(index=axis))
+    matrix = chunks[0] if len(chunks) == 1 else sparse.vstack(chunks, format='csr')
+    return ad.AnnData(matrix,
+                      obs=data.obs[[label] if label else []].iloc[rows], var=pd.DataFrame(index=axis))
 
 
-def _mean_prediction(data, rows):
-    total = np.zeros(data.n_vars, dtype=np.float64)
+def _mean_signal(data, rows, *, measured_columns=None):
+    width = data.n_vars if measured_columns is None else len(measured_columns)
+    total = np.zeros(width, dtype=np.float64)
     for block in _blocks(data, rows):
+        if measured_columns is not None:
+            block = block[:, measured_columns]
+            values = block.data if sparse.issparse(block) else block
+            if (values < 0).any():
+                raise ValueError('Measured native TF-IDF must be nonnegative')
         total += np.asarray(block.sum(axis=0, dtype=np.float64)).ravel()
     if not np.isfinite(total).all():
-        raise ValueError('Nonfinite predicted accessibility')
+        raise ValueError('Nonfinite accessibility')
     return total / len(rows)
 
 
@@ -95,12 +114,11 @@ def evaluate_populations(predicted, reference, args, root=None, *, vocab=None):
     from epiagent.utils import pt_response_metrics
     if predicted.uns.get('matrix_semantics') != 'pt_predicted_tfidf' or reference.uns.get('matrix_semantics') != 'native_tfidf':
         raise ValueError('Select fixed PT predicted TF-IDF and measured native TF-IDF')
-    if any(data.uns.get('assembly') != 'hg38' for data in (predicted, reference)):
+    if not assembly_labels_match(('hg38', predicted.uns.get('assembly'), reference.uns.get('assembly'))):
         raise ValueError('PT evaluation requires human hg38 cCREs')
-    for key in ('frequency_sha256', 'vocabulary_sha256'):
-        identity = predicted.uns.get(key)
-        if not isinstance(identity, str) or len(identity) != 64 or any(c not in '0123456789abcdef' for c in identity) or reference.uns.get(key) != identity:
-            raise ValueError(f'PT evaluation requires matching {key} for both inputs')
+    from .model_inputs import same_scale
+    if not same_scale(predicted.uns, reference.uns):
+        raise ValueError('PT evaluation requires matching frequency_sha256 and vocabulary_sha256 for both inputs')
     for data in (predicted, reference):
         if not data.n_vars or not data.n_obs or data.X is None:
             raise ValueError('Evaluation requires cells and accessibility features')
@@ -135,6 +153,8 @@ def evaluate_populations(predicted, reference, args, root=None, *, vocab=None):
     for context in dict.fromkeys(contexts):
         control_rows = np.flatnonzero((truth_contexts == context) & controls)
         rest = _measured(reference, control_rows, cols, predicted.var_names) if len(control_rows) else None
+        if rest is not None:
+            control_mean = np.asarray(rest.X.mean(axis=0, dtype=np.float64)).ravel()
         for key in sorted(set(genes[contexts == context]), key=vocab.names.get):
             gene = vocab.names[key]
             rows = np.flatnonzero((contexts == context) & (genes == key))
@@ -152,8 +172,8 @@ def evaluate_populations(predicted, reference, args, root=None, *, vocab=None):
                 continue
             truth = _measured(reference, truth_rows, cols, predicted.var_names)
             indices, scores = _rank_pt_features(rest, truth)
-            metrics, changes = pt_response_metrics(_mean_prediction(predicted, rows),
-                np.asarray(rest.X.mean(axis=0, dtype=np.float64)).ravel(),
+            metrics, changes = pt_response_metrics(_mean_signal(predicted, rows),
+                control_mean,
                 np.asarray(truth.X.mean(axis=0, dtype=np.float64)).ravel(), indices, scores)
             result.update(metrics, status='evaluated')
             if not len(changes):
@@ -188,36 +208,52 @@ def evaluate_populations(predicted, reference, args, root=None, *, vocab=None):
     if root is not None:
         changes = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
         from .pt_comparisons import comparison_table
+        comparison_table(report, changes).to_csv(root/'pt-comparisons.tsv', sep='\t', index=False)
         if not changes.empty:
-            comparison_table(report, changes).to_csv(root/'pt-comparisons.tsv', sep='\t', index=False)
             changes.to_csv(root/'pt-da.tsv.gz', sep='\t', index=False)
-            _draw(changes, results, root, column)
+            if args.get('plot', True):
+                with optional_plot(root):
+                    _draw(changes, results, root, column)
     return report
 
 
 def _draw(changes, results, root, column):
-    from agent.tools.models.scientific_figures import panels, save
+    from agent.tools.models.scientific_figures import save
+    from .prediction_evaluation import PT_FIGURES
+    for name in PT_FIGURES:
+        save(pt_figure(name, changes, results, column), root, name)
+
+
+def pt_figure(name, changes, results, column):
+    from agent.tools.models.scientific_figures import panels
+    if name in ('pt-pcc.png', 'pt-direction-boxplots.png'):
+        return _comparison_figure(name, results, column)
     scope = f"Measured controls grouped by {column}" if column else "Pooled measured controls"
     from matplotlib import colormaps
     palette = colormaps['turbo'](np.linspace(.05, .95, len(results)))
     colors = {(row['target_gene'],row['context']):color for row,color in zip(results, palette)}
-    selected = changes.loc[changes.top1000]
-    for x, y, xlabel, ylabel, name in [
-            ('predicted_mean', 'measured_mean', 'Predicted mean TF-IDF', 'Measured mean TF-IDF', 'pt-means.png'),
-            ('measured_change', 'predicted_change', 'Measured mean change', 'Predicted mean change', 'pt-changes.png')]:
+    if name in ('pt-means.png', 'pt-changes.png'):
+        if name == 'pt-means.png':
+            x, y = 'predicted_mean', 'measured_mean'
+            xlabel, ylabel = 'Predicted mean TF-IDF', 'Measured mean TF-IDF'
+        else:
+            x, y = 'measured_change', 'predicted_change'
+            xlabel, ylabel = 'Measured mean change', 'Predicted mean change'
+        selected = changes.loc[changes.top1000]
+        comparisons = {(r['target_gene'], str(r['context'])): r for r in results}
         fig, (axis,) = panels()
         for (context, gene), frame in selected.groupby(['context','target_gene'], dropna=False, observed=True):
             label = gene if pd.isna(context) else f'{gene} ({context})'
-            color = colors[gene, None if pd.isna(context) else context]
+            result = comparisons[gene, str(None if pd.isna(context) else context)]
+            color = colors[gene, result['context']]
             if x == 'predicted_mean':
-                score = next(r['pearson_top1000'] for r in results if r['target_gene'] == gene
-                             and (r['context'] == context or (r['context'] is None and pd.isna(context))))
+                score = result['pearson_top1000']
                 label += ' · r undefined' if score is None else f' · r={score:.3f}'
             axis.scatter(frame[x], frame[y], s=8, alpha=.5, label=label, color=color)
         axis.set(xlabel=xlabel, ylabel=ylabel, title=f'Overall top measured DA cCREs (up to 1,000 per comparison)\n{scope}')
         if len(selected):
             axis.legend(loc='center left', bbox_to_anchor=(1, .5), fontsize=8, ncols=1+len(results)//20)
-        save(fig, root, name)
+        return fig
     fig, axes = panels(3)
     fig.suptitle(scope)
     for ax, direction in zip(axes, ('up', 'down', 'combined')):
@@ -225,7 +261,7 @@ def _draw(changes, results, root, column):
             values = result.get('direction_accuracy', {})
             pairs = [(int(n), v['combined'] if direction == 'combined' else v[direction]['accuracy'])
                      for n, v in values.items()]
-            pairs = [(n, score) for n, score in pairs if score is not None]
+            pairs = sorted((n, score) for n, score in pairs if score is not None)
             if pairs:
                 label = result['target_gene']
                 if result['context'] is not None:
@@ -236,8 +272,7 @@ def _draw(changes, results, root, column):
     handles = {line.get_label():line for ax in axes for line in ax.lines}
     if handles:
         fig.legend(handles.values(), handles.keys(), loc='outside right center', fontsize=8)
-    save(fig, root, 'pt-direction.png')
-    _comparison_figures(results, root, column)
+    return fig
 
 
 def osp_metrics(predicted_mean, resting_mean, observed_mean, predictions, measured, indices, scores, budget):
@@ -282,45 +317,12 @@ def osp_metrics(predicted_mean, resting_mean, observed_mean, predictions, measur
     return metrics, features
 
 
-def _observed_embeddings(predicted, truth, args, original, pins):
-    from agent.tools.models import epiagent, epiagent_osp
-    from agent.tools.models.epiagent_rdi import prepare_sentences
-    from .cell_representation import OWNERS, OSP_PREDICT, OSP_TRAIN
-    provenance = predicted.uns['osp_prediction']
-    cached = predicted.uns.get('observed_stimulated_embeddings')
-    if original and cached is not None:
-        projection = predicted.uns['osp_state_projection']
-        ids = np.asarray(projection['cell_ids'])[np.asarray(projection['states']) == 'Observed stimulated']
-        if len(cached) == len(ids) and np.array_equal(ids, truth.obs_names):
-            return cached, 'accepted_prediction'
-    # Follow the verified prediction publication, never a path in user-supplied uns.
-    path = Path(args['input_path']).parent / 'manifest.json'
-    owner = OWNERS[OSP_PREDICT].publication
-    from agent.tools._file_identity import pins as file_pins
-    sha = file_pins([path])[0]['sha256']
-    manifest, output = owner.selected(path, sha)
-    if output['analysis_path'] != args['input_path'] or output['analysis_sha256'] != pins[args['input_path']]:
-        raise ValueError('Joint projection requires the accepted OSP prediction')
-    from .model_inputs import prediction_encoder
-    checkpoint, model_info = prediction_encoder(manifest,pins)
-    pins[str(path)] = sha
-    _, sentences = prepare_sentences(truth, None, dict(preparation='ordered_native_tfidf'))
-    device = provenance['device']
-    model = epiagent_osp.load_model(checkpoint, model_info['architecture'], device, from_backbone=False)
-    np.random.seed(int(provenance['seed']))
-    values = epiagent.embed(model, sentences, device=device, batch_size=int(provenance['batch_size']),
-        max_length=int(provenance['max_length']), is_random=True, phase='stimulated_embeddings')
-    return values.astype('f4'), 'trained_encoder'
-
-
-def evaluate_osp(predicted, reference, args, root, preparation, pins):
-    from agent.tools.models.osp_figure import draw_evaluation, draw_states
-    from .response_projection import state_projection
+def evaluate_osp(predicted, reference, args, root, preparation):
     from agent.tools.training_progress import phase
-    from .cell_representation import DEFAULT_OT_ITERATIONS
+    from .cell_representation import DEFAULT_OT_ITERATIONS, OSP_MEASUREMENT
 
     provenance = predicted.uns['osp_prediction']
-    original = preparation['source_sha256'] == provenance['source_sha256']
+    original = preparation['source_sha256'] == provenance.get('source_sha256')
     budget = args.get('ot_max_iterations', DEFAULT_OT_ITERATIONS)
     if type(budget) is not int or budget < 1:
         raise ValueError('ot_max_iterations must be a positive integer')
@@ -328,11 +330,12 @@ def evaluate_osp(predicted, reference, args, root, preparation, pins):
     control = args.get('control_label')
     stimulus = args.get('stimulated_label')
     if original and column == provenance.get('condition_column'):
-        control = control or provenance['query_resting_label']
-        stimulus = stimulus or provenance['query_stimulated_label']
+        control = control or provenance.get('query_resting_label')
+        stimulus = stimulus or provenance.get('query_stimulated_label')
     if not column or column not in reference.obs or not control or not stimulus or control == stimulus:
         raise ValueError('Select a condition field and distinct resting and stimulated labels')
-    if (predicted.uns.get('assembly') != 'hg38' or provenance.get('measurement') != predicted.uns['matrix_semantics']
+    if (not assembly_labels_match(('hg38', predicted.uns.get('assembly'))) or predicted.uns.get('matrix_semantics') != OSP_MEASUREMENT
+            or provenance.get('measurement', OSP_MEASUREMENT) != OSP_MEASUREMENT
             or any(not axis.is_unique for data in (predicted, reference) for axis in (data.obs_names, data.var_names))
             or any(preparation[key] != provenance[key] for key in ('frequency_sha256', 'vocabulary_sha256'))):
         raise ValueError('Select compatible OSP predictions and measured cells with unique identities')
@@ -347,78 +350,67 @@ def evaluate_osp(predicted, reference, args, root, preparation, pins):
     if original and not rest.obs_names.equals(predicted.obs_names):
         raise ValueError('Original resting population differs from the predicted cell identities')
     phase('response_metrics')
-    means = [_mean_prediction(predicted, np.arange(predicted.n_obs)),
+    means = [_mean_signal(predicted, np.arange(predicted.n_obs)),
              *(np.asarray(data.X.mean(axis=0, dtype=np.float64)).ravel() for data in (rest, truth))]
     indices, scores = rank_measured_features(rest, truth)
     metrics, features = osp_metrics(*means, predicted.X, truth.X, indices, scores, budget)
     metrics.update(response_model='OSP', reference_preparation=preparation,
         ot_max_iterations=budget, evaluation_scope='pooled_query_populations', resting_cells=rest.n_obs,
         reference_label=column, control_label=control, stimulated_label=stimulus,
-        measurement=provenance['measurement'], trained_manifest_sha256=provenance['trained_manifest_sha256'],
+        measurement=predicted.uns['matrix_semantics'], trained_manifest_sha256=provenance.get('trained_manifest_sha256'),
         r2_definition='Linear regression with intercept of measured on predicted per-cCRE means',
         change_baseline='Subtract measured resting mean from both stimulated means before fitting change R²',
         direction_denominator='Available up and down cCREs per requested N. Combined accuracy pools correct calls.')
     if not original:
-        metrics.update(prediction_source_sha256=provenance['source_sha256'],
+        metrics.update(prediction_source_sha256=provenance.get('source_sha256'),
             prediction_resting_cells=predicted.n_obs,
             change_baseline='Both changes subtract the measured reference resting mean. '
                             'The prediction uses resting cells from the original Query.')
+    means = pd.DataFrame(dict(ccre=predicted.var_names, predicted_mean=means[0], resting_mean=means[1],
+                              observed_mean=means[2]), copy=False)
+    means.to_csv(root/'osp-means.tsv.gz', sep='\t', index=False)
     if len(features):
         features.insert(0, 'ccre', predicted.var_names[features.feature_index])
         features.to_csv(root/'da_ccres.tsv.gz', sep='\t', index=False)
-    draw_evaluation(root, *means, features, metrics)
-    if args.get('visualize_states'):
-        if preparation['route'] == 'supplied_native_tfidf' and 'cell_sentences' in reference.obs:
-            truth.obs['cell_sentences'] = reference.obs['cell_sentences'].iloc[groups[1]]
-        observed, source = _observed_embeddings(predicted, truth, args, original, pins)
-        phase('joint_states')
-        vectors = [predicted.obsm['X_epiagent_resting'], predicted.obsm['X_epiagent_osp'], observed]
-        labels = (('Observed resting', 'Predicted stimulated', 'Observed stimulated') if original else
-                  ('Query resting', 'Query predicted stimulated', 'Reference observed stimulated'))
-        states = [label for vector, label in zip(vectors, labels) for _ in range(len(vector))]
-        projection = state_projection(vectors, states, list(predicted.obs_names)*2 + list(truth.obs_names),
-                                      int(provenance['seed']))
-        metrics.update(observed_embeddings=source, state_projection=projection['method'])
-        if 'reason' in projection:
-            metrics['projection_unavailable'] = projection['reason']
-        if not original:
-            projection['title'] = 'Joint cell-state UMAP\nChanges use the separate reference resting mean'
-            metrics['state_populations'] = list(labels)
-        draw_states(root, projection)
+    if args.get('plot', True):
+        with optional_plot(root):
+            from agent.tools.models.osp_figure import draw_evaluation
+            draw_evaluation(root, metrics, means, features)
     return metrics
 
 
-def _comparison_figures(results, root, column):
+def _comparison_figure(name, results, column):
     """Display the already computed statistics, keeping context strata separate."""
     from epiagent.utils import TOP_COUNTS
-    from agent.tools.models.scientific_figures import panels, save
+    from agent.tools.models.scientific_figures import panels
     from .pt_comparisons import training_role
     from matplotlib.figure import Figure
     from matplotlib.ticker import PercentFormatter
 
-    fig, (ax,) = panels(width=7, height=max(3.3, .32*len(results)+1.6))
     roles = {'held_out':'Held out', 'supervised':'Supervised', 'unknown':'Unknown role'}
-    labels = []
-    points = []
-    for index, row in enumerate(results):
-        label = row['target_gene']
-        if row['context'] is not None:
-            label += f" · {row['context']}"
-        labels.append(label + ' · ' + roles[training_role(row)])
-        score = row.get('pearson_top1000')
-        if score is not None:
-            points.append((score, index))
-        ax.text(1.02, index, '—' if score is None else f'{score:.4f}',
-                transform=ax.get_yaxis_transform(), va='center', fontsize=9)
-    ax.axvline(0, color='#aab6bb', lw=1, zorder=0)
-    if points:
-        ax.scatter(*zip(*points), color='#116e76', s=32)
-    ax.set(yticks=range(len(labels)), yticklabels=labels, ylim=(len(labels)-.5,-.5),
-           xlim=(-1.05,1.05), xlabel='Pearson r of predicted and measured means',
-           title=f'Overall top 1,000 measured DA cCREs · {len(points)}/{len(results)} defined')
-    ax.spines[['top','right','left']].set_visible(False)
-    ax.tick_params(axis='y', length=0)
-    save(fig, root, 'pt-pcc.png')
+    if name == 'pt-pcc.png':
+        fig, (ax,) = panels(width=7, height=max(3.3, .32*len(results)+1.6))
+        labels = []
+        points = []
+        for index, row in enumerate(results):
+            label = row['target_gene']
+            if row['context'] is not None:
+                label += f" · {row['context']}"
+            labels.append(label + ' · ' + roles[training_role(row)])
+            score = row.get('pearson_top1000')
+            if score is not None:
+                points.append((score, index))
+            ax.text(1.02, index, '—' if score is None else f'{score:.4f}',
+                    transform=ax.get_yaxis_transform(), va='center', fontsize=9)
+        ax.axvline(0, color='#aab6bb', lw=1, zorder=0)
+        if points:
+            ax.scatter(*zip(*points), color='#116e76', s=32)
+        ax.set(yticks=range(len(labels)), yticklabels=labels, ylim=(len(labels)-.5,-.5),
+               xlim=(-1.05,1.05), xlabel='Pearson r of predicted and measured means',
+               title=f'Overall top 1,000 measured DA cCREs · {len(points)}/{len(results)} defined')
+        ax.spines[['top','right','left']].set_visible(False)
+        ax.tick_params(axis='y', length=0)
+        return fig
 
     groups = {}
     for row in results:
@@ -450,4 +442,4 @@ def _comparison_figures(results, root, column):
             ax.yaxis.set_major_formatter(PercentFormatter(1))
             ax.spines[['top','right']].set_visible(False)
             ax.grid(axis='y', alpha=.18)
-    save(fig, root, 'pt-direction-boxplots.png')
+    return fig

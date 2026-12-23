@@ -386,3 +386,19 @@ def test_historical_channels_match_registered_member_mappings_without_rebuilding
     forged = source('pred', rep.PT_PREDICT, 'cell_embedding_h5ad.v1')
     with pytest.raises(AuthorityError):
         prior_outputs.channel_for(forged, rep.PROJECT, 'predictions', registry)
+
+
+@pytest.mark.parametrize('tool,inputs', [
+    (rep.PROJECT, {'predictions': 'input_path'}),
+    (rep.cross.COMPARE, {'anchor':'anchor_path', 'partner':'partner_path'}),
+    (rep.cross.TRANSFER, {'anchor':'anchor_path', 'partner':'partner_path'}),
+])
+def test_fixed_h5ads_need_no_prior_run(registry, tool, inputs):
+    from agent.orchestration.semantic_compiler import SemanticRequestInputSource
+    args = {key: '/data/'+key+'.h5ad' for key in inputs.values()}
+    request = AgentRequest('fixed', 'Use the selected results.', dict(args, output_dir='/out'))
+    sources = tuple(SemanticRequestInputSource(role, key) for role, key in inputs.items())
+    supplied = SemanticPlanCandidate((SemanticPlanStep('operation', tool, sources),))
+    plan = analyze_candidate(request, supplied, registry)
+    assert plan.disposition.value == 'COMPLETE'
+    assert plan.operations[0].arguments == dict(args, output_dir='/out')

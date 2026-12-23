@@ -7,7 +7,8 @@ from pathlib import Path
 from textwrap import fill
 
 import h5py
-from anndata.io import read_elem
+from agent.tools._file_identity import checked_file
+from agent.tools.analysis.categorical import coordinates, layout_values, selected_observations
 import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
@@ -18,6 +19,7 @@ from agent.tools.models.scientific_figures import umap_point_size
 from . import visualization as v
 
 CAPTIONS = {
+    'clustering_umap': 'Reference labels and fixed clusters on the same UMAP. Cluster identifiers are independent of reference class names.',
     'classification_umap': 'Native classifier labels on compatible accepted UMAP coordinates with exact cell identity. No UMAP refit.',
     'annotation_composition': 'Final cell_type_final labels may be inherited from an ancestor. Current-round annotation_status retains ambiguous or unresolved evidence; inherited labels are not independent confident subtype assignments. Branch IDs identify computational populations, not biological truth. Display omissions are explicit.',
     'marker_activity_dot': 'Genuine per-cell Gene Activity: color is log1p(mean Gene Activity), size is fraction activity > 0 in each recorded group. Representative genes follow recorded directional marker order. Accessibility-derived activity is not measured RNA expression; markers are dependent annotation evidence.',
@@ -39,23 +41,17 @@ def _projection(step_id, kind, sources, value, metadata, *, width=10, height=6):
 
 
 def _sha(source):
-    return source["integrity"].get("sha256") or (source["integrity"].get("authoritative_digest") or {}).get("value") or v._sha256_file(Path(source["artifact_path"]))
-
-
-def _pin(source):
-    path=Path(source['artifact_path'])
-    if path.resolve()!=path or path.is_symlink() or v._sha256_file(path)!=_sha(source):
-        raise ValueError('Figure source differs from pinned publication')
-    return path
+    integrity = source['integrity']
+    return integrity.get('sha256') or integrity['authoritative_digest']['value']
 
 
 def marker_activity_input(data, ids, xy, sources, *, basis):
     """Align the bounded native marker columns by exact, unique cell identity."""
-    from agent.tools.analysis.categorical import ordered_ids, require_same_cells
+    from agent.tools.analysis.categorical import matching_positions
     from agent.tools.analysis.embedding_analysis import _cell_order_digest
-    activity_ids = ordered_ids(data['cells'], source='Gene Activity')
-    require_same_cells(tuple(sorted(ids)), tuple(sorted(activity_ids)))
-    order = pd.Index(activity_ids).get_indexer(ids)
+    if len(ids) != len(data['cells']):
+        raise ValueError('Marker activity requires the complete coordinate population.')
+    order = matching_positions(ids, data['cells'], source='Gene Activity')
     # Prefer one already selected positive marker per recorded group, then fill
     # from the same published native selection. Never inspect UMAP agreement.
     genes, groups = [], set()
@@ -66,8 +62,8 @@ def marker_activity_input(data, ids, xy, sources, *, basis):
     if not genes:
         raise ValueError('Accepted annotation has no representative Gene Activity markers.')
     columns = [data['genes'].index(gene) for gene in genes]
-    values = np.asarray(data['per_cell_activity'])[order][:, columns]
-    return dict(cell_ids=list(ids), coordinates=np.asarray(xy).tolist(), genes=genes, values=values.tolist(),
+    values = np.asarray(data['per_cell_activity'])[np.ix_(order, columns)]
+    return dict(cell_ids=list(ids), coordinates=np.asarray(xy), genes=genes, values=values,
         sources=sources, measurement=data['measurement'],
         marker_selection='one positive marker per recorded group from the existing native representative selection, then remaining selected markers in published order; deduplicated; at most six genes; no UMAP-based ranking',
         selected_marker_sources=[row for row in data['selected_marker_sources'] if row['gene'] in genes],
@@ -75,10 +71,10 @@ def marker_activity_input(data, ids, xy, sources, *, basis):
         correspondence=dict(basis=basis, n_cells=len(ids), cell_order_sha256=_cell_order_digest(ids)))
 
 
-def marker_activity_projection(read_sources):
-    value = read_sources()
+def marker_activity_projection(value):
     data = {k:value[k] for k in ('cell_ids', 'coordinates', 'genes', 'values')}
-    digest = v._domain_digest('agent.marker-activity-umap.v1', dict(data, sources=value['sources']))
+    digest = v._domain_digest('agent.marker-activity-umap.v1', dict(data, sources=value['sources'],
+        coordinates=data['coordinates'].tolist(), values=data['values'].tolist()))
     return (v._FigureProjection('marker-activity-'+digest[:16], 'marker_activity_umap',
         'marker-activity-'+digest[:16]+'.png',
         tuple(dict.fromkeys(s['producing_step_id'] for s in value['sources'])), tuple(value['sources']),
@@ -91,17 +87,17 @@ def marker_activity_projection(read_sources):
         v._ScientificPanelData('marker_activity_umap', data)),)
 
 
-def projections(snapshot, *, marker_activity=True):
+def projections(snapshot, *, marker_activity=True, layouts=None):
     artifacts = snapshot.payload['artifacts'];result=[]
     for step in snapshot.payload['steps']:
         tool, sid = step['tool_name'],step['step_id']
         if tool == 'predict_cell_types':
-            result.extend(classifier_projections(snapshot, sid))
+            result.extend(classifier_projections(snapshot, sid, layouts))
             continue
         if tool != 'annotate_scATAC_cell_types':
             continue
         source=v._source_artifact(artifacts,step_id=sid,kind='scatac_cell_type_annotation_manifest_json',tool_name=tool)
-        path=_pin(source)
+        path=source["artifact_path"]
         data=presentation_data(path,_sha(source))
         data_source_path=next(p['path'] for p in data['sources'] if Path(p['path']).name=='annotated.h5ad')
         sources=[source]+[dict(producing_step_id=sid,tool_name=tool,artifact_kind='native_annotation_sidecar',
@@ -130,36 +126,37 @@ def projections(snapshot, *, marker_activity=True):
         for coordinate in artifacts:
             capability = snapshot.cell_results.get(coordinate['producing_step_id'])
             native = (coordinate['artifact_kind'] == 'native_matrix_h5ad' and capability is not None
-                      and capability['coordinates'])
+                      and capability['coordinates'] and capability.get('coordinate_method') != 'tl.tsne')
             if not native:continue
             if capability.get('cell_source_sha256',capability['source_sha256']) in data.get('coordinate_source_sha256s',[data['source_sha256']]):
                 coordinate_sources.append((coordinate, capability, 'accepted_native_operation'))
         if not coordinate_sources:
-            with h5py.File(data_source_path,'r') as handle:
-                slot=handle.get('obsm/X_umap')
-                supplied=(isinstance(slot,h5py.Dataset) and slot.shape==(len(data['cells']),2)
-                    and slot.dtype.kind in 'fi' and np.isfinite(slot[()]).all())
-            if supplied:
-                coordinate_sources.append((next(s for s in sources if s['artifact_path']==data_source_path),
-                    dict(coordinates='X_umap',source_sha256=data['source_sha256']), 'retained_original_input'))
+            with h5py.File(data_source_path, 'r') as handle:
+                try:
+                    xy = layout_values(handle, 'X_umap', len(data['cells']))
+                except ValueError:
+                    continue  # Optional retained layout. Keep the independent summaries.
+            coordinate = next(s for s in sources if s['artifact_path'] == data_source_path)
+            coordinate_sources.append((coordinate, None, 'retained_original_input'))
         for coordinate, capability, coordinate_origin in coordinate_sources:
-            cp=_pin(coordinate)
-            from agent.tools.analysis.categorical import coordinates
-            ids,xy=coordinates(cp,_sha(coordinate), capability['coordinates'])
-            source_identity = capability.get('cell_source_sha256',capability['source_sha256'])
-            if source_identity not in data.get('coordinate_source_sha256s',[data['source_sha256']]):
-                continue  # No relationship: do not assume it or refit.
-            if marker_activity and source_identity is not None and data['genes'] and set(ids)==set(data['cells']):
-                inputs=marker_activity_input(data,ids,xy,sources+[coordinate],basis='exact_original_source')
-                result.extend(marker_activity_projection(lambda:inputs))
-            if list(ids)!=data['cells']:
-                continue  # Existing categorical figures retain their ordered-axis contract.
+            if capability is None:
+                ids = tuple(data['cells'])
+            else:
+                ids, xy = _layout(coordinate, capability, layouts)
+            if marker_activity and data['genes'] and len(ids) == len(data['cells']):
+                try:
+                    inputs = marker_activity_input(data, ids, xy, sources+[coordinate], basis='exact_original_source')
+                except ValueError:
+                    continue
+                result.extend(marker_activity_projection(inputs))
+            if list(ids) != data['cells']:
+                continue
+            points = xy.tolist()
             for level in [None, *range(1,min(data['levels_reached'],5)+1)]:
-                with h5py.File(data_source_path, 'r') as handle:
-                    obs=read_elem(handle['obs'])
                 field='cell_type_final' if level is None else 'cell_type_level_'+str(level)
-                labels=[None if pd.isna(x) else str(x) for x in obs[field]]
-                value=dict(cell_ids=list(ids),coordinates=xy.tolist(),labels=labels,palette_labels=palette_labels)
+                labels = data['labels'] if level is None else [
+                    None if pd.isna(x) else str(x) for x in data['level_labels'][field]]
+                value=dict(cell_ids=data['cells'],coordinates=points,labels=labels,palette_labels=palette_labels)
                 suffix=coordinate['producing_step_id']+'-'+('final' if level is None else 'level-'+str(level))
                 from dataclasses import replace
                 projection=_projection(sid,'annotation_umap',sources+[coordinate],value,
@@ -232,6 +229,15 @@ def _hierarchy_positions(rows):
 def _marker_group_labels(value):
     return [fill(value['group_labels'][group], 24) + '\n' + group.removeprefix('branch-')[:8]
             for group in value['group_order']]
+
+
+def clustering_projection(step, artifact):
+    with h5py.File(checked_file(artifact['artifact_path'], _sha(artifact))) as handle:
+        obs = selected_observations(handle, ('reference', 'cluster'))
+        xy = layout_values(handle, 'X_umap', len(obs))
+    return _projection(step, 'clustering_umap', [artifact],
+        dict(coordinates=xy.tolist(), labels=obs.reference.astype(str).tolist(),
+             clusters=['Cluster ' + str(x) for x in obs.cluster]), {}, width=12)
 
 
 def render(figure,data):
@@ -308,6 +314,10 @@ def render(figure,data):
                 s=umap_point_size(len(xy)),alpha=.8,linewidths=0)
             ax.set(title=value['genes'][j],xlabel='UMAP 1',ylabel='UMAP 2',xticks=[],yticks=[])
             figure.colorbar(dots,ax=ax,label='log1p(Gene Activity)',fraction=.05,pad=.03)
+    elif kind=='clustering_umap':
+        xy = np.asarray(value['coordinates'])
+        label_umap(figure, xy, value['labels'], value['labels'] + value['clusters'], 'Reference labels',
+                   adjacent=(xy, 'Fixed clusters'), adjacent_labels=value['clusters'])
     elif kind=='classification_umap':
         label_umap(figure,np.asarray(value['coordinates']),value['labels'],value['labels'],'Predicted cell types')
     elif kind=='annotation_umap':
@@ -339,16 +349,22 @@ def label_umap(figure,xy,labels,palette_labels,title, *, adjacent=None, adjacent
         figure.text(.04,.96,f'Legend shows 30/{len(legend)} present categories; all labels remain in downloads.',fontsize=8)
     figure.legend(handles=handles,loc='center left',bbox_to_anchor=(legend_x,.5),fontsize=7,frameon=False)
 
-def classifier_projections(snapshot, sid):
+def _layout(source, meta, layouts):
+    step = source['producing_step_id']
+    if layouts is not None and step in layouts:
+        return layouts[step]
+    return coordinates(source['artifact_path'], _sha(source), meta['coordinates'])
+
+
+def classifier_projections(snapshot, sid, layouts=None):
     """Join a published classifier to compatible, already fitted native coordinates."""
-    import json
     from dataclasses import replace
-    from agent.tools.analysis.categorical import coordinates
 
     artifacts = snapshot.payload['artifacts']
     candidates = [(item, snapshot.cell_results[item['producing_step_id']]) for item in artifacts
                   if item['artifact_kind'] == 'native_matrix_h5ad'
-                  and snapshot.cell_results.get(item['producing_step_id'], {}).get('coordinates')]
+                  and snapshot.cell_results.get(item['producing_step_id'], {}).get('coordinates')
+                  and snapshot.cell_results[item['producing_step_id']].get('coordinate_method') != 'tl.tsne']
     if not candidates or sid not in snapshot.cell_results:
         return []
     def classifier_source(kind):
@@ -356,25 +372,28 @@ def classifier_projections(snapshot, sid):
 
     source = classifier_source('supervised_cell_annotation')
     manifest = classifier_source('supervised_cell_annotation_manifest')
-    publication = json.loads(_pin(manifest).read_text())
+    from agent.tools.analysis.sequence_prediction import read
+    publication = read(manifest['artifact_path'], _sha(manifest))
     if 'composition.png' not in publication.get('output_files', ()):
         return []  # Preserve historical figure inventories when re-reading an older publication.
     origins = {_sha(source), publication['provenance']['source_sha256'], snapshot.cell_results[sid]['cell_source_sha256']}
+    candidates = [(item, meta) for item, meta in candidates if meta['cell_source_sha256'] in origins]
+    if not candidates:
+        return []
     method = publication['provenance']['method']
+    with h5py.File(checked_file(source['artifact_path'], _sha(source))) as handle:
+        filtered = method + '_filtered_cell_type'
+        field = filtered if filtered in handle['obs'] else method + '_predicted_cell_type'
+        obs = selected_observations(handle, [field])
+        labels = obs[field].tolist()
+        published = (handle['obsm/X_umap'][()] if 'classification-umap.png' in publication['output_files']
+                     and 'X_umap' in handle['obsm'] else None)
+    expected = tuple(obs.index)
     result = []
     for coordinate, meta in candidates:
-        if meta['cell_source_sha256'] not in origins:
+        ids, xy = _layout(coordinate, meta, layouts)
+        if ids != expected or published is not None and np.array_equal(published, xy):
             continue
-        ids, xy = coordinates(_pin(coordinate), _sha(coordinate), meta['coordinates'])
-        with h5py.File(_pin(source)) as handle:
-            obs = read_elem(handle['obs'])
-            if list(ids) != list(obs.index):
-                continue
-            if ('classification-umap.png' in publication['output_files'] and 'X_umap' in handle['obsm']
-                    and np.array_equal(handle['obsm/X_umap'][:], xy)):
-                continue
-            filtered = method + '_filtered_cell_type'
-            labels = obs[filtered if filtered in obs else method + '_predicted_cell_type'].tolist()
         coordinate_step = coordinate['producing_step_id']
         projection = _projection(sid, 'classification_umap', [manifest, source, coordinate],
             dict(cell_ids=list(ids), coordinates=xy.tolist(), labels=labels),

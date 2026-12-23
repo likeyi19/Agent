@@ -73,7 +73,7 @@ def test_reconstruction_progress_counts_written_batches(tmp_path, monkeypatch, m
     monkeypatch.setattr(inference, 'infer_reconstructed_signals',
                        lambda model, device, loader, **kw: predict(model, loader))
     monkeypatch.setattr(signals, 'predict_signals', lambda model, loader, **kw: predict(model, loader))
-    monkeypatch.setattr(scientific_figures, 'imputation', lambda *args: None)
+    monkeypatch.setattr(scientific_figures, 'imputation', lambda *a, **kw: pytest.fail('unexpected distribution scan'))
     def save(identity, observation):
         if observation['phase'] == 'signal_reconstruction':
             done = observation['completed']
@@ -264,7 +264,7 @@ def test_reduced_decoder_needs_ordered_features(tmp_path, monkeypatch, mode, fea
     from epiagent.model import EpiAgent
     from agent.tools.models import cell_prediction, scientific_figures, epiagent
 
-    monkeypatch.setattr(scientific_figures, 'imputation', lambda *args: None)
+    monkeypatch.setattr(scientific_figures, 'imputation', lambda *a, **kw: pytest.fail('unexpected distribution scan'))
     source = data([[1, 0, 2]], ['a'], ['x', 'y', 'z'])
     cfg = dict(vocab_size=7, embedding_dim=16, num_layers=1, max_rank_embeddings=8,
                num_attention_heads=2, use_flash_attn=False, decoder_features=2)
@@ -291,3 +291,58 @@ def test_reduced_decoder_needs_ordered_features(tmp_path, monkeypatch, mode, fea
     output = ad.read_h5ad(path)
     assert list(output.var_names) == (features or ['z', 'x'])
     np.testing.assert_array_equal(output.X, [[10.]] if features else [[30.,10.]])
+
+
+def test_fixed_imputation_distribution_and_native_correlations(tmp_path, monkeypatch):
+    from pathlib import Path
+    import json
+    from agent.tools.analysis import prediction_evaluation as ev, sequence_prediction
+    from epizoo.metrics.correlations import compute_imputation_correlations
+    from agent.tools._file_identity import file_sha256
+
+    monkeypatch.setattr(sequence_prediction,'library', lambda:pytest.fail('unneeded model lookup'))
+    rng = np.random.default_rng(78)
+    reference = ad.AnnData(sparse.random(65, 63, density=.25, random_state=rng, dtype='f4',format='csr'))
+    reference.obs['cell_type'] = ['a']*25 + ['b']*40
+    identity = dict(frequency_sha256='f'*64, vocabulary_sha256='b'*64, assembly='hg38')
+    reference.uns.update(identity, matrix_semantics='native_tfidf', model_resource='alternate')
+    from agent.tools.analysis import sequence_reference
+    entries = [dict(kind='genome', resource=dict(assembly=name, species={'taxonomy_id':9606},
+        genome=dict(fasta={'sha256':'a'*64}, fai={'sha256':'b'*64}))) for name in ('hg38','GRCh38')]
+    monkeypatch.setattr(sequence_reference, 'qualified_genome_entries', lambda: entries)
+    reference.uns['assembly'] = 'GRCh38'
+    reference.uns['resources'] = {k: {'sha256': reference.uns.pop(k + '_sha256')}
+                                  for k in ('frequency', 'vocabulary')}
+    ordered = reference[::-1, ::2].copy()
+    prediction = ad.AnnData(rng.normal(size=ordered.shape).astype('f4'), obs=ordered.obs, var=ordered.var,
+        uns=dict(matrix_semantics='imputed_tfidf', imputation=dict(identity,model_resource='original')))
+    expected = compute_imputation_correlations(ordered, prediction, return_summary=False)
+    measured, fixed = tmp_path/'measured.h5ad', tmp_path/'fixed.h5ad'
+    prediction.obsm['X_epizoo'] = rng.normal(size=(prediction.n_obs,4))
+    reference.layers['other'] = reference.X
+    reference.write_h5ad(measured)
+    prediction.write_h5ad(fixed)
+    before = file_sha256(fixed)
+    import h5py
+    read = h5py.Dataset.__getitem__
+    def signals_only(dataset, key):
+        assert not dataset.name.startswith(('/obsm/', '/layers/'))
+        return read(dataset, key)
+    monkeypatch.setattr(h5py.Dataset, '__getitem__', signals_only)
+    for mode in ('imputation_distribution', 'imputation'):
+        root = tmp_path/mode
+        result = ev._execute(dict(input_path=str(fixed),reference_path=str(measured),output_dir=str(root),
+                                  evaluation=mode), None)
+        scores = json.loads(Path(result['metrics_path']).read_text())
+        assert scores['n_features'] == ordered.n_vars
+        assert (root/'signal-distributions.png').exists() == (mode == 'imputation_distribution')
+        assert (root/'cell-corr.tsv').exists() == (mode == 'imputation')
+    for key, values in expected.items():
+        table = pd.read_csv(root/(key.replace('_','-')+'.tsv'), sep='\t')
+        np.testing.assert_allclose(table.pearson_r, values, atol=1e-6)
+    reference.uns['frequency_sha256'] = 'e'*64
+    reference.write_h5ad(measured)
+    with pytest.raises(ValueError,match='frequency'):
+        ev._execute(dict(input_path=str(fixed),reference_path=str(measured),output_dir=str(tmp_path/'invalid'),
+                         evaluation=mode), None)
+    assert file_sha256(fixed) == before

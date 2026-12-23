@@ -738,6 +738,7 @@ class InteractiveAgentApplication:
                 # result, evidence or presentation details.
                 scientific_artifacts = ()
             from .turn_context import revision_results
+            from .result_summary import reference_title
             from agent.report.analysis_report import _TOOL_TITLES
             from .responses import conversation_language
             language = conversation_language(state.interactions)
@@ -756,8 +757,10 @@ class InteractiveAgentApplication:
                              if o.name in {m['output_name'] for m in group['members']}],
                     parameters=group['parameters'], derived_from=group['derived_from'],
                     evidence=evidence if included else None))
+                facts = {f['field']: f['value'] for f in evidence['facts'] if f['status'] == 'available'}
+                if title := reference_title(group['tool'], facts):
+                    groups[-1]['title_id'] = title
                 if group['tool'] == 'annotate_scATAC_cell_types':
-                    facts = {f['field']: f['value'] for f in evidence['facts'] if f['status'] == 'available'}
                     locator = next(o for o in revision.outputs if o.name == source['output_name'])
                     if locator.run_id == revision.run_id:
                         annotation_facts[locator.step_id] = facts

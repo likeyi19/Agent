@@ -65,7 +65,7 @@ def test_comparison_never_substitutes_a_changed_or_unoffered_source(app, monkeyp
         result_reading.comparison_inputs(app.sessions, 'session', current)
 
 
-def native_result(app, tmp_path, *, name='initial', tool='compute_cell_umap',
+def native_result(app, tmp_path, *, name='initial', tool='project_response_umap',
                   labels=('A', 'A', 'B', 'B'), ids=('a', 'b', 'c', 'd')):
     path = tmp_path/(name+'.h5ad')
     data = ad.AnnData(obs=pd.DataFrame(dict(leiden=pd.Categorical(labels)), index=ids))
@@ -96,14 +96,14 @@ def source_figure(app,tmp_path,monkeypatch,*,coordinates='new',failure=None):
     turn = replace(turn,selections=tuple(replace(s,use=('visualization_coordinates',)) for s in turn.selections))
     origin = SimpleNamespace(preparation=None,turn_id='initial',snapshot=dict(dialogue=dict(outputs=[dict(
         revision_id=coordinate['revision_id'],output_name=coordinate['name'],
-        accepted_step_sha256=coordinate['accepted_step_sha256'],tool='compute_cell_umap')])),
+        accepted_step_sha256=coordinate['accepted_step_sha256'],tool='project_response_umap')])),
         submission=dict(registered_input=binding.attribution(),execution_inputs={}),
         admitted=dict(visualization=dict(coordinates=coordinates,labels='source.0',field='source:original_annotation')))
     monkeypatch.setattr(app.sessions,'load',lambda session_id:SimpleNamespace(
         interactions=(origin,),revisions=saved.revisions,turn=lambda turn_id:turn))
     # Only the accepted original-source identity is simulated. Actual registered
     # identity, pinned source bytes, selected fields and ordered axes are read.
-    monkeypatch.setattr(result_reading,'original_source',lambda *a: None if failure=='unqualified' else
+    monkeypatch.setattr(result_reading,'original_source',lambda *a,**kw: None if failure=='unqualified' else
         dict(path=str(source),sha256='0'*64 if failure=='wrong_source' else record.source_sha256))
     return origin,coordinate,source,record
 
@@ -144,7 +144,7 @@ def test_source_indexes_follow_captured_companions_with_a_scalar_selected_h5ad(a
     candidates = owner.compose_group([selected.resource_id,record.resource_id],attachment_candidates=True)
     origin.submission = dict(registered_input=scalar.attribution(),
         execution_inputs=dict(scalar.execution_inputs),candidate_input=candidates.attribution())
-    origin.snapshot['dialogue']['results'] = [dict(handle='g0',tool='compute_cell_umap')]
+    origin.snapshot['dialogue']['results'] = [dict(handle='g0',tool='project_response_umap',cell_capabilities=dict(coordinates='X_umap'))]
     drawing = origin.admitted['visualization']
     drawing['labels'] = 'source.1'
     def captured():
@@ -164,14 +164,13 @@ def test_source_indexes_follow_captured_companions_with_a_scalar_selected_h5ad(a
         result_reading.cell_overlay(app.sessions,*operands)
 
 
-@pytest.mark.parametrize('failure',['wrong_source','unqualified','axis','changed_bytes','record','field','numeric','private'])
+@pytest.mark.parametrize('failure',['wrong_source','unqualified','axis','changed_bytes','record','field','private'])
 def test_registered_figure_source_requires_qualified_bytes_fields_axes_and_safe_labels(app,tmp_path,monkeypatch,failure):
     origin,coordinate,source,record = source_figure(app,tmp_path,monkeypatch,failure=failure)
     coordinates,categories,field = result_reading.visualization_inputs(app.sessions,'session',origin)
     if failure=='changed_bytes': source.write_bytes(source.read_bytes()+b'changed')
     if failure=='record': categories['registered_source']['record_sha256']='0'*64
     if failure=='field': field='source:missing'
-    if failure=='numeric': field='source:measurement'
     with pytest.raises(ValueError):
         result_reading.cell_overlay(app.sessions,coordinates,categories,field)
 

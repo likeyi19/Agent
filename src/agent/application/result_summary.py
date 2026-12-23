@@ -36,6 +36,7 @@ _OUTCOMES = {
     'embedding_dim': 6,
     'embedding_dimensions': 6,
     'model_state': 7,
+    'model_source': -3,
     'n_original_cells': 7,
     'retained_proportion': 8,
     'n_cells': 8,
@@ -65,6 +66,16 @@ def _metric_root(path):
 
 def _label(name, labels):
     return labels.get(name, name.replace('_', ' ').capitalize())
+
+
+def reference_title(tool, facts):
+    if tool == 'evaluate_reference_integration':
+        return 'task.evaluateReferenceIntegration'
+    if tool == 'infer_reference_embeddings' and facts.get('representations'):
+        if any(role.get('representation') == 'X_epiagent_zero_shot' and role.get('model') == 'EpiAgent'
+               for role in facts.get('representation_models', ())):
+            return 'results.referenceBoth'
+        return 'results.referenceIntegrated'
 
 
 def candidates(evidence):
@@ -187,6 +198,11 @@ def candidates(evidence):
         rows.append((dict(field='subsets.count', key='n_subsets', label=_FIELD_LABELS['subsets'],
                           value=len(subsets)), 10))
     for key, value in facts.items():
+        if key == 'representation_models':
+            for role in value:
+                slot = role['representation']
+                rows.append((dict(field=key + '.' + slot, key=slot, label=slot, value=role['model']), -4))
+            continue
         if key == 'n_cells' and collection:
             rows.append((dict(field=key, key='n_input_cells', label='Input cells', value=value), 7))
             continue

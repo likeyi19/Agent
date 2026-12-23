@@ -14,6 +14,23 @@ _PRESERVE = frozenset(('pp.select_features', 'tl.spectral', 'pp.knn',
                       'tl.diffmap', 'tl.dpt', 'tl.paga', 'pl.paga'))
 
 
+def layout_method(slot):
+    for key, method in (('X_umap', 'UMAP'), ('X_tsne', 't-SNE')):
+        if slot == key or slot.startswith(key + '_') or slot.endswith(key[1:]):
+            return method
+
+
+def analytical_representations(properties):
+    roles = properties.get('representation_slots', {})
+    candidates = tuple(
+        key for key in properties.get('representations', ())
+        if roles.get(key) == 'analytical' or (not layout_method(key) and key != 'spatial' and not key.endswith('_class_probabilities')
+            and not key.startswith('X_draw_graph_') and roles.get(key) != 'visualization')
+    )
+    documented = tuple(key for key in candidates if roles.get(key) == 'analytical')
+    return documented or candidates
+
+
 def grouping_key(package, function, kwargs):
     """Installed native grouping slots, including Scanpy's restricted suffix."""
     supported = {'snapatac2': ('tl.leiden', 'tl.dbscan'),

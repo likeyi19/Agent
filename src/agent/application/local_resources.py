@@ -478,15 +478,19 @@ def source_field_choices(binding, *, slots=None):
                         raise ValueError('Observation source is not a regular file.')
                     import h5py
                     from agent.tools.analysis.peak_h5ad import inspect
+                    from agent.tools.analysis.categorical import layout_slots
                     with h5py.File(stream, 'r') as data:
                         inspect(data, require_matrix=False, observation_fields=())
                         row['axes'] = {}
-                        for axis in ('obs','var','uns'):
-                            names = fields(data, axis=axis, include_numeric=axis == 'obs')
+                        for axis in ('obs','var','uns','obsm'):
+                            names = (layout_slots(data, ('UMAP', 't-SNE')) if axis == 'obsm'
+                                     else fields(data, axis=axis, include_numeric=axis == 'obs'))
                             eligible = [name for name in names if type(name) is str and name.strip() and len(name) <= 80
                                         and not _unsafe_fact_field(name) and not _unsafe_fact_value(name)]
                             target = row if axis == 'obs' else row['axes'].setdefault(axis, {})
                             target.update(fields=eligible[:64], complete=len(names) == len(eligible) <= 64)
+                        from agent.tools.analysis.integration_evaluation import reference_slots
+                        row.update(reference_slots(data))
                         if slots is not None:
                             names = (['X'] if 'X' in data else []) + ['layers/' + name for name in data.get('layers', {})
                                 if not _unsafe_fact_field(name) and not _unsafe_fact_value(name)]
@@ -521,26 +525,25 @@ def source_field_inputs(registry, binding, roles, choices):
             raise ValueError('Invalid captured observation offers.')
         by_source = {}
         for row in choices:
-            if (not isinstance(row, Mapping) or set(row) - {'axes'} != {
+            if (not isinstance(row, Mapping) or set(row) - {'axes', 'representations', 'has_tfidf_slot'} != {
                     'source', 'resource_id', 'source_sha256', 'fields', 'complete'}
                     or row['source'] not in {f'source.{i}' for i in range(len(binding.members))}
-                    or row['source'] in by_source or type(row['complete']) is not bool
-                    or not isinstance(row['fields'], (tuple, list)) or len(row['fields']) > 64):
+                    or row['source'] in by_source):
                 raise ValueError('Invalid captured observation offer.')
             member = binding.members[int(row['source'].split('.')[1])]
             if (row['resource_id'] != member['resource_id']
-                    or row['source_sha256'] != member.get('source_sha256')
-                    or any(type(name) is not str or not name.strip() or len(name) > 80
-                           or _unsafe_fact_field(name) or _unsafe_fact_value(name) for name in row['fields'])
-                    or len(set(row['fields'])) != len(row['fields'])
-                    or row['fields'] and (member['input_type'] not in ('h5ad','attachment')
-                                          or member.get('source_sha256') is None)):
+                    or row['source_sha256'] != member.get('source_sha256')):
                 raise ValueError('Observation offers do not match the captured source.')
+            if 'representations' in row or 'has_tfidf_slot' in row:
+                from agent.tools.analysis.integration_evaluation import KEYS
+                if (type(row.get('has_tfidf_slot')) is not bool or not isinstance(row.get('representations'), Mapping)
+                        or any(KEYS.get(k) != v for k, v in row['representations'].items())):
+                    raise ValueError('Invalid captured representation offers.')
             by_source[row['source']] = row
             axes = row.get('axes', {})
-            if set(axes) - {'var', 'uns'}:
+            if set(axes) - {'var', 'uns', 'obsm'}:
                 raise ValueError('Invalid captured metadata axis.')
-            for section in axes.values():
+            for section in (dict(fields=row['fields'], complete=row['complete']), *axes.values()):
                 if (set(section) != {'fields', 'complete'} or type(section['complete']) is not bool
                         or not isinstance(section['fields'], (tuple, list)) or len(section['fields']) > 64
                         or len(set(section['fields'])) != len(section['fields'])

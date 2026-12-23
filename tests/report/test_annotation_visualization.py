@@ -52,6 +52,7 @@ def test_retained_original_umap_is_pinned_and_used_for_each_annotation_level(tmp
     manifest=tmp_path/'manifest.json';manifest.write_text('{}')
     pin=lambda p: dict(path=str(p),sha256=hashlib.sha256(p.read_bytes()).hexdigest())
     data=dict(cells=a.obs_names.tolist(),source_sha256='a'*64,levels_reached=1,
+        labels=a.obs.cell_type_final.tolist(),level_labels=a.obs,
         sources=[pin(manifest),pin(dataset)],group_order=['A','B'],group_counts=[1,2],
         composition=[dict(label='A',n_cells=1),dict(label='B',n_cells=2)],groups_omitted=0,
         genes=[],branches=[],branches_omitted=0)
@@ -103,10 +104,15 @@ def test_marker_projection_uses_exact_unique_columns_on_nonunique_native_axis(tm
 
     result = owner.presentation_data(manifest, pin(manifest)['sha256'])
 
+    before = {}
+    markers = owner.presentation_data(manifest, pin(manifest)['sha256'], marker_only=True, before=before)
+    assert set(before) == {str(p) for p in [manifest, *original]}
+    assert 'mean_activity' not in markers and 'labels' not in markers
+    np.testing.assert_equal(markers['per_cell_activity'], result['per_cell_activity'])
     assert result['genes'] == ['unique']  # No arbitrary choice among repeated names.
     assert result['ambiguous_marker_names'] == ['repeat']
     assert owner.presentation_data is owner.annotation.presentation_data
-    assert result['per_cell_activity'] == [[2.], [4.]]
+    np.testing.assert_array_equal(result['per_cell_activity'], [[2.], [4.]])
     assert result['mean_activity'] == [[3.]]
     assert result['fraction_positive'] == [[1.]]
     assert [r['gene'] for r in result['selected_marker_sources']] == ['unique']

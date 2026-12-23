@@ -18,6 +18,7 @@ from . import perturbation_panel, model_inputs
 from . import cancer_context as cancer, cross_species_cells as cross, knockout_study as ko, species_model as species_models
 from .native_publication import NativePublication
 from .sequence_prediction import library, write
+from .sequence_reference import assembly_labels_match
 
 
 EMBED = 'extract_cell_embeddings'
@@ -55,7 +56,7 @@ KINDS = {RDI_TRAIN:'epiagent_rdi_model', RDI_INFER:'epiagent_reference_embedding
          ko.SHIFT:'epiagent_knockout_state_shift', ko.EVALUATE:'epiagent_knockout_evaluation', PT_TRAIN:'epiagent_pt_model', PT_PREDICT:'epiagent_pt_prediction', OSP_TRAIN:'epiagent_osp_model', OSP_PREDICT:'epiagent_osp_prediction', QDM:'epiagent_query_mapping', RDI:'epiagent_rdi_reference', TRAIN:'trained_foundation_model', CLASSIFIER:'trained_cell_type_classifier',
          DI:'trained_imputation_model', PREDICT:'supervised_cell_annotation',
          IMPUTE:'imputed_accessibility', EMBED:'cell_representation'}
-DATA_FILES = {RDI_INFER:'reference.h5ad', PROJECT:'states.h5ad', **dict.fromkeys(cross.KINDS, 'cells.h5ad'), **ko.DATA, PT_PREDICT:'predicted.h5ad', OSP_PREDICT:'predicted.h5ad', QDM:'query.h5ad', PREDICT:'annotation.h5ad', IMPUTE:'imputed.h5ad', EMBED:'embedding.h5ad'}
+DATA_FILES = {RDI_TRAIN:'matching.h5ad', RDI:'reference.h5ad', RDI_INFER:'reference.h5ad', PROJECT:'states.h5ad', **dict.fromkeys(cross.KINDS, 'cells.h5ad'), **ko.DATA, PT_PREDICT:'predicted.h5ad', OSP_PREDICT:'predicted.h5ad', QDM:'query.h5ad', PREDICT:'annotation.h5ad', IMPUTE:'imputed.h5ad', EMBED:'embedding.h5ad'}
 FACT_FIELDS = ('method', 'species', 'n_cells', 'runtime_seconds')
 STRATEGIES = tuple('/'.join(parts) for parts in product(('FFT', 'LoRA'), repeat=3))
 
@@ -84,10 +85,16 @@ def researcher_resource(arguments, field, context):
 
 def representation_resources(catalog, method, species, assembly, *, classifier=False, tissue=None):
     return {e['id']: e for e in catalog.entries() if e['kind'] == 'representation_model'
-            and ('classes' in e['resource'].get('files', {})) == classifier
+            and (classifier is None or ('classes' in e['resource'].get('files', {})) == classifier)
             and (not classifier or not tissue or e['resource'].get('tissue_scope') == tissue)
             and e['resource']['method'] == method and (species is None or species_match(species, e['resource']['species']))
-            and (not assembly or e['resource']['assembly'] == assembly)}
+            and (not assembly or assembly_labels_match((e['resource']['assembly'], assembly)))}
+
+
+def _human_epiagent(values):
+    return (values.get('method', 'epiagent') == 'epiagent'
+            and species_match(values.get('species', 'human'), 'human')
+            and assembly_labels_match((values.get('assembly', 'hg38'), 'hg38')))
 
 
 def dataset_coordinates(arguments, context, *, assembly_key='assembly'):
@@ -100,9 +107,11 @@ def dataset_coordinates(arguments, context, *, assembly_key='assembly'):
     answered = context.admitted.get('coordinate_answers', ())
     for field, key in (('species', 'species'), ('assembly', assembly_key)):
         observed, declared = values.get(field), arguments.get(key)
-        equal = species_match if field == 'species' else lambda left, right: left == right
-        if key not in answered and (field in values['conflicts'] or (
-                observed is not None and declared is not None and not equal(observed, declared))):
+        conflict = field in values['conflicts']
+        if not conflict and observed is not None and declared is not None:
+            conflict = (not species_match(observed, declared) if field == 'species'
+                        else not assembly_labels_match((observed, declared)))
+        if key not in answered and conflict:
             raise ScientificInputRequired(ScientificInputRequirement(key, key, 'scalar',
                 applicability={'coordinate_conflict': True}), bindings=arguments)
         if declared is None and observed is not None:
@@ -177,7 +186,7 @@ def model_sources(tool):
         return (TRAIN, DI)
     if tool == RDI_INFER:
         return (RDI_TRAIN, RDI)
-    return (RDI, RDI_INFER) if tool == QDM else (MODEL_SOURCE[tool],)
+    return (RDI, RDI_INFER, RDI_TRAIN) if tool == QDM else (MODEL_SOURCE[tool],)
 
 
 def _model_owner(tool, path, pin):
@@ -195,9 +204,15 @@ def _model_owner(tool, path, pin):
 
 def prepare_operation(arguments, context, *, tool=EMBED):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequirement, ScientificInputRequired
+    from agent.schemas import PriorOutputRef, StepOutputRef
+    vocab = catalog = None
+    requested_genes = arguments.get('training_genes')
     if tool in TRAINERS and any(arguments.get(key) is not None for key in CHECKPOINT_CONTROLS - {'steps'}):
         from agent.tools.models.training_checkpoint import prepare_parent
-        arguments = prepare_parent(tool, arguments, context)
+        if tool == PT_TRAIN and requested_genes is not None:
+            catalog = library()
+            vocab = perturbation_panel.vocabulary(perturbation_panel.hgnc_resource(catalog)['path'])
+        arguments = prepare_parent(tool, arguments, context, vocab=vocab)
     if not arguments.get('weights_path') and any(arguments.get(k) for k in (
             'model_config_path','model_labels','decoder_path','model_vocabulary_path','model_mapping_path','joint_members_path')):
         from agent.orchestration.scientific_inputs import parameter_requirements
@@ -207,10 +222,21 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         if prepared is not None:
             return prepared
     arguments = dict(arguments)
-    if tool in (RDI_TRAIN, RDI_INFER) or tool in HUMAN_ONLY and arguments.get('weights_path'):
+    if tool in (RDI_TRAIN, RDI_INFER, QDM) or tool in HUMAN_ONLY and arguments.get('weights_path'):
         arguments.setdefault('method', 'epiagent')
+    if tool == QDM:
+        from agent.orchestration.scientific_inputs import parameter_requirements
+        task = arguments.get('query_task', 'map')
+        model = arguments.get('trained_model_path')
+        producer = (context.selected[model.step_id][0] if isinstance(model, StepOutputRef)
+                    else model.binding.tool_name if isinstance(model, PriorOutputRef) else None)
+        if task != 'infer' and not arguments.get('reference_path') and (not model or producer == RDI_TRAIN):
+            raise ScientificInputRequired(*parameter_requirements(context.tool, ('reference_path',)), bindings=arguments)
+        if task == 'joint' or context.properties(arguments.get('input_path'), ('obsm.X_epiagent_qdm',)).get('obsm.X_epiagent_qdm'):
+            return arguments
+        if not arguments.get('weights_path') and not arguments.get('trained_model_path'):
+            raise ScientificInputRequired(*parameter_requirements(context.tool, ('weights_path',)), bindings=arguments)
     if tool == RDI_TRAIN:
-        from agent.schemas import StepOutputRef
         for name, downstream in context.selected.values():
             model = downstream.get('trained_model_path')
             if (name == RDI_INFER and isinstance(model, StepOutputRef) and model.step_id == context.step_id
@@ -239,7 +265,6 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
                 'A computed feature axis supplies explicit output identities; choose only one feature source.')
     saved = arguments.get('trained_model_path')
-    from agent.schemas import PriorOutputRef, StepOutputRef
     selected_training = external
     publication = producer = None
     if saved is not None and tool in MODEL_SOURCE:
@@ -256,7 +281,7 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                 saved, pin = model.path, model.sha256
             if isinstance(saved, (str, Path)) and isinstance(pin, str):
                 publication, _ = _model_owner(tool, saved,pin).load(saved, pin)
-                if tool == QDM:
+                if tool == QDM and not arguments.get('reference_path') and arguments.get('query_task', 'map') == 'map':
                     k = arguments.get('k', 20)
                     if type(k) is not int or not 1 <= k <= publication['result']['n_cells']:
                         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
@@ -307,9 +332,10 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             arguments['method'] = method
     method, species = arguments.get('method'), arguments.get('species')
     if tool in HUMAN_ONLY:
-        if method not in (None, 'epiagent') or arguments.get('assembly') not in (None, 'hg38') or (
-                species is not None and not species_match(species, 'human')):
+        if not _human_epiagent(arguments):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'This operation requires human hg38 EpiAgent.')
+        if 'assembly' in arguments:
+            arguments['assembly'] = 'hg38'
         if species is not None:
             arguments['species'] = species = 'human'
     if tool in (EMBED, TRAIN) and not method:
@@ -322,7 +348,7 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             'Scheduler selection applies to EpiAgent training.')
     from agent.tools._native_process import NativeExecutionError
     try:
-        catalog = library()
+        catalog = catalog or library()
     except NativeExecutionError as exc:
         if tool in (PT_TRAIN, PT_PREDICT):
             raise perturbation_panel.resource_error('PT_MODEL_INVALID') from exc
@@ -364,10 +390,9 @@ def prepare_operation(arguments, context, *, tool=EMBED):
     explicit = arguments.get('model_resource_id')
     library_classifier = tool == PREDICT and not saved and not external
     tissue = arguments.get('tissue_scope')
+    both = tool in (CLASSIFIER, PREDICT) and not library_classifier and (explicit or selected_training)
     applicable = representation_resources(catalog, method, species, arguments.get('assembly'),
-                                          classifier=library_classifier, tissue=tissue)
-    if tool in (CLASSIFIER, PREDICT) and not library_classifier and (explicit or selected_training):
-        applicable.update(representation_resources(catalog, method, species, arguments.get('assembly'), classifier=True))
+                                          classifier=None if both else library_classifier, tissue=tissue)
     if library_classifier and not tissue and not explicit and applicable and all(
             e['resource'].get('official_classifier') for e in applicable.values()):
         scopes = tuple(dict.fromkeys(e['resource']['tissue_scope'] for e in applicable.values()))
@@ -394,7 +419,7 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             requested = researcher_resource(arguments, 'model_resource_id', context)
             # Use the pinned vocabulary and normalization when the original
             # registration has moved. A requested zero-shot model also needs its weights.
-            portable = publication and not arguments.get('zero_shot') and model_inputs.pinned_preprocessing(selected_training)
+            portable = publication and model_inputs.pinned_preprocessing(selected_training)
             if portable and inherited not in ids:
                 inherited = None
                 model_owns_resource = False
@@ -453,7 +478,7 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
                 'EpiAgent sequence length must include CLS and SEP and fit the selected model rank capacity.')
     if tool in (PT_TRAIN, PT_PREDICT):
-        _prepare_pt_panel(tool, result, training, context, catalog)
+        _prepare_pt_panel(tool, result, training, context, catalog, vocab, requested_genes)
     if tool == OSP_TRAIN and arguments.get('matching_mode', 'cell_type') == 'cell_type' and not arguments.get('cell_type_column'):
         raise ScientificInputRequired(ScientificInputRequirement('cell_type_column','cell_type_column','scalar',
             messages=('Select the reference observation column for cell-type-stratified OT.',)), bindings=result)
@@ -492,12 +517,19 @@ def prepare_operation(arguments, context, *, tool=EMBED):
                     raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
                                                'Conflicting settings for the same RDI reference.')
         return result
+    if tool == RDI_INFER and result.get('zero_shot'):
+        if context.properties(result.get('input_path'), ('obsm.X_epiagent_rdi',)).get('obsm.X_epiagent_rdi'):
+            return result
+        if not saved and not external:
+            from agent.orchestration.scientific_inputs import parameter_requirements
+            raise ScientificInputRequired(*parameter_requirements(context.tool, ('weights_path',)), bindings=result)
     if tool == RDI_INFER and training.get('batch_label'):
         # A selected grouping on this reference takes precedence over a
         # column name recorded on an earlier reference.
         result.setdefault('batch_label', training['batch_label'])
     result = _prepare_measurement(arguments, context, result, rdi=tool in RDI_REFERENCES,
-                                  native_tfidf=tool in HUMAN_ONLY and tool not in ko.TOOLS)
+                                  native_tfidf=tool in HUMAN_ONLY and tool not in ko.TOOLS
+                                  or tool == EMBED and method == 'epiagent')
     if tool == TRAIN and cancer_model:
         cancer.prepare_training(result, context, cancer_parent)
     elif tool == EMBED and cancer_parent and result.get('input_path'):
@@ -601,7 +633,7 @@ def model_gene_choices(training):
             for name in training['graph']['genes']]
 
 
-def _prepare_pt_panel(tool, arguments, training, context, catalog):
+def _prepare_pt_panel(tool, arguments, training, context, catalog, vocab, requested_genes):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement
     field = 'training_genes' if tool == PT_TRAIN else 'target_genes'
     if tool == PT_TRAIN:
@@ -622,14 +654,14 @@ def _prepare_pt_panel(tool, arguments, training, context, catalog):
             if column == '' or control == '':
                 raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Select a condition field and control.')
             return  # Both are required compiler operands.
-        vocab = perturbation_panel.vocabulary(perturbation_panel.hgnc_resource(catalog)['path'])
+        vocab = vocab or perturbation_panel.vocabulary(perturbation_panel.hgnc_resource(catalog)['path'])
         try:
             labels = observation_frame(observed, (column,))[column]
             explicit = any(arguments.get(key) is not None for key in (field, *PT_DECLARATIONS))
             rows, hgnc = _gene_choices(labels, control, vocab, menu=not explicit)
             if explicit:
                 all_genes = arguments.pop('supervision', None) == 'all'
-                supervised = perturbation_panel.supervision(set(hgnc), vocab, positive=arguments.get(field),
+                supervised = perturbation_panel.supervision(set(hgnc), vocab, positive=arguments.get(field, requested_genes),
                     held_out=arguments.pop('held_out_genes', None), all_genes=all_genes)
                 # Exact legacy continuations signed the native default (None).
                 if arguments.get(field) is None and not (all_genes and arguments.get('resume_checkpoint')):
@@ -722,6 +754,47 @@ def _prepare_osp_query(arguments, training, context):
             bindings=arguments)
 
 
+def reference_consumers(context):
+    from agent.schemas import StepOutputRef
+    return [args for name, args in context.selected.values() if name in RDI_REFERENCES
+            and isinstance(source := args.get('input_path'), StepOutputRef)
+            and source.step_id == context.step_id]
+
+
+def reference_grouping(result, context, references, common, columns, batches, count):
+    from agent.orchestration.scientific_inputs import ScientificInputRequired, ScientificInputRequirement
+    label = result.get('label')
+    # A supplied batch column that survives the join already resolves
+    # how to group the reference, even when files contain several batches.
+    if any(ref.get('weights_path') and ref.get('model_config_path')
+           and model_inputs.configuration(ref).get('batch_label') in common for ref in references):
+        return result
+    if not batches:
+        return result if label else dict(result, source_label='dataset')
+    separate = all(len(v) == 1 for v in batches) and len(set.union(*batches)) == len(batches)
+    if separate and len(batches) == count:
+        return result
+    if not separate:
+        # File provenance alone cannot decide how to group multi-batch references.
+        from agent.application.dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
+        fields = sorted(f for f in common if not _unsafe_fact_field(f) and not _unsafe_fact_value(f))
+        offers = [dict(handle=f'batch.column.{i}', label=f, batch_label=f) for i, f in enumerate(fields)]
+        offers.append(dict(handle='batch.files', label='One batch per input file'))
+        answer = context.answers.get('source_label')
+        if answer not in offers:
+            raise ScientificInputRequired(ScientificInputRequirement('source_label', 'source_label',
+                dependencies=('source:bytes',), offers=tuple(offers),
+                applicability=dict(operand_message='preparation.referenceBatches')), bindings=result)
+        if 'batch_label' in answer:
+            return result
+    if not label:
+        label = 'source_file'
+        while label in columns:
+            label += '_'
+        result['label'] = label
+    return result
+
+
 def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=False,
                          input_key='input_path', measurement_key='matrix_semantics', shared_declaration=False):
     import h5py
@@ -742,11 +815,14 @@ def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=
         fields += ('count_values.X', 'count_like.X')
     if rdi:
         batch_field = 'obs.' + result.get('batch_label', 'dataset')
-        fields += (batch_field, 'reference_batch')
+        fields += (batch_field, 'reference_batch', 'source_column')
     props = context.properties(source, fields)
-    if rdi and 'batch_label' not in arguments and props.get('reference_batch'):
-        result['batch_label'] = props['reference_batch']
-        batch_field = 'obs.' + result['batch_label']
+    if rdi and 'batch_label' not in arguments:
+        selected_batch = props.get('reference_batch') or props.get('source_column')
+        common = props.get('common_fields', ())
+        if selected_batch and result.get('batch_label') not in common:
+            result['batch_label'] = selected_batch
+            batch_field = 'obs.' + selected_batch
     if rdi and props.get(batch_field) is False:
         raise ScientificInputRequired(ScientificInputRequirement('batch_label','batch_label','scalar',
             messages=('Select the observation column identifying the reference batches.',)), bindings=result)
@@ -828,7 +904,9 @@ HISTORICAL_FIGURES = {OSP_PREDICT: ('osp.png','osp'), RDI: ('umap.png','umap'), 
 def _owner(tool):
     training = tool in TRAINERS or tool in species_models.MODELS
     kind = KINDS[tool]
-    outputs = {'model': 'model.pth'} if training else {'analysis': DATA_FILES[tool]}
+    outputs = {'model': 'model.pth'} if training else {}
+    if tool in DATA_FILES:
+        outputs['analysis'] = DATA_FILES[tool]
     files = ({'model.pth': ('Trained parameters', 'application/octet-stream'),
               'training.json': ('Model and preprocessing configuration', 'application/json')}
              if training else {DATA_FILES[tool]: (tool.replace('_', ' '), 'application/x-hdf5')})
@@ -879,9 +957,8 @@ def _owner(tool):
     if tool == RDI_TRAIN:
         files.update({'classifier.pth': ('Batch classifier training weights', 'application/octet-stream'),
                       'matching.tsv': ('RDI training cell lineage', 'text/tab-separated-values'),
-                      'matching.h5ad': ('Reference TF-IDF, sentences and zero-shot representations', 'application/x-hdf5')})
+                      'matching.h5ad': ('Reference preparation, sentences and initial matching embeddings', 'application/x-hdf5')})
     if tool == RDI:
-        outputs['analysis'] = 'reference.h5ad'
         files.update({'reference.h5ad': ('Integrated reference cells', 'application/x-hdf5'),
                       'classifier.pth': ('Batch classifier training weights', 'application/octet-stream'),
                       'matching.tsv': ('RDI training cell lineage', 'text/tab-separated-values'),
@@ -907,11 +984,16 @@ def _owner(tool):
         figures += (HISTORICAL_FIGURES[tool],)
     old_profile = digest([kind, 'upstream representation learning v1'])
     figures_profile = digest([kind,'independent scientific figures v2']) if titles else old_profile
-    profile = {OSP_PREDICT: digest([kind, 'prediction only v3']),
+    prediction = tool in (PREDICT, IMPUTE, PT_PREDICT, OSP_PREDICT)
+    previous = {QDM: digest([kind, 'query analysis v3']), OSP_PREDICT: digest([kind, 'prediction only v3']),
+               RDI_TRAIN: digest([kind, 'matching dataset v2']),
                RDI: digest([kind, 'integration only v3'])}.get(tool, figures_profile)
+    profile = digest([kind, 'fixed predictions']) if prediction else previous
     def publication_files(value):
+        if prediction and value['profile'] == profile:
+            return {DATA_FILES[tool]}
         if tool == PROJECT:
-            return set(files)
+            return {'states.h5ad', *(Path(pin['path']).name for pin in value['files'] if Path(pin['path']).name in titles)}
         if tool == TRAIN and cancer.is_cancer(value['training']):
             return {'model.pth', 'training.json', 'training.csv', 'training.png', *value['output_files']}
         if tool in cross.KINDS:
@@ -978,7 +1060,7 @@ def _owner(tool):
                     required.extend(('changes.tsv.gz','change-summary.tsv','largest-changes.tsv','response-overview.png'))
                 if value['provenance']['state_projection'] == 'Joint UMAP':
                     required.append('osp-states.png')
-                if value['profile'] == profile:
+                if value['profile'] == previous:
                     return required
                 if value['provenance']['truth_cells']:
                     required.append('osp-fitting.png')
@@ -992,6 +1074,9 @@ def _owner(tool):
                     required.append('da_ccres.tsv.gz')
             return required
         if tool == QDM:
+            if value['profile'] == profile:
+                return (['query.h5ad', 'metrics.json', 'neighbors.tsv.gz']
+                        if value['arguments'].get('query_task', 'map') == 'map' else ['query.h5ad'])
             required = ['query.h5ad','metrics.json','neighbors.tsv.gz']
             if value['profile'] == old_profile:
                 return required + ['qdm.png']
@@ -1016,17 +1101,23 @@ def _owner(tool):
             return required.union(value['output_files'])
         return value['output_files']
 
+    def publication_outputs(value):
+        # The accepted result of an older training run contains only the model port.
+        if tool == RDI_TRAIN and value['profile'] == old_profile:
+            return {'model': 'model.pth'}
+        return outputs
+
     publication = NativePublication(tool=tool, kind=kind, contract=kind+'.v1',
-        profile=profile, historical_profiles=(old_profile, figures_profile) if tool in (OSP_PREDICT, RDI) else
-            (old_profile,) if titles and tool not in ko.TOOLS else (),
+        profile=profile, historical_profiles=({old_profile, figures_profile, previous} - {profile}
+            if tool not in ko.TOOLS else ()),
         verifier=dict(id='agent.'+kind, compatibility_version='1'), files=publication_files,
-        arguments=_serialize, outputs=outputs)
+        arguments=_serialize, outputs=publication_outputs)
     result_fields = dict(status=(str,), method=(str,), species=(str,), n_cells=(int,), runtime_seconds=(float,),
                          manifest_path=(str,), manifest_sha256=(str,))
     for prefix in outputs:
         result_fields[prefix+'_path'] = (str,)
         result_fields[prefix+'_sha256'] = (str,)
-    return SimpleNamespace(TOOL=tool, KIND=kind, RESULT_FIELDS=result_fields, publication=publication, CONTRACT=publication.contract,
+    return SimpleNamespace(TOOL=tool, KIND=kind, OUTPUTS=outputs, RESULT_FIELDS=result_fields, publication=publication, CONTRACT=publication.contract,
         VERIFIER=publication.verifier, FIGURES=figures, DELIVERY_FILES=files, load=publication.load, result=publication.result,
         verify_result=publication.verify_result, arguments=_serialize, execute=partial(execute,tool))
 
@@ -1060,12 +1151,12 @@ def initialize_epizoo_species_model(output_dir, *, strategy=None, species=None, 
 
 
 def compare_cross_species_cells(anchor_path, partner_path, output_dir, *, anchor_label=None, partner_label=None,
-                                representation='both', seed=0):
+                                representation='raw', project=False, seed=0):
     return execute(cross.COMPARE, locals())
 
 
 def transfer_cross_species_cell_labels(anchor_path, partner_path, output_dir, *, direction='anchor_to_partner',
-                                       anchor_label=None, partner_label=None, k=20, label_correspondence=None):
+                                       anchor_label=None, partner_label=None, k=20):
     return execute(cross.TRANSFER, locals())
 
 
@@ -1207,9 +1298,11 @@ def infer_reference_embeddings(input_path, output_dir, method, species, assembly
     return execute(RDI_INFER, locals())
 
 
-def map_query_data(input_path, output_dir, method, species, assembly, trained_model_path,
-                   trained_model_sha256, *, model_resource_id=None, matrix_semantics=None,
-                   k=20, reference_label=None, batch_size=None,
+def map_query_data(input_path, output_dir, method='epiagent', species='human', assembly='hg38',
+                   trained_model_path=None, trained_model_sha256=None, *, model_resource_id=None, matrix_semantics=None,
+                   k=20, reference_label=None, batch_size=None, reference_path=None, transfer_labels=True, query_task='map',
+                   weights_path=None, weights_sha256=None, model_config_path=None, model_config_sha256=None,
+                   num_attention_heads=None, use_flash_attn=None,
                    max_length=None, seed=None, is_random=None, device=None):
     return execute(QDM, locals())
 
@@ -1311,7 +1404,7 @@ def analyze_knockout_state_shift(output_dir, reference_path, reference_sha256, k
 
 def evaluate_ccre_knockout(input_path, output_dir, knockout_path, knockout_sha256, observed_column, observed_populations,
                            *, method='epiagent', species='human', assembly='hg38', matrix_semantics=None, context_column=None,
-                           ot_max_iterations=DEFAULT_OT_ITERATIONS):
+                           ot_max_iterations=DEFAULT_OT_ITERATIONS, plot=True):
     return execute(ko.EVALUATE, locals())
 
 
@@ -1539,7 +1632,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     owner = OWNERS[tool]
     training = tool in TRAINERS
     from agent.tools.training_progress import phase, observe_trainer
-    if training or tool in (EMBED, PREDICT, IMPUTE, OSP_PREDICT, PT_PREDICT): phase('preparing_data')
+    if training or tool in (EMBED, PREDICT, IMPUTE, OSP_PREDICT, PT_PREDICT, RDI_INFER, QDM): phase('preparing_data')
     options = effective_options(tool, args)
     if 'ot_max_iterations' in options:
         budget = options['ot_max_iterations']
@@ -1557,6 +1650,20 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         if any(root.iterdir()):
             raise ValueError('Model execution requires an empty result directory')
     sources = {str(args['input_path'])} if args.get('input_path') else set()
+    reference = record = None
+    if tool in HUMAN_ONLY:
+        if not _human_epiagent(options):
+            raise ValueError('This operation requires human hg38 EpiAgent')
+        options['assembly'] = 'hg38'
+    if tool == QDM:
+        from agent.tools.models import epiagent_qdm as qdm
+        if options['reference_path']:
+            sources.add(str(options['reference_path']))
+        query_before = snapshots(sources)
+        original = (qdm.joint_input(args['input_path']) if options['query_task'] == 'joint'
+                    else ad.read_h5ad(args['input_path']))
+        if qdm.QUERY_KEY in original.obsm or options['query_task'] == 'joint':
+            return qdm.reuse(original, root, args, options, query_before, execution_identity)
     if tool in ko.TOOLS:
         publications = ko.parents(tool,options,OWNERS)
         for role, value in publications.items():
@@ -1593,14 +1700,22 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     initial = model_inputs.attachments(options, 'decoder', 'auxiliary')
     saved = external
     checkpoint = options.get('weights_path')
+    native_extract = tool == EMBED and method == 'epiagent' and options['matrix_semantics'] == 'native_tfidf'
     if options.get('trained_model_path') or options.get('trained_model_sha256'):
         if not all(options.get(k) for k in ('trained_model_path', 'trained_model_sha256')):
             raise ValueError('Select the trained model publication and its exact checksum')
         path = Path(options['trained_model_path'])
         trained = _model_owner(tool,path,options['trained_model_sha256']).publication
-        manifest, result = trained.selected(path, options['trained_model_sha256'])
+        if trained.tool == RDI_TRAIN or native_extract:
+            # Check the selected manifest here and pin only consumed members below.
+            manifest, sha = trained.load(path, options['trained_model_sha256'])
+            result = trained.result(manifest, path, sha)
+        else:
+            manifest, result = trained.selected(path, options['trained_model_sha256'])
         saved = manifest.get('reference',manifest.get('training'))
         if tool == QDM and 'reference' in manifest:
+            if not saved.get('model_path'):
+                raise ValueError('Select the RDI model for query inference and bind this file as the reference.')
             result.update(model_path=saved['model_path'], model_sha256=saved['checkpoint_sha256'])
             initial[result['model_path']] = result['model_sha256']
         if cancer_model or cancer.is_cancer(saved):
@@ -1612,7 +1727,10 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             raise ValueError('Selected checkpoint species differs.')
         required = {result['model_path']}
         if tool == QDM:
-            required.add(result['analysis_path'])
+            if options['query_task'] != 'infer' and not options['reference_path']:
+                if not result.get('analysis_path'):
+                    raise ValueError('Select the reference embeddings for this model.')
+                required.add(result['analysis_path'])
             if 'reference' in manifest:
                 required.remove(result['model_path'])
         if tool in (OSP_TRAIN,RDI,RDI_TRAIN) and any(row['path'] == str(path.parent/'classifier.pth') for row in manifest['files']):
@@ -1630,7 +1748,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             if resource_id is None:
                 resource_id = saved['model_resource']
             if not training and resource_id != saved['model_resource'] and (
-                    options.get('zero_shot') or not model_inputs.pinned_preprocessing(saved)):
+                    not model_inputs.pinned_preprocessing(saved)):
                 raise ValueError('Selected preprocessing resource differs from the trained model')
     if saved and saved.get('method', method) != method:
         raise ValueError('The selected method and model configuration differ.')
@@ -1638,7 +1756,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     if cancer_model:
         method, species = method or 'epizoo', species or 'human'
         options['assembly'] = options['assembly'] or 'hg38'
-        if (method, species, options['assembly']) != ('epizoo', 'human', 'hg38'):
+        if method != 'epizoo' or not species_match(species, 'human') or not assembly_labels_match((options['assembly'], 'hg38')):
             raise ValueError('EpiZooCancer requires the official human hg38 EpiZoo vocabulary.')
     if tool == TRAIN:
         _foundation_defaults(options, cancer_model)
@@ -1668,19 +1786,26 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     bindings = resource['files']
     if saved and not model_inputs.compatible_preprocessing(saved, resource, joint=tool == EMBED):
         raise ValueError('Query requires compatible model axes and preprocessing resources.')
-    if not saved and tool in (QDM, RDI_INFER, IMPUTE, OSP_PREDICT, PT_PREDICT):
+    extend = tool == RDI_INFER and options['zero_shot'] and not saved
+    if not extend and not saved and tool in (QDM, RDI_INFER, IMPUTE, OSP_PREDICT, PT_PREDICT):
         raise ValueError('Select a trained model.')
     frequency = Path(bindings['frequency']['path'])
     vocabulary = bindings['vocabulary']
     resources = {k:v for k,v in bindings.items() if k not in ('checkpoint', 'classes')}
     installed = {}
-    if not saved and not direct:
+    if not saved and not direct and not extend:
         installed['checkpoint'] = bindings['checkpoint']
         checkpoint = installed['checkpoint']['path']
         if 'classes' in bindings and not options.get('from_backbone'):
             installed['classes'] = bindings['classes']
         initial.update((v['path'], v['sha256']) for v in installed.values())
     checkpoint = Path(checkpoint) if checkpoint else None
+    # Pin only inputs consumed after inspecting the stored preparation.
+    deferred_checkpoint = None
+    if native_extract or (tool == RDI_INFER and options['trained_model_path'] and options['zero_shot']):
+        deferred_checkpoint = initial.pop(str(checkpoint))
+    if native_extract:
+        resources = {}
     sources.update(initial)
     sources.update(row['path'] for row in resources.values())
     if tool == PT_TRAIN:
@@ -1707,6 +1832,8 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         annotations=annotation_files(catalog)
         sources.update(r['path'] for r in annotations)
     before = snapshots(sources)
+    if tool == QDM:
+        before.update(query_before)
     if embedding_source is not None:
         sources.remove(embedding_source['path'])
     source_pins = file_pins(sources)
@@ -1740,8 +1867,6 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         raise ValueError('Selected model file changed.')
     classes = model_inputs.installed_classes(resource) if 'classes' in installed else (saved or {}).get('classes')
     input_sha = pins.get(args.get('input_path'))
-    if tool in HUMAN_ONLY and (method, species, options['assembly']) != ('epiagent', 'human', 'hg38'):
-        raise ValueError('This operation requires human hg38 EpiAgent')
 
     def include_source(name, expected):
         if name not in pins:
@@ -1754,24 +1879,54 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             raise ValueError('Selected scientific source changed')
 
     # Only products that augment the original H5AD need its layers and representations.
-    if tool in (PREDICT, RDI, RDI_INFER, QDM):
+    if tool in (PREDICT, RDI, RDI_INFER):
         original = ad.read_h5ad(args['input_path'])
-    measured_source = matching_path = None
-    if tool == RDI_INFER and not external and trained.tool == RDI_TRAIN:
+    measured_source = matching = initial_embeddings = None
+    retained = tool == RDI_INFER and 'X_epiagent_rdi' in original.obsm
+    if tool == RDI_INFER and not external and not extend and trained.tool == RDI_TRAIN:
         from agent.tools.models.epiagent_rdi import matching_source
-        measured_source = matching_source(original, input_sha, options, manifest, current())
-    if measured_source:
-        matching_path = str(Path(options['trained_model_path']).parent / 'matching.h5ad')
-        member, = (row for row in manifest['files'] if row['path'] == matching_path)
-        include_source(matching_path, member['sha256'])
+        if not retained:
+            measured_source = matching_source(original, input_sha, options, manifest, current())
+        candidate = Path(options['trained_model_path']).parent / 'matching.h5ad'
+        if (measured_source or retained and options['zero_shot']) and candidate.exists():
+            member, = (row for row in manifest['files'] if row['path'] == str(candidate))
+            matching = member, saved
+        elif not retained:
+            measured_source = None
+    if retained:
+        from .clustering_evaluation import _json_compatible
+        link = _json_compatible(original.uns.get('epiagent_rdi', {}))
+        link.update(model_inputs.preprocessing_identity(link))
+        if (not link.get('model_sha256') or link.get('vocabulary_sha256') != vocabulary['sha256']
+                or not model_inputs.compatible_preprocessing(link, resource)):
+            raise ValueError('Select compatible reference embeddings with their model and preprocessing identities.')
+        if options['matrix_semantics'] and options['matrix_semantics'] != link.get('input_measurement'):
+            raise ValueError('Existing reference measurement differs.')
+        if extend:
+            saved = dict(link, batches=link['batch_values'])
+            if 'X_epiagent_zero_shot' not in original.obsm:
+                from agent.tools.models.epiagent_rdi import linked_matching
+                matching = linked_matching(current(), args['input_path'], input_sha)
+        data, route, measured_sha = original, link['preparation'], link.get('measured_source_sha256')
+    elif extend:
+        raise ValueError('Select an RDI model for new integrated embeddings.')
+    elif matching:
         data, route, measured_sha = original, saved['preparation'], saved['measured_source_sha256']
     elif tool in ko.TOOLS and input_sha is None:
         data, route, measured_sha = None, 'accepted_study', None
-    elif tool in HUMAN_ONLY and tool not in ko.TOOLS and options['matrix_semantics'] == 'native_tfidf':
-        from agent.tools.models.epiagent_rdi import validate_preprocessed_input
+    elif (tool in HUMAN_ONLY and tool not in ko.TOOLS or tool == EMBED) and options['matrix_semantics'] == 'native_tfidf':
+        from agent.tools.models import epiagent_rdi
+        if method != 'epiagent':
+            raise ValueError('This native TF-IDF input requires EpiAgent.')
         data = original if original is not None else ad.read_h5ad(args['input_path'])
-        validate_preprocessed_input(data, vocabulary, resource, options['assembly'])
-        route, measured_source, measured_sha = 'ordered_native_tfidf', args['input_path'], input_sha
+        if tool == EMBED and 'epiagent_matching' in data.uns:
+            initial_embeddings = epiagent_rdi.matching_input(data, bindings)
+            route = 'rdi_matching_sentences'
+        else:
+            include_source(vocabulary['path'], vocabulary['sha256'])
+            epiagent_rdi.validate_preprocessed_input(data, vocabulary, resource, options['assembly'])
+            route = 'ordered_native_tfidf'
+        measured_source, measured_sha = args['input_path'], input_sha
     else:
         data, route, measured_source, measured_sha = measured_input(args['input_path'], input_sha, vocabulary,
             assembly=options['assembly'], reference_assembly=resource['assembly'], context=current(),
@@ -1779,22 +1934,33 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
 
     if measured_source is not None:
         include_source(measured_source, measured_sha)
-    if tool == QDM:
-        options['explicit_inference'] = {key:args[key] for key in ('max_length','batch_size','seed','is_random','device')
-                                         if args.get(key) is not None}
-        for field, recorded in (('batch_size', 'inference_batch_size'), ('max_length', 'max_length'),
-                                ('seed', 'seed'), ('is_random', 'is_random'), ('device', 'device')):
-            if options[field] is None:
-                options[field] = saved[recorded]
-    if tool in (OSP_PREDICT, PT_PREDICT, RDI_INFER):
-        for key, default in dict(max_length=8192,seed=0,device='cuda',batch_size=8).items():
-            if options[key] is None:
-                field = 'inference_batch_size' if tool == RDI_INFER and key == 'batch_size' else key
-                options[key] = saved.get(field,default)
+    reference_settings = link if retained else {}
+    if tool == QDM and options['query_task'] == 'map':
+        if path := options['reference_path']:
+            result = dict(analysis_path=path, analysis_sha256=pins[str(path)],
+                          model_sha256=pins[str(checkpoint)], separate_reference=True)
+            manifest = {'training': saved}
+        label = options['reference_label'] if options['transfer_labels'] else ''
+        prepared = qdm._reference(manifest, result, label)
+        reference_settings = prepared[0].uns['epiagent_rdi']
+        if reference_settings.get('vocabulary_sha256') != vocabulary['sha256']:
+            raise ValueError('Reference and query require the same ordered vocabulary.')
+        if external:
+            saved = dict(saved, architecture={**reference_settings.get('architecture', {}), **saved['architecture']})
+    if tool in (OSP_PREDICT, PT_PREDICT, RDI_INFER, QDM):
+        defaults = dict(max_length=8192, seed=0, device='cuda', batch_size=8)
+        if tool in (RDI_INFER, QDM):
+            defaults['is_random'] = True
+        if tool == QDM:
+            options['explicit_inference'] = {key:args[key] for key in defaults if args.get(key) is not None}
         if tool == RDI_INFER:
-            options['batch_label'] = options['batch_label'] or saved.get('batch_label','dataset')
-            if options['is_random'] is None:
-                options['is_random'] = saved.get('is_random',True)
+            defaults.update(batch_label='dataset', label_column=None)
+        for key, default in defaults.items():
+            if options[key] is None:
+                field = 'inference_batch_size' if tool in (RDI_INFER, QDM) and key == 'batch_size' else key
+                options[key] = reference_settings.get(field, saved.get(field, default))
+                if key == 'label_column' and options[key] not in original.obs:
+                    options[key] = 'cell_type' if 'cell_type' in original.obs else None
     seed = options['seed']
     random.seed(seed)
     if tool in (OSP_TRAIN, OSP_PREDICT, PT_TRAIN, PT_PREDICT):
@@ -1808,8 +1974,8 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     common = {key: options[key] for key in ('device', 'batch_size', 'max_length')}
     provenance = dict(method=method, species=species, assembly=options['assembly'], source_sha256=input_sha,
                       preparation=route, measured_source_sha256=measured_sha, model_resource=entry['id'],
-                      checkpoint_sha256=pins.get(str(checkpoint)), seed=seed, **common)
-    if external:
+                      checkpoint_sha256=deferred_checkpoint or pins.get(str(checkpoint)), seed=seed, **common)
+    if external and not retained:
         provenance['model_source'] = 'external'
         if options.get('model_config_sha256'):
             provenance['model_config_sha256'] = options['model_config_sha256']
@@ -1886,7 +2052,16 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
                 config.pop('num_classes', None)
         transfer = False if classes or direct else options['from_backbone']
         classes, encoded = prediction.encode_labels(labels, classes)
-    if training or tool in (EMBED, PREDICT, IMPUTE, OSP_PREDICT, PT_PREDICT): phase('loading_model')
+    reused = None
+    if initial_embeddings:
+        provenance['tfidf_frequency_usage'] = initial_embeddings['tfidf_frequency_usage']
+        if epiagent_rdi.compatible_initial(initial_embeddings, provenance['checkpoint_sha256'], options, config):
+            reused = data.obsm[epiagent_rdi.INITIAL]
+            provenance['reused_embedding'] = epiagent_rdi.INITIAL
+    if deferred_checkpoint and reused is None and not retained:
+        include_source(str(checkpoint), deferred_checkpoint)
+    if reused is None and (training or tool in (EMBED, PREDICT, IMPUTE, OSP_PREDICT, PT_PREDICT)):
+        phase('loading_model')
     if method == 'epiagent' and (tool == EMBED or tool in ko.TOOLS):
         provenance['encoder'] = epiagent.encoder_settings(config)
     if tool in (RDI, RDI_TRAIN, RDI_INFER, OSP_TRAIN, PT_TRAIN):
@@ -1944,12 +2119,17 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         record = integrate(data, checkpoint, frequency, root, options, provenance, training_resources, train_only=tool==RDI_TRAIN, original=original)
     elif tool == RDI_INFER:
         from agent.tools.models.epiagent_rdi import reference_embeddings
+        if extend:
+            provenance['checkpoint_sha256'] = saved['model_sha256']
         reference = reference_embeddings(data, original, checkpoint, frequency, root, options, provenance,
-                                         bindings, saved, matching_path, include_source)
+                                         bindings, saved, matching, include_source)
     elif tool == QDM:
-        from agent.tools.models.epiagent_qdm import map_query
-        map_query(data, original, frequency, root, options, provenance, manifest, result)
-    elif method == 'epiagent':
+        qdm.infer_query(data, original, frequency, options, provenance, checkpoint, config, bindings)
+        if options['query_task'] == 'map':
+            qdm.map_query(original, root, options, provenance, manifest, result, prepared)
+        phase('saving_result')
+        original.write_h5ad(root/'query.h5ad')
+    elif method == 'epiagent' and reused is None:
         if classifier:
             model = epiagent.load_classifier(checkpoint, classes, device, from_backbone=training and transfer, config=config)
         else:
@@ -1960,10 +2140,15 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
                 raise ValueError('Native training requires the decoder in the full input cCRE order.')
         if tool == EMBED:
             phase('preparing_data')
-        prepared, sentences = epiagent.prepare(data, frequency, continuous=continuous)
-        if tool not in (TRAIN, DI, IMPUTE):
-            del prepared
-    else:
+        if initial_embeddings:
+            sentences = data.obs['cell_sentences'].tolist()
+        elif tool == EMBED and route == 'ordered_native_tfidf':
+            sentences = epiagent_rdi.prepare_sentences(data, frequency, provenance)[1]
+        else:
+            prepared, sentences = epiagent.prepare(data, frequency, continuous=continuous)
+            if tool not in (TRAIN, DI, IMPUTE):
+                del prepared
+    elif method == 'epizoo':
         architecture = ('EpiZooAnno' if classifier else 'EpiZooDI' if continuous else
                         'EpiZooCancer' if cancer_model else None)
         dtype = None if saved or library_classifier else torch.float32
@@ -2056,8 +2241,6 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         classified = prediction.annotation_result(original, model, sentences, classes, provenance,
             embeddings=options['embeddings'], rare_threshold=options['rare_threshold'] if use_filter else None
         )
-        from agent.tools.models.scientific_figures import classification
-        classification(classified,method,root)
         classified.write_h5ad(root/DATA_FILES[tool])
     elif tool == IMPUTE:
         provenance.update(vocabulary_sha256=vocabulary['sha256'], frequency_sha256=bindings['frequency']['sha256'])
@@ -2072,7 +2255,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
             embeddings=options['embeddings'])
     elif tool == EMBED:
         if method == 'epiagent':
-            values = epiagent.embed(model, sentences, **common)
+            values = reused if reused is not None else epiagent.embed(model, sentences, **common)
             if values.ndim != 2 or len(values) != data.n_obs or not np.isfinite(values).all():
                 raise ValueError('Invalid ordered cell representation')
         else:
@@ -2096,7 +2279,15 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
     if training:
         from agent.tools.training_history import publish
         provenance['training_summary'] = publish(root, record)
-    if training or tool in (EMBED, PREDICT, IMPUTE, OSP_PREDICT, PT_PREDICT): phase('verifying_publication')
+    return _publish(tool, args, execution_identity, result, provenance, before, source_pins, reference, record)
+
+
+def _publish(tool, args, execution_identity, result, provenance, before, source_pins, reference=None, record=None):
+    from agent.tools.training_progress import phase
+    root = Path(args['output_dir'])
+    owner = OWNERS[tool]
+    if tool in TRAINERS or tool in (EMBED, PREDICT, IMPUTE, OSP_PREDICT, PT_PREDICT, RDI_INFER, QDM):
+        phase('verifying_publication')
     output_files = sorted(p.name for p in root.iterdir() if p.is_file())
     manifest = dict(arguments=args, result=result, sources=source_pins, files=file_pins(root/p for p in output_files),
         contract=owner.CONTRACT, profile=owner.publication.profile, output_files=output_files,
@@ -2104,7 +2295,7 @@ def _execute(tool, args, execution_identity, *, prior=None, checkpoint_parent=No
         representation_evidence_version=1)
     if tool == RDI_INFER:
         manifest['reference'] = reference
-    if training:
+    if tool in TRAINERS:
         manifest['training'] = record
     unchanged(before)
     path = root/'manifest.json'

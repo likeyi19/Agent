@@ -46,7 +46,7 @@ def test_coordinate_cell_source_crosses_representation_without_count_claim(monke
             resolved_arguments={'input_path':path,'input_sha256':digest}),
             N(arguments={'input_path':StepOutputRef(parent,'input_path' if i==0 else 'matrix_path')},depends_on=(parent,)))
     monkeypatch.setattr(reading,'_accepted_step',lambda store,rid,sid:(*rows[sid],state))
-    monkeypatch.setattr('agent.orchestration.verification_authority._accepted',lambda store,rid,sid:
+    monkeypatch.setattr('agent.orchestration.verification_authority._accepted',lambda store,rid,sid, *, state=None:
         (None,N(record={'resources':{'result_metadata':rows[sid][0].result}}),None,None))
     sid='n'+str(len(methods)-1)
     expected={'path':'/original.h5ad','sha256':'a'*64}

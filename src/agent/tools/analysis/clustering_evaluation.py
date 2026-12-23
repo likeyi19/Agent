@@ -11,7 +11,7 @@ import math
 import os
 from pathlib import Path
 import tempfile
-from typing import Literal, TypedDict
+from typing import Literal, TypedDict, NotRequired
 
 import h5py
 from anndata.io import read_elem
@@ -43,6 +43,8 @@ class CellClusteringEvaluationToolResult(TypedDict):
     analysis_path: str
     reference_h5ad_path: str
     report_path: str
+    layout_path: NotRequired[str]
+    layout_sha256: NotRequired[str]
     label_key: str
     cluster_key: str
     n_cells: int
@@ -258,6 +260,7 @@ def _evaluate_sources(
     reference_h5ad_path: str | Path,
     label_key: str,
     cluster_key: str,
+    *, comparison=None,
 ) -> _EvaluationSnapshot:
     resolved_analysis = _resolve_h5ad(analysis_path, "analysis_path")
     resolved_reference = _resolve_h5ad(reference_h5ad_path, "reference_h5ad_path")
@@ -305,6 +308,8 @@ def _evaluate_sources(
         raise ValueError("Predicted labels must contain at least one cluster.")
 
     scores = _cluster_scores(true_tokens, predicted_tokens)
+    if comparison is not None:
+        comparison.update(reference=reference_labels, cluster=predicted)
     return _EvaluationSnapshot(
         analysis_path=resolved_analysis,
         reference_h5ad_path=resolved_reference,
@@ -561,6 +566,12 @@ def evaluate_cell_clustering(
     *,
     cluster_key: str = "leiden",
     overwrite: bool = False,
+    plot: bool = True,
+    plot_umap: bool = True,
+    umap_seed: int = 0,
+    umap_slot: str | None = None,
+    neighbors_key: str | None = None,
+    use_rep: str | None = None,
 ) -> CellClusteringEvaluationToolResult:
     """Evaluate fixed clustering labels against ordered reference annotations."""
 
@@ -572,15 +583,16 @@ def evaluate_cell_clustering(
         resolved_output_dir / f"{resolved_analysis.stem}.clustering_metrics.json"
     )
     _ensure_report_available(output_path, overwrite=overwrite)
+    comparison = {} if plot and plot_umap else None
     snapshot = _evaluate_sources(
         resolved_analysis,
         reference_h5ad_path,
         label_key,
-        cluster_key,
+        cluster_key, comparison=comparison,
     )
     report = _report_from_snapshot(snapshot)
     _atomic_write_report(report, output_path, overwrite=overwrite)
-    return {
+    result = {
         "status": "success",
         "analysis_path": str(snapshot.analysis_path),
         "reference_h5ad_path": str(snapshot.reference_h5ad_path),
@@ -601,6 +613,29 @@ def evaluate_cell_clustering(
         "report_schema_version": EVALUATION_REPORT_SCHEMA_VERSION,
         "software_versions": dict(snapshot.software_versions),
     }
+    # The existing verified report renderer consumes this layout on delivery.
+    # It never fits a graph or UMAP during report recovery.
+    if comparison:
+        from .figure_fonts import optional_plot
+        with optional_plot():
+            import anndata as ad
+            from agent.tools._file_identity import file_sha256, pins
+            from .native_clustering import label_layout
+            from .embedding_analysis import _atomic_write_h5ad
+            paths = [str(resolved_analysis), str(snapshot.reference_h5ad_path)]
+            frame = pd.DataFrame(comparison)
+            layout = label_layout(paths, frame.index, dict(input_path=paths[0], umap_seed=umap_seed,
+                umap_slot=umap_slot, neighbors_key=neighbors_key, use_rep=use_rep))
+            if layout:
+                xy, source, info = layout
+                info['source_sha256'] = pins([source])[0]['sha256']
+                info['source'] = 'analysis' if source == paths[0] else 'reference'
+                view = ad.AnnData(obs=frame, obsm={'X_umap': xy}, uns={'layout': info})
+                path = output_path.with_suffix('.h5ad')
+                _atomic_write_h5ad(view, path, overwrite=overwrite,
+                                   validator=lambda saved: require_same_cells(tuple(frame.index), tuple(saved.obs_names)))
+                result.update(layout_path=str(path), layout_sha256=file_sha256(path))
+    return result
 
 
 __all__ = [

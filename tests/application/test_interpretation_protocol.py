@@ -308,9 +308,10 @@ def test_resource_answer_schema_cannot_claim_raw_role_pending_handle():
 
 
 def test_raw_reference_selection_can_bind_an_offered_handle_with_verbatim_researcher_evidence():
-    from agent.application.raw_handoff import FragmentsDeclaration, declaration_dict
+    from dataclasses import asdict
+    from agent.application.raw_handoff import FragmentsDeclaration
     text='使用原始 Alpha 版本参考，TSS 使用配套注释。'
-    declared=declaration_dict(FragmentsDeclaration(resource='resource.alpha'))
+    declared=asdict(FragmentsDeclaration(resource='resource.alpha'))
     declared['resource_preference']=dict(literal=text,evidence=text)
     raw=dict(turn_schema_version=1,decision=dict(kind='answer_roles',pending='@roles',roles=[],arguments=[],
         fragments=declared,annotation=None,unknown_fields=[]))

@@ -286,23 +286,22 @@ def test_reference_publication_then_requested_comparison(tmp_path, monkeypatch, 
     assert (root/'matching.tsv').is_file()
     assert len(pd.read_csv(root/'training_history.tsv', sep='\t')) == 1
     assert not np.array_equal(saved.obsm['X_epiagent_rdi'], saved.obsm['X_epiagent_zero_shot'])
-    options = dict(input_path=result['analysis_path'], output_dir=str(tmp_path/'evaluation'))
+    options = dict(input_path=result['analysis_path'], output_dir=str(tmp_path/'evaluation'), plot=False)
     if annotated:
-        options.update(metrics=['NMI', 'ARI', 'UMAP'], label_key='cell_type',
+        options.update(metrics=['NMI', 'ARI'], label_key='cell_type',
                        representations=['zero_shot', 'integrated', 'pca'])
     else:
-        options.update(metrics='umap', representations='pca')
+        options.update(metrics='iLISI', representations='pca')
     report = evaluation._execute(options, 'eval')
     evaluation.verify_result(options, report)
     scores = json.loads(Path(report['metrics_path']).read_text())['representations']
     comparison = ad.read_h5ad(report['analysis_path'])
     assert comparison.obs_names.equals(saved.obs_names)
-    assert set(scores) == (set(evaluation.KEYS.values()) if annotated else {'X_epiagent_rdi_pca'})
+    assert set(scores) == ({'X_epiagent_rdi', 'X_epiagent_zero_shot', 'X_epiagent_rdi_pca'} if annotated else {'X_epiagent_rdi_pca'})
     for key, values in scores.items():
         assert ('ari' in values) == annotated and 'ami' not in values and 'kBET' not in values
-        assert key + '_umap' in comparison.obsm
-    assert (tmp_path/'evaluation/rdi-batch.png').is_file()
-    assert (tmp_path/'evaluation/rdi-cell-types.png').exists() == annotated
+    assert set(comparison.obsm) == {'X_epiagent_rdi_pca'}
+    assert not list((tmp_path/'evaluation').glob('*.png'))
     if annotated:
         monkeypatch.setattr(evaluation, '_pca', lambda *args: pytest.fail('PCA already available'))
         later = evaluation._execute(dict(input_path=report['analysis_path'], output_dir=str(tmp_path/'later'),
@@ -314,11 +313,10 @@ def test_reference_publication_then_requested_comparison(tmp_path, monkeypatch, 
     owner.OWNERS[owner.RDI].verify_result(args, result)
 
 
-def test_continue_after_failed_evaluations_before_first_revision(tmp_path, monkeypatch):
+def _reference_session(tmp_path, monkeypatch):
     from agent.application import ResearchAgentApplication
     from agent.orchestration import LLMPlanner
-    from agent.tools.analysis import cell_representation as owner, integration_evaluation as comparison, prediction_evaluation as classification
-    from agent.tools._file_identity import file_sha256
+    from agent.tools.analysis import cell_representation as owner, prediction_evaluation as classification
 
     data, args = controlled_reference(tmp_path, monkeypatch, True)
     # Settings are already fixed for this failure-recovery fixture. Interactive
@@ -351,13 +349,13 @@ def test_continue_after_failed_evaluations_before_first_revision(tmp_path, monke
                     for row in op['sources']:
                         if row['source']['kind'] == 'context':
                             port = row['source']['handle']
-                            item, = [o for o in request['active_outputs'] if o['source_port'] == port]
+                            item, = [o for o in request['active_outputs'] if o['source_port'] == port and o['producer_tool'] == self.producer]
                             row['source']['handle'] = item['handle']
                 return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=self.steps)))
             if 'output_selection_schema_version' in request:
                 return json.dumps(dict(outputs=[dict(step_id=op['step_id'], name=op['step_id'],
-                    output_key='analysis_path' if op['tool'] in (owner.RDI, owner.QDM) else 'metrics_path')
-                    for op in self.steps]))
+                    output_key='model_path' if op['tool'] == owner.RDI_TRAIN else 'analysis_path' if op['tool'] in (owner.RDI_INFER, owner.QDM) else 'metrics_path')
+                    for op in self.steps], **({'retain':[]} if 'retained_outputs' in request else {})))
             if 'dialogue_schema_version' in request:
                 return json.dumps(dict(support='insufficient_evidence', paragraphs=[dict(kind='limitation',
                     text='Controlled session test.', citations=[], comparisons=[])]))
@@ -371,12 +369,69 @@ def test_continue_after_failed_evaluations_before_first_revision(tmp_path, monke
     def submit(turn, inputs, steps, text):
         model.steps = steps
         app = ResearchAgentApplication(workspace, planner=LLMPlanner(model))
-        outcome = app.sessions.respond('s', turn, text, interpreter=model, expected_generation=0,
+        outcome = app.sessions.respond('s', turn, text, interpreter=model, expected_generation=app.sessions.load('s').generation,
             execution_inputs=inputs, submission=dict(request=dict(inputs=inputs), profile_id='scripted'))
         state = app.sessions.load('s')
         assert state.turns and state.turns[-1].turn_id == turn, (outcome, state.interactions[-1].admitted)
         return outcome, app.run_store.load(state.turns[-1].run_id)
 
+    train = step('train', owner.RDI_TRAIN, source('dataset', 'input', input='input_path'),
+                 *(source(key, 'input', input=key) for key in ('matrix_semantics', 'batch_label', 'device', 'model_resource_id')))
+    return app, model, args, submit, source, step, train
+
+
+def forbid_weights(monkeypatch, *, resolve=False):
+    from agent.tools import _file_identity
+    from agent.tools.analysis import cell_representation
+    from agent.tools.models import epiagent, epiagent_rdi
+    def unexpected(*args, **kwargs):
+        pytest.fail('Reused fixed embeddings must not resolve or run models')
+    if not resolve:
+        monkeypatch.setattr(cell_representation, 'library', unexpected)
+    for owner, names in ((epiagent, ('embed','prepare','load_model')),
+                         (epiagent_rdi, ('load_model','prepare_sentences'))):
+        for name in names:
+            monkeypatch.setattr(owner, name, unexpected)
+    def guard(operation):
+        def check(path, *args, **kwargs):
+            if Path(path).name in ('checkpoint','model.pth','classifier.pth'):
+                pytest.fail(f'{operation} accessed {path}')
+            return operation(path, *args, **kwargs)
+        return check
+    monkeypatch.setattr(Path, 'open', guard(Path.open))
+    monkeypatch.setattr(_file_identity, 'file_sha256', guard(_file_identity.file_sha256))
+
+
+def test_matching_prior_dataset(tmp_path, monkeypatch):
+    from agent.tools.analysis import cell_representation as owner, integration_evaluation as comparison
+    app, model, args, submit, source, step, train = _reference_session(tmp_path, monkeypatch)
+    outcome, run = submit('training', args, [train], 'Train the reference integration model.')
+    assert outcome.status == 'activated', outcome
+    result = run.steps[0].result
+    assert Path(result['analysis_path']).name == 'matching.h5ad'
+    model.producer = owner.RDI_TRAIN
+    forbid_weights(monkeypatch)
+    from agent.application.turn_context import revision_results
+    state = app.sessions.load('s')
+    saved, = revision_results(app.sessions, state, state.revisions[-1])
+    assert saved['cell_capabilities']['representations'] == {'initial':'X_epiagent_initial'}
+    assert 'cell_type' in saved['cell_capabilities']['obs_fields']
+    outcome, scores = submit('score', dict(metrics='ARI', use_rep='X_epiagent_initial', label_key='cell_type'),
+        [step('comparison', comparison.TOOL, source('dataset', 'context', handle='dataset'))],
+        'Evaluate ARI on the initial X_epiagent_initial matching embeddings against cell_type.')
+    assert outcome.status == 'activated', outcome
+    score, = scores.steps
+    assert score.verification.passed and score.resolved_arguments['input_path'] == result['analysis_path']
+    metrics = json.loads(Path(score.result['metrics_path']).read_text())
+    assert metrics['batch_label'] == 'study'
+    assert 'ari' in metrics['representations']['X_epiagent_initial']
+
+
+def test_continue_after_failed_evaluations_before_first_revision(tmp_path, monkeypatch):
+    from agent.tools.analysis import cell_representation as owner, integration_evaluation as comparison, prediction_evaluation as classification
+    from agent.tools._file_identity import file_sha256
+    app, model, args, submit, source, step, train = _reference_session(tmp_path, monkeypatch)
+    model.producer = owner.RDI_INFER
     failed_inputs = []
 
     def fail(arguments, execution_identity):
@@ -386,11 +441,14 @@ def test_continue_after_failed_evaluations_before_first_revision(tmp_path, monke
     with monkeypatch.context() as patch:
         patch.setattr(comparison, '_execute', fail)
         outcome, integration = submit('integration', dict(args, metrics='ARI', label_key='cell_type'), [
-            step('rdi', owner.RDI, source('dataset', 'input', input='input_path')),
+            train,
+            step('rdi', owner.RDI_INFER, source('dataset', 'input', input='input_path'),
+                 source('model', 'step_port', step='train', source_port='model')),
             step('comparison', comparison.TOOL, source('dataset', 'step_port', step='rdi', source_port='dataset'))],
             'Integrate the reference and calculate ARI against cell_type.')
     assert outcome.status == 'failed' and integration.steps[0].verification.passed
-    rdi = integration.steps[0].result
+    assert integration.steps[1].verification.passed, integration.errors
+    trained, rdi = (s.result for s in integration.steps[:2])
     with monkeypatch.context() as patch:
         patch.setattr(classification, '_execute', fail)
         outcome, mapping = submit('mapping', dict(input_path=str(tmp_path/'query.h5ad'), k=2,
@@ -408,6 +466,7 @@ def test_continue_after_failed_evaluations_before_first_revision(tmp_path, monke
     assert qdm.resolved_arguments['trained_model_path'] == rdi['manifest_path']
     assert qdm.resolved_arguments['trained_model_sha256'] == rdi['manifest_sha256']
     assert ad.read_h5ad(qdm.result['analysis_path']).uns['epiagent_qdm']['reference_sha256'] == rdi['analysis_sha256']
+    model.producer = owner.QDM
     outcome, evaluation = submit('evaluate', dict(reference_label='cell_type'), [
         step(method, classification.TOOL, source('predictions', 'context', handle='dataset'),
              source('evaluation', 'registered_choice', choice='classification'),
@@ -419,14 +478,14 @@ def test_continue_after_failed_evaluations_before_first_revision(tmp_path, monke
     for result in evaluation.steps:
         assert result.resolved_arguments['input_path'] == qdm.result['analysis_path']
         assert result.verification.passed
-    assert file_sha256(rdi['model_path']) == rdi['model_sha256']
+    assert file_sha256(trained['model_path']) == trained['model_sha256']
     assert file_sha256(qdm.result['analysis_path']) == qdm.result['analysis_sha256']
 
     from agent.application.scientific_context import accepted_objects
     revision, = app.sessions.load('s').revisions
     for _, dependencies in accepted_objects(app.sessions, [revision]).values():
         assert {(item.tool_name, item.source_port) for item in dependencies} >= {
-            (owner.QDM, 'dataset'), (owner.RDI, 'model'), (owner.RDI, 'dataset')}
+            (owner.QDM, 'dataset'), (owner.RDI_INFER, 'model'), (owner.RDI_INFER, 'dataset')}
 
 
 @pytest.mark.parametrize('separate', [True, False])

@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import anndata as ad
@@ -109,6 +110,12 @@ def test_retired_figure_selection_is_read_only():
     from agent.tools.analysis import observation_statistics
 
     registry = build_default_tool_registry()
+    from agent.orchestration.historical_evaluation import recorded_registry
+    from types import SimpleNamespace
+    for tool, retired in [(owner.TOOL, 'visualize_states'), ('transfer_cross_species_cell_labels','label_correspondence')]:
+        historical = recorded_registry(registry, SimpleNamespace(tool_name=tool, arguments={retired:None}))
+        assert retired not in registry.get(tool).optional_arguments
+        assert retired in historical.get(tool).optional_arguments and historical.get(tool).durable_hooks is None
     assert not {'classification_figure', 'classification_figures'} & registry.get(owner.TOOL).optional_arguments.keys()
     summary = registry.get(observation_statistics.TOOL).optional_arguments
     assert summary['figure'].choices == ('plot', 'proportion')
@@ -247,7 +254,7 @@ def test_flow_accepts_ordered_json_array_from_exact_text_declaration():
                                  ('dataset', 'cluster_level')]
 
 
-def test_captured_sankey_aligns_five_sources_in_six_stages(tmp_path):
+def test_captured_sankey_aligns_five_sources_in_six_stages(tmp_path, monkeypatch):
     pytest.importorskip('plotly')
     pytest.importorskip('kaleido')
     from agent.application.local_resources import RegisteredInputGroup
@@ -268,7 +275,15 @@ def test_captured_sankey_aligns_five_sources_in_six_stages(tmp_path):
     args = owner.prepare_operation(dict(input_path=members[0]['source_path'], output_dir=str(output),
                                        evaluation='label_correspondence', label_stages=stages), selected)
     assert len(args['stage_sources']) == 5
+    from agent.tools.analysis import categorical_flow
+    read = categorical_flow.selected_observations
+    reads = []
+    def observe(handle, columns):
+        reads.append(handle.filename)
+        return read(handle, columns)
+    monkeypatch.setattr(categorical_flow, 'selected_observations', observe)
     owner._execute(args, None)
+    assert sorted(reads) == sorted(m['source_path'] for m in members)
     manifest = json.loads((output / 'manifest.json').read_text())
     assert len(manifest['sources']) == 5
     figure = json.loads((output / 'sankey.json').read_text())
@@ -333,3 +348,86 @@ def test_native_classification_observes_partial_batch_and_cancels(tmp_path, monk
         assert progress.view(run, step)['completed'] == 2
     run.lifecycle_status.value = 'CANCELLED'
     assert progress.step_fields(run, step) == {}
+
+
+def test_same_h5ad_evaluation_uses_positions_and_existing_layout(tmp_path):
+    path = h5ad(tmp_path/'shared.h5ad', dict(predicted=['A','B','B'], truth=['A','A','B']),
+                ['duplicate','duplicate','c'], umap=[[0,1],[1,2],[2,3]])
+    root = tmp_path/'display'
+    owner._execute(dict(evaluation='classification', input_path=path, prediction_label='predicted',
+                        reference_label='truth', output_dir=str(root)), None)
+    metrics = json.loads((root/'metrics.json').read_text())
+    assert metrics['denominators']['population'] == 'all selected prediction cells'
+    assert metrics['accuracy'] == 2/3 and metrics['umap']['n_cells'] == 3
+    flows = pd.read_csv(root/'sankey.tsv', sep='\t')
+    assert list(zip(flows.from_label, flows.to_label, flows.cells)) == [('A','A',1), ('A','B',1), ('B','B',1)]
+
+
+def test_label_graph_only_and_numerical_controls(tmp_path, monkeypatch):
+    import scanpy as sc
+    data = ad.AnnData(obs=pd.DataFrame(dict(truth=['a','b']*8, predicted=['a','a','b','b']*4),
+        index=[str(i) for i in range(16)]), obsm={'fixed':np.random.default_rng(0).normal(size=(16,4))})
+    sc.pp.neighbors(data, use_rep='fixed', n_neighbors=5, key_added='used')
+    from agent.tools.analysis.native_clustering import layout_graphs
+    import h5py
+    del data.obsm['fixed']
+    path = tmp_path/'labels.h5ad'
+    data.write_h5ad(path)
+    with h5py.File(path) as handle:
+        assert layout_graphs(handle, None, 'fixed') == ['used']
+        assert not layout_graphs(handle, None, 'other')
+    monkeypatch.setattr(sc.pp,'neighbors',lambda *a,**kw:pytest.fail('unexpected neighbors'))
+    tables = []
+    for name, settings in [('all', {}), ('static', dict(plot_umap=False)), ('plain', dict(plot=False))]:
+        root = tmp_path/name
+        owner._execute(dict(input_path=str(path), output_dir=str(root), evaluation='classification',
+                            prediction_label='predicted', reference_label='truth', **settings), None)
+        assert (root/'layout.h5ad').exists() == (root/'umap-comparison.png').exists() == (name == 'all')
+        assert (root/'sankey.png').exists() == (name != 'plain')
+        assert bool(list(root.glob('*.png'))) == (name != 'plain')
+        tables.append({p.name:p.read_bytes() for p in root.glob('*.tsv')})
+    assert tables[0] == tables[1] == tables[2]
+
+
+def test_layout_selection_uses_scientific_slots_and_honors_ambiguity(tmp_path, monkeypatch):
+    from agent.tools.analysis import native_clustering as native
+    path = str(tmp_path/'layouts.h5ad')
+    ids = pd.Index(list('abcd'))
+    data = ad.AnnData(obs=pd.DataFrame(index=ids), obsm={'X_pca': np.ones((4, 4)), 'X_epiagent': np.eye(4)})
+    data.write_h5ad(path)
+    calls = []
+    def fit(view, key, seed):
+        calls.append((key, seed))
+        return view.obsm[key][:, :2]
+    monkeypatch.setattr(native, 'umap_layout', fit)
+    args = dict(input_path=path)
+    assert native.label_layout([path], ids, args) is None
+    native.label_layout([path], ids, dict(args, use_rep='X_epiagent', umap_seed=3))
+    data.obsm['X_umap_3d'] = np.ones((4, 3))
+    data.obsm['X_umap_selected'] = np.arange(8).reshape(4, 2)
+    data.write_h5ad(path)
+    xy, _, _ = native.label_layout([path], ids, args)
+    np.testing.assert_array_equal(xy, data.obsm['X_umap_selected'])
+    data.obsm['X_umap'] = xy + 1
+    data.write_h5ad(path)
+    assert native.label_layout([path], ids, args) is None
+    assert calls == [('X_epiagent', 3)]
+
+
+def test_renderer_failure_keeps_selected_tables_and_layout(tmp_path, monkeypatch):
+    from agent.tools.models import scientific_figures
+    from agent.tools._file_identity import file_sha256
+
+    source = h5ad(tmp_path/'cells.h5ad', dict(truth=['A','B'], predicted=['A','A']),
+                  ['one','two'], umap=[[2, 1], [3, 4]])
+    def unavailable(*args, **kwargs):
+        raise RuntimeError('renderer unavailable')
+    monkeypatch.setattr(scientific_figures, 'save', unavailable)
+    root = tmp_path/'scores'
+    result = owner._execute(dict(input_path=source, output_dir=str(root), evaluation='classification',
+                                 prediction_label='predicted', reference_label='truth'), None)
+    manifest, _ = owner.publication.load(result['manifest_path'], result['manifest_sha256'])
+    pins = {Path(p['path']).name:p['sha256'] for p in manifest['files']}
+    for name in ('metrics.json', 'confusion-counts.tsv', 'per-class.tsv', 'layout.h5ad'):
+        assert pins[name] == file_sha256(root/name)
+    assert not (root/'confusion.png').exists() and not (root/'umap-comparison.png').exists()

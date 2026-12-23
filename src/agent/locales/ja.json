@@ -1475,7 +1475,21 @@
     "preparation.classifierLearningRate": "分類器の学習率",
     "preparation.inferenceBatchSize": "推論時のバッチサイズ",
     "preparation.referenceBatches": "参照データのバッチ分け",
-    "preparation.fileBatches": "入力ファイルごとに 1 バッチ"
+    "preparation.fileBatches": "入力ファイルごとに 1 バッチ",
+    "progress.pretrainedEmbeddings": "事前学習モデルの埋め込みを計算中",
+    "progress.integratedEmbeddings": "統合埋め込みを計算中",
+    "results.referenceBoth": "EpiAgent 参照埋め込み · 統合モデルと事前学習モデル",
+    "results.referenceIntegrated": "EpiAgent 統合参照埋め込み",
+    "summary.field.modelSource": "モデルの出所",
+    "summary.value.modelSource.external": "指定済みのチェックポイント",
+    "preparation.integrationMetrics": "解析方法",
+    "preparation.integrationRepresentations": "細胞表現",
+    "preparation.integratedEmbedding": "統合埋め込み",
+    "preparation.zeroShotEmbedding": "事前学習モデルの埋め込み",
+    "preparation.homogeneity": "均質性",
+    "error.plannerOutput": "計画が要求された解析または出力と一致しません。解析方法と保存する結果を指定してください。",
+    "error.plannedFigure": "計画された出力ではこの図を作成できません。埋め込みと色分けの項目を確認してください。",
+    "preparation.transferLabels": "参照ラベルを転送"
   },
   "sourceDigests": {
     "action.cancel": "19766ed6ccb2f4a32778eed80d1928d2c87a18d7c275ccb163ec6709d3eb2e27",
@@ -2951,6 +2965,20 @@
     "preparation.classifierLearningRate": "414d31633ba7a7418b483c96d352fe70d62d2f7c207b8286764e075ca347ae29",
     "preparation.inferenceBatchSize": "2b2005afa6a779edf9b8c5aa1a67e62e920287edf52110ed04d0e7cc19580803",
     "preparation.referenceBatches": "85d8977a2c3968555f830116636c6dc3d31f5a26bcda7a2d032f54587c5cbf8a",
-    "preparation.fileBatches": "7c280d33508b9d721811b2d60b421b41efdfeeac2d0c18db4987576cf2267854"
+    "preparation.fileBatches": "7c280d33508b9d721811b2d60b421b41efdfeeac2d0c18db4987576cf2267854",
+    "progress.pretrainedEmbeddings": "b95b95e724f5ce0865d44b6b6d165edbcf10d4d9898606d10e79b47f30ee608f",
+    "progress.integratedEmbeddings": "b80535c92b3558efd99285fb816a37649205076d4e55dfa3ee1c0e58f3f859c8",
+    "results.referenceBoth": "2684d0ff20ca3367e75c5b1e1276bf5eab64ecff74b8320662087d7d7dc8a895",
+    "results.referenceIntegrated": "4ed1a9bcedd7dcf8c25967e78d5a84729e9e16facaa11b279e0391f934efd4b5",
+    "summary.field.modelSource": "9fb88c74db9bfbbb6892e087f348691e70d2e224bc0d447d742a3c2351fe5bb4",
+    "summary.value.modelSource.external": "508f355b3f0808bdba8c86941c0f36efd693d63ddcb9bf450b50bc51786f3ca3",
+    "preparation.integrationMetrics": "56953444227c36edac589124d1735978c850399e1b45d5af3099479a943a481c",
+    "preparation.integrationRepresentations": "2d4679f495d085cf1c11fbb06f972c2263dc4f29c01c0e2e4b03f54d0ecad773",
+    "preparation.integratedEmbedding": "17127d8ff2576f7b3d961058c4d06355d8677dc25ba2e2c169f602612395d94f",
+    "preparation.zeroShotEmbedding": "7594298b2b703f5029b0def00d385bd81223af2821c8d76a5c6052c6238a0a51",
+    "preparation.homogeneity": "d3f80b50ec13cf9197588cfcac4361a3629b4dc41a6a35a3490c3c13cd4a4d46",
+    "error.plannerOutput": "096a7df1f553cdc0201f28fdf39964c1beeb10ddcc838c5e68900f9516325adc",
+    "error.plannedFigure": "66a4139ffe538cbfb6f35408f7cc22bedf9e6a3c5728b3cac1b0376f17f379b3",
+    "preparation.transferLabels": "1f438dbe2abd0c4d1c13d26f0bce4c75a3baf45da31fcca918482b7cb717aea9"
   }
 }

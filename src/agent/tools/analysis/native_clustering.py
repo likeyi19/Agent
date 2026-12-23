@@ -1,7 +1,7 @@
 """Native clustering parameter selection inside the shared matrix worker.
 
-Native packages own clustering; sklearn owns silhouette. Graph descriptions are
-carried only from the invocation's verified input publication, never loose uns.
+Native packages own clustering and sklearn owns silhouette. Selection uses
+verified graph descriptions. Layouts can use a supplied Scanpy neighborhood.
 """
 from copy import deepcopy
 import hashlib
@@ -96,6 +96,117 @@ def representation(a, record):
 
 def scanpy_graph_slot(neighbors, role, metadata):
     return role if neighbors in (None,'neighbors') else metadata[role+'_key']
+
+
+def label_layout(paths, ids, args):
+    """Use an existing layout, a graph or an unambiguous embedding on the selected cells."""
+    import anndata as ad
+    from anndata.io import read_elem
+    from contextlib import ExitStack
+    from .cell_result import analytical_representations
+    import h5py
+    import pandas as pd
+    from .categorical import is_label_table, layout_slots, layout_values, matching_positions, selected_observations
+    from .peak_h5ad import scientific_properties
+
+    slot, graph, key = (args.get(k) for k in ('umap_slot', 'neighbors_key', 'use_rep'))
+    with ExitStack() as files:
+        neighborhoods, candidates = [], []
+        for path in dict.fromkeys(paths):
+            if is_label_table(path):
+                continue
+            handle = files.enter_context(h5py.File(path))
+            same = path == args['input_path'] and not args.get('query_role')
+            axis = ids if same else selected_observations(handle, ()).index
+            try:
+                positions = None if same else matching_positions(ids, axis, source='UMAP')
+            except ValueError:
+                continue
+            if slot or not (key or graph):
+                choices = [slot] if slot else layout_slots(handle)
+                if len(choices) > 1:
+                    return
+                if choices:
+                    try:
+                        xy = layout_values(handle, choices[0], len(axis))
+                        return xy if same else xy[positions], path, dict(slot=choices[0])
+                    except (ValueError, KeyError, OSError):
+                        pass
+            if slot or args.get('coordinates_path'):
+                continue
+            for g in layout_graphs(handle, graph, key):
+                neighborhoods.append((path, handle, axis, positions, g, key))
+            if not graph and not neighborhoods:
+                props = scientific_properties(handle, ['representations'])
+                reps = analytical_representations(props)
+                candidates.extend((path, handle, axis, positions, None, rep) for rep in reps if not key or key == rep)
+        choices = neighborhoods or candidates
+        if len(choices) != 1:
+            return
+        path, handle, axis, positions, graph, key = choices[0]
+        view = ad.AnnData(obs=pd.DataFrame(index=axis))
+        if graph:
+            key = load_graph(handle, view, graph, key).get('use_rep')
+        else:
+            view.obsm[key] = read_elem(handle['obsm'][key])
+        seed = args.get('umap_seed', 0)
+        xy = umap_layout(view, key, seed)
+        return xy if positions is None else xy[positions], path, dict(
+            slot='X_umap', seed=seed, neighbors_key=graph, use_rep=key)
+
+
+def layout_graphs(handle, graph, key):
+    from .peak_h5ad import inspect, metadata_item, scientific_properties
+    import h5py
+    from anndata.io import read_elem
+    uns = metadata_item(handle, 'uns')
+    if uns is None:
+        return []
+    names = [graph] if graph else [g for g in uns if g == 'neighbors' or
+            isinstance(metadata_item(handle, 'uns/' + g), h5py.Group) and 'connectivities_key' in uns[g]]
+    checks = {g: 'graph.scanpy_connectivities.' + g for g in names}
+    props = scientific_properties(handle, checks.values()) if checks else {}
+    graphs = [g for g, prop in checks.items() if props.get(prop)]
+    if not key or graph:
+        return graphs
+    paths = {g: f'uns/{g}/params/use_rep' for g in graphs if metadata_item(handle, f'uns/{g}/params/use_rep') is not None}
+    if paths:
+        inspect(handle, require_matrix=False, metadata_paths=tuple(paths.values()))
+    return [g for g, path in paths.items() if read_elem(handle[path]) == key]
+
+
+def load_graph(handle, view, graph, key):
+    from anndata.io import read_elem
+    from .peak_h5ad import inspect
+    if '/' in graph:
+        raise ValueError('Select an exact graph slot.')
+    inspect(handle, require_matrix=False, metadata_paths=('uns/' + graph,), storage_only=True)
+    record = read_elem(handle['uns'][graph])
+    params = record['params']
+    if key and params.get('use_rep') != key:
+        raise ValueError('The selected neighborhood uses a different representation.')
+    adjacency = scanpy_graph_slot(graph, 'connectivities', record)
+    if '/' in adjacency:
+        raise ValueError('Invalid Scanpy adjacency slot.')
+    inspect(handle, require_matrix=False, metadata_paths=('obsp/' + adjacency,), storage_only=True)
+    view.obsp['connectivities'] = read_elem(handle['obsp'][adjacency])
+    view.uns['neighbors'] = dict(connectivities_key='connectivities', params=params)
+    return params
+
+
+def umap_layout(view, key, seed, neighbors=15):
+    import scanpy as sc
+    if 'neighbors' not in view.uns:
+        sc.pp.neighbors(view, n_neighbors=min(neighbors, view.n_obs - 1), use_rep=key, random_state=seed)
+    # A graph suffices for random initialization. Scanpy otherwise looks up
+    # the original representation for spectral initialization of components.
+    params = view.uns['neighbors']['params']
+    init = 'spectral'
+    if params.get('use_rep') not in view.obsm:
+        params.pop('use_rep', None)
+        init = 'random'
+    sc.tl.umap(view, random_state=seed, init_pos=init)
+    return view.obsm['X_umap']
 
 
 def matching_graphs(package, slot, records):

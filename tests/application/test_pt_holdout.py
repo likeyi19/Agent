@@ -297,9 +297,15 @@ def test_checkpoint_preparation_preserves_supervision(lab,monkeypatch):
     assert prepare(features=('ccre2', 'ccre1'))['features'] == ('ccre2', 'ccre1')
     with pytest.raises(ScientificDiagnostic):
         prepare(features=('ccre1', 'ccre2'))
-    with pytest.raises(ScientificDiagnostic):
-        prepare(training_genes=('STAR', 'MOON'))
+    for declaration in (('STAR', 'MOON'), 'STAR, MOON', '["MOON", "STAR"]'):
+        assert prepare(training_genes=declaration)['training_genes'] == previous['training_genes']
+    previous['training_genes'] = ['STAR', 'SOL']
+    assert prepare(training_genes=['SUN', 'STAR'])['training_genes'] == previous['training_genes']
+    assert prepare(**warm, training_genes=['SUN', 'STAR'])['training_genes'] == previous['training_genes']
+    previous['training_genes'] = ['STAR', 'SOL', 'MOON']
+    assert prepare(supervision='all')['training_genes'] == previous['training_genes']
     del previous['training_genes']
+    assert 'training_genes' not in prepare(training_genes=['SUN', 'MOON', 'STAR'])
     assert 'training_genes' not in prepare()
     assert 'training_genes' not in prepare(**warm)
     with pytest.raises(ScientificDiagnostic):

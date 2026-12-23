@@ -21,9 +21,9 @@ def target_vocabulary(destination, *, bed=None, matrix=None, assembly=None):
     elif matrix:
         import h5py
         from anndata.io import read_elem
-        from agent.tools.analysis.sequence_reference import coordinates
+        from agent.tools.analysis.sequence_reference import assembly_labels_match, coordinates
         with h5py.File(matrix) as handle:
-            if assembly and 'uns/assembly' in handle and read_elem(handle['uns/assembly']) != assembly:
+            if assembly and 'uns/assembly' in handle and not assembly_labels_match((read_elem(handle['uns/assembly']), assembly)):
                 raise ValueError('Selected target genome differs from the matrix assembly.')
             var = read_elem(handle['var'])
         columns = {'chrom', 'start', 'end'} <= set(var)

@@ -410,8 +410,8 @@ def _validate_role_requirements(requirements):
 def visualization_operands(drawing):
     """Yield the containing record, key and scientific role of each reference."""
     kind = drawing.get('kind')
-    if kind == 'qc':
-        yield drawing, 'source', 'qc'
+    if kind in ('qc', 'evaluation_plot'):
+        yield drawing, 'source', kind
         return
     yield drawing, 'coordinates', 'coordinates'
     if kind == 'coordinate_plot':
@@ -424,11 +424,22 @@ def visualization_operands(drawing):
 
 
 def _validate_visualization(value, *, planned=True):
+    def result(handle):
+        return type(handle) is str and (re.fullmatch(r'g[0-9]+', handle) or planned and handle == 'new')
+
+    def validate_field(labels, field):
+        source = type(labels) is str and re.fullmatch(r'source\.(?:[0-9]|1[0-5])', labels)
+        if (not (result(labels) or source) or type(field) is not str or not 0 < len(field) <= 256
+                or not field.startswith(('source:', 'result:')) or not field.split(':', 1)[1]
+                or source and not field.startswith('source:')):
+            raise ValueError('Invalid explicit cell visualization operands.')
+
     if isinstance(value, Mapping) and value.get('kind') == 'coordinate_plot':
         _shape(_serialize(value), ('kind', 'coordinates', 'layout', 'colorings'))
         coordinate = value['coordinates']
-        if (type(coordinate) is not str or not (re.fullmatch(r'g[0-9]+', coordinate)
-                or planned and coordinate == 'new') or value['layout'] not in ('separate', 'panels')
+        uploaded = type(coordinate) is str and re.fullmatch(r'source\.[0-9]+:[^/]+', coordinate)
+        accepted = type(coordinate) is str and re.fullmatch(r'g[0-9]+:[^/]+', coordinate)
+        if (not (result(coordinate) or uploaded or accepted) or value['layout'] not in ('separate', 'panels')
                 or not isinstance(value['colorings'], (tuple, list))
                 or len(value['colorings']) > 8
                 or value['layout'] == 'panels' and len(value['colorings']) < 2):
@@ -439,11 +450,11 @@ def _validate_visualization(value, *, planned=True):
             if (not isinstance(fields, (list, tuple)) or not 1 <= len(fields) <= 16
                     or any(type(f) is not str or not f for f in fields) or len(set(fields)) != len(fields)):
                 raise ValueError('Invalid coordinate coloring fields.')
-            labels = coordinate if coloring['labels'] == 'coordinates' else coloring['labels']
+            labels = coordinate.partition(':')[0] if coloring['labels'] == 'coordinates' else coloring['labels']
             for field in fields:
-                if field in ('@grouping', '@reference') and coloring['labels'] == 'coordinates':
+                if field in ('@grouping', '@reference') and coloring['labels'] == 'coordinates' and not uploaded:
                     continue
-                _validate_visualization(dict(coordinates=coordinate, labels=labels, field=field), planned=planned)
+                validate_field(labels, field)
         return
     if isinstance(value, Mapping) and value.get('kind') == 'marker_activity_umap':
         _shape(_serialize(value), ('kind', 'coordinates', 'activity'))
@@ -451,21 +462,30 @@ def _validate_visualization(value, *, planned=True):
                 for k in ('coordinates', 'activity')):
             raise ValueError('Select exact accepted UMAP and native activity sources.')
         return
+    if isinstance(value, Mapping) and value.get('kind') == 'evaluation_plot':
+        fields = _serialize(value)
+        declaration = fields.pop('confusion_input', None)
+        _shape(fields, ('kind', 'source', 'views'))
+        if declaration is not None:
+            _shape(declaration, ('value', 'evidence'))
+            if (declaration['value'] not in ('counts', 'fractions')
+                    or not isinstance(declaration['evidence'], str) or not declaration['evidence'].strip()):
+                raise ValueError('Identify the supplied confusion values and quote the declaration.')
+        views = value['views']
+        if (not isinstance(value['source'], str) or not re.fullmatch(r'(g[0-9]+|source\.[0-9]+)', value['source'])
+                or not isinstance(views, (tuple, list)) or not 1 <= len(views) <= 8
+                or any(type(v) is not str or not v for v in views) or len(set(views)) != len(views)):
+            raise ValueError('Select the data and requested evaluation views.')
+        return
     if isinstance(value, Mapping) and value.get('kind') == 'qc':
         _shape(_serialize(value), ('kind', 'source'))
         if type(value['source']) is not str or re.fullmatch(r'g[0-9]+', value['source']) is None:
             raise ValueError('Select an exact accepted QC source.')
         return
     _shape(_serialize(value), ('coordinates', 'labels', 'field'))
-    coordinates, labels, field = (value[k] for k in ('coordinates', 'labels', 'field'))
-    accepted = lambda v: type(v) is str and re.fullmatch(r'g[0-9]+', v) is not None
-    source = type(labels) is str and re.fullmatch(r'source\.(?:[0-9]|1[0-5])', labels) is not None
-    if (not (accepted(coordinates) or planned and coordinates == 'new')
-            or not (accepted(labels) or source or planned and labels == 'new')
-            or type(field) is not str or not 0 < len(field) <= 256
-            or not field.startswith(('source:', 'result:')) or not field.split(':', 1)[1]
-            or source and not field.startswith('source:')):
-        raise ValueError('Invalid explicit cell visualization operands.')
+    if not result(value['coordinates']):
+        raise ValueError('Invalid coordinate source.')
+    validate_field(value['labels'], value['field'])
 
 
 def _validate_comparison(value):
@@ -1106,6 +1126,11 @@ def ground_registered_argument(item, utterance, registry):
         _, spec = _parameter_input(registry, item['tool'], item['argument'])
     except IntentError:
         spec = None  # Structural parsing does not authorize an unknown tool.
+    if spec and spec.planning.selection_options and isinstance(item.get('value'), list):
+        # The existing scalar wire record also represents a comma-separated selection.
+        if not item['value'] or any(v not in spec.planning.selection_options for v in item['value']):
+            raise IntentError('invalid_parameter_value')
+        item = dict(item, value=','.join(item['value']))
     if 'items' in item:
         if not spec or not is_exact_string_argument(spec) or list not in spec.accepted_types:
             raise IntentError('invalid_parameter_value')
@@ -1511,6 +1536,8 @@ def decision_schema(public=None, *, utterance=None, include_language=False):
                      colorings=array(ref('coordinate_coloring'), 8))),
         _object(dict(coordinates=text(), labels=text(), field=text(256))),
         _object(dict(kind=enum(('marker_activity_umap',)), coordinates=text(), activity=text())),
+        _object(dict(kind=enum(('evaluation_plot',)), source=text(), views=array(text(64), 8, 1),
+                     confusion_input=optional(_object(dict(value=enum(('counts', 'fractions')), evidence=text(4096)))))),
         _object(dict(kind=enum(('qc',)), source=text()))]}
     definitions['comparison'] = _object(dict(left=text(), right=text(), detail=optional(ref('comparison_detail'))))
     definitions['export_field'] = _object(dict(output=text(), field=text(256), destination=text(256)))
@@ -1658,6 +1685,7 @@ def _offered_schema(schema, public, *, utterance=None):
     def items(value, limit):
         return dict(type='array', items=value, maxItems=0 if value == {'type': 'null'} else limit)
     sources = [r['source'] for r in d.get('selected_sources', ())]
+    layouts = list(d.get('coordinate_slots', ()))
     source = exact('offered_source', sources)
     tools = list(d.get('tools', d.get('capabilities', {})))
     tool = exact('offered_tool', tools)
@@ -1683,6 +1711,8 @@ def _offered_schema(schema, public, *, utterance=None):
     defs['member']['properties']['name'] = member_name
     outputs = [r['handle'] for r in d.get('outputs', ())]
     groups = [r['handle'] for r in d.get('result_groups', ())]
+    accepted_layouts = [row['handle'] + ':' + slot for row in d.get('result_groups', ())
+                        for slot in row.get('cell_capabilities', {}).get('coordinate_slots', ())]
     targets = outputs + groups + [k for k,v in d.get('result_referents', {}).items() if len(v.get('targets', ())) == 1]
     predecessor = d.get('predecessor') or {}
     if predecessor.get('target'):
@@ -1725,6 +1755,10 @@ def _offered_schema(schema, public, *, utterance=None):
         elif 'value' in props and 'mode' not in props:
             if 'source' not in props:
                 for row in parameter_rows:
+                    if options := row.get('selection_options'):
+                        declaration_forms.append(_object(dict(props, tool=finite([row['tool']]),
+                            argument=finite([row['argument']]), value=dict(type='array', items=finite(options),
+                                minItems=1, maxItems=len(options)))))
                     if row.get('count'):
                         declaration_forms.append(_object(dict(props, tool=finite([row['tool']]),
                             argument=finite([row['argument']]), value=dict(type='string', pattern='^[0-9]+$'))))
@@ -1802,14 +1836,17 @@ def _offered_schema(schema, public, *, utterance=None):
     # Required accepted operands cannot become null choices when offers vanish.
     # Planned categorical operands retain their supported `new` selections.
     defs['visualization']['anyOf'] = [form for form in defs['visualization']['anyOf']
-                                     if groups or {'labels', 'colorings'} & form['properties'].keys()]
+                                     if groups or {'labels', 'colorings'} & form['properties'].keys()
+                                     or sources and 'views' in form['properties']]
     for form in defs['visualization']['anyOf']:
         props = form['properties']
         if 'labels' in props:
             props['coordinates'] = exact('offered_coordinates', groups + ['new'])
             props['labels'] = exact('offered_labels', groups + sources + ['new'])
         elif 'colorings' in props:
-            props['coordinates'] = exact('offered_coordinates', groups + ['new'])
+            props['coordinates'] = exact('offered_layout', groups + accepted_layouts + layouts + ['new'])
+        elif 'views' in props:
+            props['source'] = measurement
         else:
             for key in ('source', 'coordinates', 'activity'):
                 if key in props:
@@ -1826,7 +1863,7 @@ def _offered_schema(schema, public, *, utterance=None):
             props['coordinates'] = result
             props['labels'] = measurement
         elif 'colorings' in props:
-            props['coordinates'] = result
+            props['coordinates'] = exact('existing_layout', groups + accepted_layouts + layouts)
             props['colorings']['items'] = {'$ref': '#/$defs/accepted_coordinate_coloring'}
     pending = d.get('pending_prerequisite') or {}
     candidates = [r['candidate'] for r in d.get('execution_candidates', ())]
@@ -1875,10 +1912,13 @@ def _offered_schema(schema, public, *, utterance=None):
                            (('qdm_detail', qdm_detail), ('sequence_detail', sequence_sections)) if offered]
                 p['detail'] = ({'anyOf': [*details, {'type': 'null'}]}
                                if details and p['comparison'] == {'type': 'null'} else {'type': 'null'})
-            if not targets:
+            if (layouts or sources) and p['comparison'] == {'type': 'null'}:
+                p['target'] = _object(dict(output=exact('plot_target', targets + layouts + sources),
+                                           subject=defs['target']['properties']['subject']))
+            elif not targets:
                 continue
             p['visualization'] = (nullable({'$ref': '#/$defs/accepted_visualization'})
-                                  if groups else {'type': 'null'})
+                                  if groups or layouts or sources else {'type': 'null'})
         if kind == 'answer_guidance':
             if 'capability_details' in p:
                 p['capability_details'] = items(tool, 8)
@@ -2005,7 +2045,7 @@ def _intent_instructions():
         'Native function keywords belong in argument=kwargs with the keyword as a member. Use the exact registered native function if known. If the composition must establish which operation consumes the keyword, leave native_function=null and keep the grounded member so the Planner and Preparation can resolve its consumer.',
         'For EpiAgent PT, use train_pt_model directly on the selected reference. For named perturbations held out from supervision, supply held_out_genes as ordered_list and leave the complement to Preparation. For a positive supervised list use training_genes. For explicit all-gene supervision use supervision=all. Holding out preserves the measured graph. Use subset_cells only for a separate request to physically remove rows before graph construction.',
         'For one H5AD per observed group use split_cells, method=groupwise and the exact field. Bind a unique semantic match with mode=offered. Leave ambiguous fields unresolved. Do not enumerate groups or assign sizes or seeds. Capture an explicit number of output datasets as n_subsets. For digits use the numeric literal alone. For a count written in words in any language, quote the count words as literal, include the exact evidence clause and supply value as the corresponding decimal string. Omit n_subsets when no total is stated. The counts parameter denotes allocation sizes.',
-        'For a requested joint population use concat_cells, assigning only the selected inputs to dataset_1, dataset_2, ... in requested order. Include accepted operands in input_results. Do not combine unrelated uploads. For joint reference integration combine separate reference files only, never queries. Leave automatic batch labeling to preparation. Bind an explicit shared matrix measurement to the downstream model operation. For reference integration use train_rdi_model then infer_reference_embeddings on the same merged dataset. Skip training with supplied weights or a trained model. Use zero_shot when comparing to pretrained embeddings. Map queries to the linked model output of infer_reference_embeddings. For external inference bind supplied weights, model_config and companion attachments to the corresponding input roles. Never train or substitute installed weights for an uploaded model.',
+        'For a requested joint population use concat_cells, assigning only the selected inputs to dataset_1, dataset_2, ... in requested order. Include accepted operands in input_results. Do not combine unrelated uploads. For joint reference integration combine separate reference files only, never queries. Leave automatic batch labeling to preparation. Bind an explicit shared matrix measurement to the downstream model operation. For reference integration use train_rdi_model then infer_reference_embeddings on the same merged dataset. Skip training with supplied weights or a trained model. Use zero_shot when comparing to pretrained embeddings. Map queries using a linked reference model or a separate reference with query embeddings or model weights. Use query_task=infer for embeddings alone and joint for a shared analysis dataset. For integration plots select each representation with Scanpy neighbors, reuse a compatible graph, and fit UMAP once per representation. Recolor existing layouts directly. For external inference bind supplied weights, model_config and companion attachments to the corresponding input roles. Never train or substitute installed weights for an uploaded model.',
         'For filtering cells by observation metadata, target subset_cells with the exact selected dataset or context=current. '
         'For prose, emit one arguments entry {tool:subset_cells, argument:criteria, native_function:null, members:[...]} holding every requested criterion. '
         'Each member has name, kind, literal and evidence. A prose sentence belongs in member evidence. The criteria-level literal form requires an actual JSON object quoted from the request. '
@@ -2022,6 +2062,7 @@ def _intent_instructions():
         'For boolean parameters use the plain literal form for explicit true/false or yes/no. For explicit natural instructions use intent=enable with value=true or disable with value=false according to the registered meaning. Quote the complete directive as literal including negation and identify the exact subject inside it. A mention, related task or default implies no setting. Omit unspecified options. For uncertainty or conflicting instructions ask for clarification.',
         'For ordered_list parameters expressed as an enumeration in any language, supply one declaration with items (an array of exact individual strings in utterance order) and evidence (one verbatim clause containing the entire list). Preserve spelling, punctuation inside names, and duplicates. Exclude separators and enclosing quotes. Never join multiple items into one literal. For an explicit JSON array use its entire verbatim literal and evidence to retain JSON types. A single exact value may use literal. If membership is ambiguous use missing_parameters.',
         'For structured parameters, verbatim explicit JSON is one literal; prose assignments use members with canonical name, kind and separate literal/evidence. Do not fabricate JSON or combine conflicting JSON/prose. kind=string excludes quote delimiters and preserves Unicode/case/whitespace; number preserves tokens; boolean quotes explicit true/false, yes/no or equivalent; json quotes an actual JSON value.',
+        'For selection_options, use value as an array of canonical choices for the requested set, grounded in a verbatim literal and evidence. Resolve collective references from the selected result’s available representations. Bind requested scientific analyses and annotation fields to their operation even when also requesting figure delivery.',
         'For normalized offered choices value is canonical, while literal and evidence remain verbatim researcher text: Chinese “用 Scanpy 构建邻居图” can use literal=构建邻居图, value=pp.neighbors, native_function=pp.neighbors; it cannot use literal=pp.neighbors unless those bytes occur in the utterance. Exact field/representation strings such as X_pca remain exact literals. Use a source-qualified field form only for a parameter with observation_source in its metadata. For an explicitly named column on a derived result with no offered observation_source, use an exact literal and leave the file association to its selected producer. Agent-produced fields are Planner/Preparation dependencies, never researcher declarations. Roles and field source must agree; never borrow another source’s field or change mode after refusal.',
         'dialogue.source_fields lists the observed field names on each exact captured source. Use the current researcher wording, the consumer parameter purpose and the selected source role together. When the researcher identifies a field by meaning and exactly one offered field clearly fits, use mode=offered with the exact field as value and the researcher’s phrase as literal. Field presence, categorical storage and list order do not establish scientific relevance. Mode=literal requires the explicitly named column. If multiple fields could serve the stated purpose, the names are insufficient, or the researcher asks to choose, leave the operand to Preparation on the selected consumer source and continue planning.',
         'Qualitative or ambiguous requested values remain local in execute_plan.missing_parameters, using exact tool, argument, native_function/member and applicable source/port, plus the exact evidence clause. For fine_tune_foundation_model or train_imputation_model, an explicit but unclear EpiZoo module strategy requests the scoped strategy field. Preserve explicit FFT/LoRA selections in embedding/transformer/decoder order. Omitted optional values are not missing requests. A request to keep native defaults ordinarily leaves remaining kwargs omitted; it does not declare the clustering-only parameter_selection selector on unrelated functions. Use that selector only for the offered applicable clustering policy explicitly requested. Do not invent numeric alternatives, optimizer scans or additional operations. Explanatory parameter questions stay read-only.',
@@ -2054,6 +2095,8 @@ def _intent_instructions():
         'If the accepted requested layout and observation field already exist, use answer_scientific with coordinate_plot for the read-only display. Bind the two operands independently. '
         'Do not rerun pseudotime just to recolor or aggregate accepted numerical values.',
         'For a joint UMAP of measured inputs and PT or OSP predictions, use project_response_umap on the prediction result. Compose the prediction only if requested. Include a measured outcome operand only if requested. Evaluation is independent. The projection provides state and condition fields on its own coordinates.',
+        'Use an explicitly selected uploaded layout from dialogue.coordinate_slots for display. Put its exact handle in both answer_scientific target.output and coordinate_plot coordinates. Use labels=coordinates and source: fields for its own observations. Never refit when reuse of a specific layout is requested. A request to change fitting parameters needs a new calculation. '
+        'For new figures from existing numerical tables use answer_scientific with visualization kind evaluation_plot, source equal to the selected group handle and views chosen from its evaluation_views. For a supplied compatible table use the source handle as target and source. Set confusion_input only for an explicit statement about the supplied matrix units. Quote that statement verbatim from the current request as evidence and use counts or fractions. A requested output view alone leaves confusion_input null. Select the exact view for its columns, such as per-class, confusion, cell-corr or feature-corr. Do not repeat scoring. For a saved evaluation layout use coordinate_plot with the group as target and gN:slot as coordinates for the selected coordinate_slots entry. Use result: for layout fields or source: for fields on its original cell population.',
         'For a coordinate visualization use coordinate_plot. Select the accepted coordinate result for recoloring, or new only when calculation is needed. Omit visualization delivery when only coordinate computation is requested. An empty colorings array explicitly requests an uncolored plot. When the researcher requests a plot without naming colors, select a coloring only if the scientific objective clearly identifies it. Capture one coloring entry per requested field, in order. Use separate by default and panels only when explicitly requested. Each entry selects its label source: coordinates for the selected coordinate artifact and its verified lineage. If a new layout is computed on data already carrying the requested field, use labels=coordinates and preserve that field. Otherwise choose an offered result or registered source, or new for a distinct planned result. Categorical and continuous numerical obs fields can both color coordinates. Supply exact result:/source: field names using the offered observation metadata, including fields on a result that will supply the new coordinates. For original labels retained on the selected population, set labels=coordinates and use the field offered on that population, including a source: field on its verified lineage. Choose a separate registered label source when the researcher explicitly selects that separate file. Use @grouping with labels=coordinates for the accepted computational grouping along the selected coordinate lineage. Use @reference with labels=coordinates when the coloring refers to the reference labels selected in another stage of the same request or already established on this cell lineage. If the request does not establish that relationship, use the offered exact alternatives for clarification. If several fields are plausible for one requested coloring, list only those alternative exact fields within that entry, so the application can ask for a choice. Preserve every requested coloring even when a field will only be available after calculation. marker_activity_umap selects accepted coordinates/activity; qc selects accepted recorded QC. Figures already saved do not require scientific execution.',
         'Read-only export selects exact measurement (accepted group or offered source), observations/representations with exact offered result fields and requested destination names. Preserve source lineage and distinct destinations; never invent a field, overwrite an original field or imply download transfer has happened. Scientific owners qualify alignment and prepare bytes.',
         'Scientific comparison requires explicit targets and a meaningful requested dimension; do not infer cross-result cell/cluster correspondence or rank importance without a criterion. focus=continue preserves only the scientific predecessor question. Navigation uses offered relations; previous is ambiguous if parent and previous-active differ; parent requires an explicit parent reference.',
@@ -2244,13 +2287,12 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
         if declaration.intent in ('ambiguous', 'conflicting'):
             raise IntentError('ambiguous_parameter')
         subject = declaration.subject
-        offset = literal.find(subject)
-        if (not subject.strip() or literal.count(subject) != 1
-                or not _choice_token_span(utterance, start, end)
-                or not _choice_token_span(literal, offset, offset + len(subject))
-                or not any(c.isalpha() for c in subject)
+        # The directive can itself be the action. Its polarity belongs to the
+        # interpreter, not a second lexical test for surrounding verbs.
+        if (not subject.strip() or not _choice_token_span(utterance, start, end)
+                or not any(_choice_token_span(literal, *match.span())
+                           for match in re.finditer(re.escape(subject), literal))
                 or literal.casefold() == declaration.argument.casefold()
-                or not any(c.isalpha() for c in literal.replace(subject, ''))
                 or declaration.value != (declaration.intent == 'enable')):
             raise IntentError('ungrounded_operand')
         # An explicit literal in the directive cannot be reversed by normalization.
@@ -2349,6 +2391,16 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
             if observation_fields is None or declaration.value not in observation_fields:
                 raise IntentError('invalid_reference', diagnostic_reason='unoffered_source_field',
                                   operand='parameter.field')
+        elif options := argument_spec.planning.selection_options:
+            selected = declaration.value.split(',')
+            if any(item not in options for item in selected):
+                raise IntentError('invalid_parameter_value')
+            # Exact identifiers take precedence over a conflicting normalization.
+            names = {name.casefold(): name for name in options}
+            exact = [names.get(item.strip().casefold()) for item in literal.split(',')]
+            if all(exact):
+                selected = exact
+            return selected[0] if len(selected) == 1 else selected
         elif count:
             # Only a quoted verbal count can carry an interpreted decimal value.
             # Digit literals must use normal numeric grounding.

@@ -5,6 +5,7 @@ import pytest
 from scipy import sparse
 
 from agent.tools.analysis import prediction_evaluation as owner
+from agent.tools.analysis.response_evaluation import evaluate_populations
 
 
 def test_native_metrics_use_measured_directions_and_report_each_denominator():
@@ -58,16 +59,16 @@ def test_unpaired_evaluation_aligns_features_and_contexts(tmp_path, monkeypatch)
         obs=cells(['ctrl-A','obs-A','obs-B','u','v'], condition=['control','old-G','HGNC:1','unresolved','ambiguous'], line=['A','A','B',None,None]),
         var=cells(['x','y','z']), uns=dict(keys, matrix_semantics='native_tfidf'))
     args = dict(evaluation='perturbation_response', reference_label='condition', control_label='control', context_column='line')
-    scores = owner.evaluate(pred, truth, args, figure_dir=tmp_path)
+    scores = evaluate_populations(pred, truth, args, tmp_path)
     a, b = scores['comparisons']
     assert (a['predicted_cells'], a['control_cells'], a['measured_perturbed_cells']) == (1, 1, 1)
     assert a['pearson_all'] == pytest.approx(1.)
     assert a['top_da_features'] == 0 and a['control_pearson_all'] is None
     assert b['status'] == 'unavailable' and b['control_cells'] == 0
-    assert list(tmp_path.iterdir()) == []
+    assert list(tmp_path.iterdir()) == [tmp_path/'pt-comparisons.tsv']
     pred.obs['cell_line'] = pred.obs['line']
     truth.obs['cell_line'] = truth.obs['line']
-    automatic = owner.evaluate(pred, truth, dict(args, context_column=None))
+    automatic = evaluate_populations(pred, truth, dict(args, context_column=None))
     assert automatic['context_source'] == 'pooled'
     assert automatic['comparisons'][0]['measured_perturbed_cells'] == 2
     assert a['target_hgnc_id'] == 'HGNC:1'
@@ -76,11 +77,11 @@ def test_unpaired_evaluation_aligns_features_and_contexts(tmp_path, monkeypatch)
     for key in ('frequency_sha256', 'vocabulary_sha256'):
         old = truth.uns.pop(key)
         with pytest.raises(ValueError, match=key):
-            owner.evaluate(pred, truth, args)
+            evaluate_populations(pred, truth, args)
         truth.uns[key] = old
     truth.var_names = ['absent', 'y', 'z']
     with pytest.raises(ValueError, match='decoder feature'):
-        owner.evaluate(pred, truth, args)
+        evaluate_populations(pred, truth, args)
 
 
 def test_raw_reference_prepares_observed_peaks_on_full_vocabulary(tmp_path):
@@ -105,17 +106,26 @@ def test_raw_reference_prepares_observed_peaks_on_full_vocabulary(tmp_path):
     args = dict(reference_path=str(path))
     reordered = data[:, [2,1,0]].copy()
     reordered.write_h5ad(path)
-    result, trace, _ = owner.prepare_pt_reference(predicted, reordered, args, file_sha256(path), catalog)
+    result, trace, _ = owner._prepare_native_reference(predicted, reordered, args, file_sha256(path), catalog, pt=True)
     expected = global_TFIDF(data, np.load(freq))
     assert trace['route'] == 'reordered_cCRE_matrix' and trace['canonical_features'] == 3
+    alternate = types.SimpleNamespace(get=lambda key: dict(entry, id=key))
+    again, _, _ = owner._prepare_native_reference(predicted, reordered,
+        dict(args, reference_model_resource_id='equivalent'), file_sha256(path), alternate, pt=True)
+    np.testing.assert_array_equal(result.X.toarray(), again.X.toarray())
     np.testing.assert_array_equal(result.X.toarray(), expected.X.toarray())
+    predicted.uns['resources'] = dict(frequency=dict(sha256='a'*64))
+    with pytest.raises(ValueError, match='preprocessing'):
+        owner._prepare_native_reference(predicted, reordered, dict(args, reference_model_resource_id='equivalent'),
+                                        file_sha256(path), alternate, pt=True)
+    del predicted.uns['resources']
     prepared = result[:, [1,0]].copy()
-    assert owner.prepare_pt_reference(predicted, prepared, args, 'unused', None)[0] is prepared
+    assert owner._prepare_native_reference(predicted, prepared, args, 'unused', None, pt=True)[0] is prepared
     with pytest.raises(ValueError, match='conflicts'):
-        owner.prepare_pt_reference(predicted, prepared, dict(args, reference_matrix_semantics='peak_counts'), '', None)
+        owner._prepare_native_reference(predicted, prepared, dict(args, reference_matrix_semantics='peak_counts'), '', None, pt=True)
     coincident = data[:, [0, 1]].copy()
     coincident.write_h5ad(path)
-    result, trace, _ = owner.prepare_pt_reference(predicted, coincident, args, file_sha256(path), catalog)
+    result, trace, _ = owner._prepare_native_reference(predicted, coincident, args, file_sha256(path), catalog, pt=True)
     observed = data.copy()
     observed.X = sparse.csr_matrix([[2., 2., 0.]], dtype='f4')
     np.testing.assert_array_equal(result.X.toarray(), global_TFIDF(observed, np.load(freq)).X.toarray())
@@ -124,7 +134,7 @@ def test_raw_reference_prepares_observed_peaks_on_full_vocabulary(tmp_path):
     peaks = data[:, [0,2]].copy()
     peaks.var_names = ['chr1:0-1', 'chr1:4-6']
     peaks.write_h5ad(path)
-    result, trace, _ = owner.prepare_pt_reference(predicted, peaks, args, file_sha256(path), catalog)
+    result, trace, _ = owner._prepare_native_reference(predicted, peaks, args, file_sha256(path), catalog, pt=True)
     assert trace['route'] == 'summed_peak_signal' and result.n_vars == 3
     assert result.X[0, 1] == 0 and result.X[0, 2] > 0
 
@@ -167,12 +177,12 @@ def test_evaluation_keeps_only_requested_reference_resource(tmp_path):
     with planning_context(ActivePlanningContext('session',None,0,(),task={})):
         prepared = owner.prepare_operation(args, context)
         assert 'reference_model_resource_id' not in prepared
-        assert owner.prepare_pt_reference(prediction, ref, prepared, source.sha256, None)[0] is ref
+        assert owner._prepare_native_reference(prediction, ref, prepared, source.sha256, None, pt=True)[0] is ref
     with planning_context(ActivePlanningContext('session',None,0,(),task=dict(parameter_overrides=[row]))):
         prepared = owner.prepare_operation(args, context)
         assert prepared['reference_model_resource_id'] == 'other'
         with pytest.raises(ValueError, match='differs from prediction'):
-            owner.prepare_pt_reference(prediction, ref, prepared, source.sha256, None)
+            owner._prepare_native_reference(prediction, ref, prepared, source.sha256, None, pt=True)
 
 
 def test_pt_wilcoxon_uses_measured_decoder_and_log_fold_directions(monkeypatch):
@@ -259,19 +269,16 @@ def test_asymmetric_top_and_export_audit(tmp_path, monkeypatch):
 
 def test_comparison_figures_reuse_scores_and_keep_contexts_separate(tmp_path,monkeypatch):
     from epiagent.utils import TOP_COUNTS
-    from agent.tools.models import scientific_figures
-    from agent.tools.analysis.response_evaluation import _comparison_figures
-    figures={}
-    monkeypatch.setattr(scientific_figures,'save',lambda fig,root,name:figures.update({name:fig}))
+    from agent.tools.analysis.response_evaluation import pt_figure
     def result(label,context,score,offset):
         return dict(target_gene=label,context=context,pearson_top1000=score,
                     direction_accuracy={str(n):dict(up=dict(count=n,accuracy=i/10+offset),
                         down=dict(count=n,accuracy=1-i/10-offset)) for i,n in enumerate(TOP_COUNTS)})
-    _comparison_figures([result('A','x',-.05,0),result('B','x',.25,.1),result('A','y',None,.3),
-                         dict(context='y',target_gene='Z',status='unavailable')],tmp_path,'line')
-    dots, = figures['pt-pcc.png'].axes[0].collections
+    rows = [result('A','x',-.05,0),result('B','x',.25,.1),result('A','y',None,.3),
+                         dict(context='y',target_gene='Z',status='unavailable')]
+    dots, = pt_figure('pt-pcc.png', None, rows, 'line').axes[0].collections
     np.testing.assert_allclose(dots.get_offsets(), [[-.05,0],[.25,1]])
-    axes=figures['pt-direction-boxplots.png'].axes
+    axes=pt_figure('pt-direction-boxplots.png', None, rows, 'line').axes
     assert len(axes)==4
     for j,ax in enumerate(axes):
         assert len(ax.patches)==len(ax.collections)==5
@@ -287,10 +294,7 @@ def test_comparison_figures_reuse_scores_and_keep_contexts_separate(tmp_path,mon
 
 def test_publication_boxes_require_both_sides_and_expose_roles(tmp_path,monkeypatch):
     from agent.tools.analysis import response_evaluation as ev
-    from agent.tools.models import scientific_figures
     from agent.tools.analysis.pt_comparisons import comparison_table
-    figures={}
-    monkeypatch.setattr(scientific_figures,'save',lambda fig,root,name:figures.update({name:fig}))
     def row(gene, role, up, down):
         def side(count):
             return dict(count=count,correct=count//2,accuracy=.5 if count else None)
@@ -299,8 +303,7 @@ def test_publication_boxes_require_both_sides_and_expose_roles(tmp_path,monkeypa
                                                      complete=up==down==1000)})
     rows=[row('A','held_out',1000,1000),row('B','held_out',1000,2),
           row('C','supervised',500,1000),dict(context=None,target_gene='D',status='unavailable')]
-    ev._comparison_figures(rows,tmp_path,None)
-    axes=figures['pt-direction-boxplots.png'].axes
+    axes=ev.pt_figure('pt-direction-boxplots.png', None, rows, None).axes
     assert len(axes)==6
     for ax in axes[:2]:
         assert len(ax.collections)==1 and len(ax.collections[0].get_offsets())==1

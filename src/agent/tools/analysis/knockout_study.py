@@ -275,6 +275,7 @@ def run(
             )
         else:
             output, metrics = _evaluate(query, labels, data, counts, weights, options, root, infer)
+            provenance['comparable_populations'] = len(metrics['populations'])
     if tool in (REFERENCE, SIMULATE):
         population.write_h5ad(root / 'population.h5ad', compression='gzip')
     from importlib.metadata import version
@@ -630,12 +631,13 @@ def _evaluate(query, labels, data, counts, weights, options, root, infer):
         else frame.assign(status='calculated')
     )
     _write_table(report, root, 'evaluation.tsv.gz')
-    if rows:
-        from agent.tools.models import knockout_figures as figures
-
-        figures.distances(frame, labels, root)
+    if rows and options.get('plot', True):
+        from .figure_fonts import optional_plot
+        with optional_plot(root):
+            from agent.tools.models import knockout_figures as figures
+            figures.save(figures.distances(frame, labels), root, 'distances.png')
     metrics = dict(
-        populations=rows,
+        populations=rows, scenarios=labels,
         unavailable_contexts=unavailable,
         status='evaluated' if rows else 'no_comparable_populations',
         ground_cost='Euclidean in original CLS space',

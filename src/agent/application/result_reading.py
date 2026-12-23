@@ -7,10 +7,12 @@ from agent.schemas import StepOutputRef, PriorOutputRef
 from agent.orchestration.prior_outputs import accepted_step_digest, validate_binding
 from agent.orchestration.verification_authority import _accepted_step
 
+from agent.tools._file_identity import snapshots
 from agent.tools.analysis.cell_result import TOOLS, describe, file as result_file, unit_input_step, unresolved_grouping
 
 
-CATEGORICAL_TOOLS = (*TOOLS, 'extract_cell_embeddings', 'subset_cells', 'inspect_scATAC', 'summarize_cell_observations', 'split_cells')
+EVALUATIONS = ('evaluate_cell_clustering', 'evaluate_cell_predictions', 'evaluate_reference_integration')
+CATEGORICAL_TOOLS = (*TOOLS, *EVALUATIONS, 'extract_cell_embeddings', 'subset_cells', 'inspect_scATAC', 'summarize_cell_observations', 'split_cells')
 
 def _input_step(state, stored, planned, argument):
     if not stored.result.get('scientific_operations'):
@@ -170,19 +172,150 @@ def original_source(store, run_id, step_id, *, cell_axis=False):
     return None
 
 
-def handoff(store, run_id, step_id, *, include_inherited_coordinates=False):
+def evaluation_data(step):
+    """The selected step owns the files, regardless of which output named it."""
+    from pathlib import Path
+    if step.tool_name == 'evaluate_cell_clustering':
+        result = step.result
+        return ({'layout.h5ad': dict(path=result['layout_path'], sha256=result['layout_sha256'])}
+                if result.get('layout_path') else {})
+    record = step.verification.artifact_authority
+    return {Path(pin['path']).name: pin for pin in record['files']} if record else {}
+
+
+def evaluation_layout(step):
+    data = evaluation_data(step)
+    return next((data[k] for k in ('layout.h5ad', 'states.h5ad', 'comparison.h5ad') if k in data), None)
+
+
+def evaluation_views(step, files=None):
+    """The numerical operands for each available view, in plotting order."""
+    tool = step.tool_name
+    if tool == 'evaluate_cell_clustering':
+        return {'clustering-metrics': ()}
+    if tool not in (*EVALUATIONS, 'evaluate_regulatory_predictions', 'evaluate_ccre_knockout'):
+        return {}
+    if files is None:
+        files = evaluation_data(step)
+    if not files:
+        return {}
+    manifest = step.verification.artifact_authority['resources']['manifest_identity']
+    metrics = ('metrics.json',)
+    if tool == 'evaluate_reference_integration':
+        return {'rdi-metrics': metrics} if manifest.get('has_scores', True) else {}
+    if tool == 'evaluate_regulatory_predictions':
+        return {'regulatory': () if 'metrics.json' in files else ('epizoo-metrics.json', 'matched-accessibility.tsv')}
+    if tool == 'evaluate_ccre_knockout':
+        return {'distances': metrics} if manifest['provenance'].get('comparable_populations') else {}
+    from agent.tools.analysis.prediction_evaluation import CLASSIFICATION_TABLES, CORRELATION_TITLES, PT_FIGURES
+    tables = {*CLASSIFICATION_TABLES, 'probability.tsv', 'signal-distributions.tsv',
+              *(key.replace('_', '-') + '.tsv' for key in CORRELATION_TITLES)}
+    views = {name[:-4].removesuffix('-counts'): (name,) for name in files
+             if name.removeprefix('standardized-') in tables}
+    if 'sankey.json' in files:
+        views['sankey'] = ('sankey.json',)
+        if step.result['evaluation'] == 'classification':
+            views['composition'] = views['sankey']
+    if 'means.tsv.gz' in files:
+        views['response-signal'] = metrics + ('means.tsv.gz',)
+    if 'changes.tsv.gz' in files:
+        views['response-signal'] = views['response-change'] = metrics + ('changes.tsv.gz',)
+        views['response-overview'] = views['response-change'] + ('largest-changes.tsv',)
+    if 'pt-da.tsv.gz' in files:
+        for name in PT_FIGURES:
+            views[name[:-4]] = metrics + (('pt-da.tsv.gz',) if name in ('pt-means.png', 'pt-changes.png') else ())
+    if 'osp-means.tsv.gz' in files:
+        fits = metrics + ('osp-means.tsv.gz',) + (('da_ccres.tsv.gz',) if 'da_ccres.tsv.gz' in files else ())
+        views['osp-fitting'] = views['osp-change-fitting'] = fits
+    if manifest.get('has_direction'):
+        views['osp-direction'] = metrics
+    return views
+
+
+def evaluation_plots(sessions, selected, views, confusion_input=None):
+    """Read each selected product once and pin only operands used by each figure."""
+    from agent.tools._file_identity import checked_file
+    from agent.tools.analysis.sequence_prediction import read
+    from agent.tools.models.scientific_figures import evaluation_figure, table_figure, read_plot_table
+    from agent.report.visualization import evaluation_projection
+
+    if 'registered_source' in selected:
+        from agent.tools.analysis.categorical import is_label_table
+        file = _registered_file(sessions, selected['registered_source'])
+        path, sha = file['path'], file['sha256']
+        if not is_label_table(path):
+            raise ValueError('Select a delimited numerical table.')
+        before = snapshots([path])
+        table = read_plot_table(checked_file(path, sha))
+        ref = dict(selected, artifact_kind='evaluation', artifact_path=path, field='table',
+                   integrity=dict(sha256=sha), role='evaluation')
+        return tuple(evaluation_projection(
+            view, table_figure(view, table, supplied=True, confusion_input=confusion_input), [ref]
+        ) for view in views), before
+
+    store = sessions._application.run_store
+    step, _, run = _accepted_step(store, selected['run_id'], selected['step_id'])
+    if accepted_step_digest(step) != selected['accepted_step_sha256']:
+        raise ValueError('Changed accepted evaluation.')
+    source = dict(accepted_output=selected, tool_name=step.tool_name, producing_step_id=step.step_id)
+    if step.tool_name != 'evaluate_cell_clustering':
+        from agent.orchestration.verification_authority import _accepted
+        _accepted(store, run.run_id, step.step_id, state=run, registry=sessions._application.registry)
+    args = step.resolved_arguments
+    files = evaluation_data(step)
+    inputs = evaluation_views(step, files)
+    names = dict.fromkeys(name for view in views for name in inputs[view])
+    before = snapshots(files[k]['path'] for k in names)
+    data, sources = {}, {}
+    for name in names:
+        pin = files[name]
+        path, sha = pin['path'], pin['sha256']
+        sources[name] = dict(source, artifact_kind='evaluation', artifact_path=path, field=name,
+                             integrity=dict(sha256=sha), role='evaluation')
+        if name.endswith('.json'):
+            data[name] = read(path, sha)
+        elif name in ('changes.tsv.gz', 'means.tsv.gz'):
+            from agent.tools.models.response_summary import read_means
+            data[name] = read_means(checked_file(path, sha), data['metrics.json'], views)
+        else:
+            data[name] = read_plot_table(checked_file(path, sha), name)
+    projections = []
+    for view in views:
+        keys = inputs[view]
+        if keys:
+            refs = [sources[k] for k in keys]
+            values = (data[k] for k in keys)
+        else:
+            refs = [dict(source, role='evaluation', artifact_kind='evaluation',
+                         integrity=dict(sha256=selected['accepted_step_sha256']))]
+            values = (step.result,)
+        figure = evaluation_figure(view.removeprefix('standardized-'), *values, args=args)
+        projections.append(evaluation_projection(view, figure, refs))
+    return tuple(projections), before
+
+
+def handoff(store, run_id, step_id, *, include_inherited_coordinates=False, accepted=None):
     """Transient accepted cell result, with produced slots and count ancestry.
 
     Each ancestor is an accepted execution. No fields are discovered to grant
     scientific capability, and no upstream algorithm or publication is replayed.
     """
     from agent.orchestration.verification_authority import _accepted
-    stored, _, _ = _accepted_step(store, run_id, step_id)
+    stored, _, run = accepted or _accepted_step(store, run_id, step_id)
+    if stored.tool_name in EVALUATIONS:
+        file = evaluation_layout(stored)
+        if not file:
+            return None
+        if stored.tool_name != 'evaluate_cell_clustering':
+            _accepted(store, run_id, step_id, state=run)
+        return dict(file=file, coordinates=None,
+                    groups=None, source=None, path_field='layout_path' if stored.tool_name == 'evaluate_cell_clustering'
+                    else 'manifest_path', preserves_counts=False, preserves_cell_identity=False)
     descriptor = describe(stored.tool_name, stored.result)
     if descriptor is None:
         return None
     if stored.tool_name.startswith('run_'):
-        _, authority, _, _ = _accepted(store, run_id, step_id)
+        _, authority, _, _ = _accepted(store, run_id, step_id, state=run)
         if authority.record['resources']['result_metadata'] != stored.result:
             raise ValueError('Accepted native result metadata changed.')
     grouping = None
@@ -223,6 +356,9 @@ def handoff(store, run_id, step_id, *, include_inherited_coordinates=False):
 def _files(sessions, run, step, output_key=None):
     result = step.result
     files = {}
+    if step.tool_name in EVALUATIONS:
+        file = evaluation_layout(step)
+        return {'result': dict(file, role='evaluation_observation')} if file else {}
     if step.tool_name == 'inspect_scATAC' and result.get('source_sha256'):
         files['source'] = dict(path=result['input_path'], sha256=result['source_sha256'],
                                role='supplied_source_observation; biological validity not assessed')
@@ -308,7 +444,7 @@ def inventory(sessions, run, step, *, offset=0, limit=32, field=None, include_nu
                 unavailable_locations=sorted(set(unavailable)))
 
 
-def _identity(sessions, run, step, location, name, file, files, *, associate):
+def _identity(sessions, run, step, file, files, *, associate):
     origin = files.get('source')
     if associate and origin is None:
         # Figure association follows the accepted cell axis through changes to X.
@@ -317,11 +453,8 @@ def _identity(sessions, run, step, location, name, file, files, *, associate):
             origin = original_source(sessions._application.run_store, run.run_id, step.step_id, cell_axis=True)
         except (ValueError, OSError, KeyError):
             origin = None
-    identity = dict(artifact_sha256=file['sha256'], field=name, location=location, role=_role(step, location, name, file),
-                    accepted_step_sha256=accepted_step_digest(step),
-                    run_id=run.run_id, step_id=step.step_id,
-                    source_sha256=None if origin is None else origin['sha256'])
-    return identity
+    return dict(artifact_sha256=file['sha256'], accepted_step_sha256=accepted_step_digest(step),
+                run_id=run.run_id, step_id=step.step_id, source_sha256=origin and origin['sha256'])
 
 
 def _column(sessions, run, step, selected, *, associate=False, include_numeric=False, output_key=None):
@@ -330,7 +463,8 @@ def _column(sessions, run, step, selected, *, associate=False, include_numeric=F
     files = _files(sessions, run, step, output_key)
     file = files[location]
     ids, values = observations(file['path'], file['sha256'], name, include_numeric=include_numeric)
-    identity = _identity(sessions, run, step, location, name, file, files, associate=associate)
+    identity = _identity(sessions, run, step, file, files, associate=associate)
+    identity.update(field=name, location=location, role=_role(step, location, name, file))
     if location == 'source':
         # A source field must describe the exact entity axis of this result.
         own = files.get('result')
@@ -345,8 +479,9 @@ def qualified_sources(left, right):
     """The existing W2 publication relationship, without entity matching."""
     if (left['artifact_sha256'] == right['artifact_sha256']
             and all(left[k] == right[k] for k in ('run_id', 'step_id', 'accepted_step_sha256'))):
-        return 'same_accepted_artifact'
-    if left['source_sha256'] is not None and left['source_sha256'] == right['source_sha256']:
+        return 'same_registered_artifact' if left['run_id'] is None else 'same_accepted_artifact'
+    if (left['source_sha256'] is not None and left['source_sha256'] == right['source_sha256']
+            or left.get('cell_source') and left['source_sha256'] == right['artifact_sha256']):
         return 'exact_original_source'
     if (left.get('neighbors_identity_sha256') is not None
             and left.get('neighbors_identity_sha256') == right.get('neighbors_identity_sha256')):
@@ -354,97 +489,176 @@ def qualified_sources(left, right):
     raise ValueError('Accepted sources have no qualified scientific population relationship.')
 
 
+def _registered_file(sessions, selected):
+    from .local_resources import LocalResourceAdmission
+    record = LocalResourceAdmission(sessions._application._workspace).load(selected['resource_id'])
+    if record.record_sha256 != selected['record_sha256'] or record.source_sha256 != selected['source_sha256']:
+        raise ValueError('Changed registered visualization source.')
+    return dict(path=record.source_path, sha256=record.source_sha256)
+
+
 def _coordinate_input(sessions, coordinate, *, include_tsne=False):
-    """Read exact accepted coordinates and their existing source qualification."""
+    """Bind the chosen layout to the file that actually supplies its cell axis."""
     from agent.tools.analysis import categorical as owner
+    if 'registered_source' in coordinate:
+        from agent.tools.analysis.cell_result import layout_method
+        selected, slot = coordinate['registered_source'], coordinate['slot']
+        file = _registered_file(sessions, selected)
+        before = snapshots([file['path']])
+        ids, xy = owner.coordinates(file['path'], file['sha256'], slot)
+        identity = dict(artifact_sha256=file['sha256'], source_sha256=file['sha256'],
+                        run_id=None, step_id=None, accepted_step_sha256=None)
+        source = dict(registered_source=selected, artifact_kind='registered_h5ad', role='coordinates',
+            artifact_path=file['path'], integrity=dict(sha256=file['sha256']), source_sha256=file['sha256'],
+            field='obsm:' + slot, coordinate_method=layout_method(slot))
+        return ids, xy, identity, source, before
     store = sessions._application.run_store
-    cs, _, cr = _accepted_step(store, coordinate['run_id'], coordinate['step_id'])
+    accepted = _accepted_step(store, coordinate['run_id'], coordinate['step_id'])
+    cs, _, cr = accepted
     if (accepted_step_digest(cs) != coordinate['accepted_step_sha256']
             or coordinate['output_key'] not in cs.result):
         raise ValueError('Changed accepted visualization input.')
-    capability = handoff(store, cr.run_id, cs.step_id, include_inherited_coordinates=True)
-    if (capability is None or capability['coordinates'] is None
-            or not include_tsne and capability.get('coordinate_method') == 'tl.tsne'):
+    capability = handoff(store, cr.run_id, cs.step_id, include_inherited_coordinates=True, accepted=accepted)
+    if not capability or not include_tsne and capability.get('coordinate_method') == 'tl.tsne':
         raise ValueError('Select a compatible accepted coordinate result.')
-    files = _files(sessions, cr, cs)
-    file = files['result']
-    slot = capability['coordinates']
-    ids, xy = owner.coordinates(file['path'], file['sha256'], slot)
-    origin = capability.get('coordinate_origin')
-    if origin:
-        producer, _, _ = _accepted_step(store, origin['run_id'], origin['step_id'])
+    file = capability['file']
+    before = snapshots([file['path']])
+    origin = capability.get('source') or capability.get('cell_source')
+    if cs.tool_name in EVALUATIONS:
+        import h5py
+        from agent.tools._file_identity import checked_file
+        with h5py.File(checked_file(file['path'], file['sha256'])) as handle:
+            slot = coordinate.get('slot')
+            slots = owner.layout_slots(handle)
+            if not slot:
+                slot, = slots
+            if slot not in slots:
+                raise ValueError('Select a saved UMAP.')
+            ids, xy = owner.coordinate_values(handle, slot)
+            if cs.tool_name == 'evaluate_reference_integration':
+                origin, = cs.verification.artifact_authority['historical_sources']
+            elif 'uns/layout/source_sha256' in handle:
+                sha = handle['uns/layout/source_sha256'].asstr()[()]
+                if cs.tool_name == 'evaluate_cell_clustering':
+                    key = 'analysis_path' if handle['uns/layout/source'].asstr()[()] == 'analysis' else 'reference_h5ad_path'
+                    origin = dict(path=cs.result[key], sha256=sha)
+                else:
+                    origin = next((pin for pin in cs.verification.artifact_authority['historical_sources']
+                                   if pin['sha256'] == sha), None)
+    else:
+        slot = capability['coordinates']
+        ids, xy = owner.coordinates(file['path'], file['sha256'], slot)
+    if parent_step := capability.get('coordinate_origin'):
+        producer, _, _ = _accepted_step(store, parent_step['run_id'], parent_step['step_id'])
         parent = result_file(producer.tool_name, producer.result)
         original_ids, original_xy = owner.coordinates(parent['path'], parent['sha256'], slot)
-        owner.require_same_cells(ids, original_ids)
+        owner.require_same_cells(ids, original_ids, left_source=file['sha256'], right_source=parent['sha256'])
         import numpy as np
         if xy.dtype != original_xy.dtype or not np.array_equal(xy, original_xy):
             raise ValueError('Retained coordinates differ from the accepted coordinate producer.')
-    identity = _identity(sessions, cr, cs, 'result', slot, file, files, associate=True)
+    identity = dict(artifact_sha256=file['sha256'], run_id=cr.run_id, step_id=cs.step_id,
+                    cell_source=origin if cs.tool_name in EVALUATIONS else None,
+                    accepted_step_sha256=coordinate['accepted_step_sha256'], source_sha256=origin and origin['sha256'])
     coordinate_source = dict(producing_step_id=cs.step_id, tool_name=cs.tool_name,
         result_field=capability['path_field'], artifact_kind=('native_matrix_h5ad'
             if capability['path_field'] == 'matrix_path' else 'cell_umap_h5ad'),
         artifact_path=file['path'], integrity=dict(sha256=file['sha256']),
         role='coordinates', accepted_output=dict(coordinate), field='obsm:' + slot,
         source_sha256=identity['source_sha256'],
-        **({'coordinate_method': 't-SNE'} if capability.get('coordinate_method') == 'tl.tsne' else {}),
-        **({'neighbors_identity_sha256': identity['neighbors_identity_sha256']}
-           if identity.get('neighbors_identity_sha256') is not None else {}))
-    return ids, xy, identity, coordinate_source
+        **({'coordinate_method': 't-SNE'} if capability.get('coordinate_method') == 'tl.tsne' else {}))
+    return ids, xy, identity, coordinate_source, before
+
+
+def _color_fields(sessions, coordinate_data, operand, location, names):
+    """Read each contributing observation axis and its requested columns together."""
+    import h5py
+    from agent.tools._file_identity import checked_file
+    from agent.tools.analysis import categorical as owner
+    from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
+
+    ids, xy, identity, coordinate_source, before = coordinate_data
+    selected = operand.get('registered_source')
+    if selected:
+        if location != 'source':
+            raise ValueError('Select an original observation field.')
+        if selected == coordinate_source.get('registered_source'):
+            file = dict(path=coordinate_source['artifact_path'], sha256=identity['artifact_sha256'])
+            other = identity
+        else:
+            file = _registered_file(sessions, selected)
+            other = dict(artifact_sha256=file['sha256'], source_sha256=file['sha256'],
+                         run_id=None, step_id=None, accepted_step_sha256=None)
+        source = dict(registered_source=selected)
+    else:
+        step, _, run = _accepted_step(sessions._application.run_store, operand['run_id'], operand['step_id'])
+        if (accepted_step_digest(step) != operand['accepted_step_sha256']
+                or operand['output_key'] not in step.result or step.tool_name not in CATEGORICAL_TOOLS):
+            raise ValueError('Changed accepted visualization input.')
+        files = _files(sessions, run, step, operand['output_key'])
+        if identity.get('cell_source') and operand == coordinate_source['accepted_output']:
+            files['source'] = dict(identity['cell_source'], role='evaluation_source_observation')
+        file = files[location]
+        other = _identity(sessions, run, step, file, files, associate=True)
+        source = dict(producing_step_id=step.step_id, tool_name=step.tool_name,
+            **(dict(run_id=run.run_id, accepted_step_sha256=operand['accepted_step_sha256'])
+               if operand.get('accepted_dependency') else dict(accepted_output=operand)))
+        if location == 'result':
+            source['result_field'] = (operand['output_key'] if step.tool_name in (*EVALUATIONS, 'split_cells')
+                                      else describe(step.tool_name, step.result)['path_field'])
+    basis = qualified_sources(identity, other)
+    same = file['sha256'] == identity['artifact_sha256']
+    if file['path'] not in before:
+        before = before | snapshots([file['path']])
+    path = file['path']
+    if not same or path != coordinate_source['artifact_path']:
+        checked_file(path, file['sha256'])
+    with h5py.File(path, 'r') as handle:
+        offered = owner.fields(handle, include_numeric=True)
+        fields = [k for k in names if k in offered and not _unsafe_fact_field(k) and not _unsafe_fact_value(k)]
+        obs = owner.selected_observations(handle, fields, include_index=not same)
+        if not selected and location == 'result' and step.tool_name == 'predict_cell_types':
+            classifier = owner.annotation_fields(handle, fields)
+        else:
+            classifier = None
+    if not same:
+        available = owner.ordered_ids(obs.index, source='Coloring')
+        if identity.get('cell_source') and basis == 'exact_original_source' and ids != available:
+            obs = obs.iloc[owner.matching_positions(ids, obs.index, source='Coloring')]
+        else:
+            owner.require_same_cells(ids, available)
+    if not selected and location == 'source' and (own := files.get('result')):
+        if own['sha256'] not in (file['sha256'], identity['artifact_sha256']):
+            owner.require_same_cells(ids, owner.axis(own['path'], own['sha256']))
+    source.update(role='categories', artifact_kind='categorical_observations', artifact_path=file['path'],
+                  integrity=dict(sha256=file['sha256']), source_sha256=other['source_sha256'])
+    from agent.tools.analysis.embedding_analysis import _cell_order_digest
+    correspondence = dict(basis=basis, n_cells=len(ids), cell_order_sha256=_cell_order_digest(ids))
+    plots = {}
+    for name in fields:
+        labels = obs[name]
+        categories = None
+        if not owner.is_continuous(labels):
+            try:
+                categories = owner._labels(labels)
+            except ValueError:
+                continue
+            if any(_unsafe_fact_value(label) for label in categories[1].values()):
+                continue
+        role = ('supplied_source_observation; biological validity not assessed' if selected else
+                _role(step, location, name, file, classifier_fields=classifier))
+        field = location + ':' + name
+        plots[field] = dict(before=before, cell_ids=ids, coordinates=xy, labels=labels, categories=categories, field=field,
+            sources=[coordinate_source, dict(source, field=field, observation_role=role)], correspondence=correspondence)
+    return plots
 
 
 def cell_overlay(sessions, coordinate, categories, field, *, coordinate_data=None):
-    """Read exact accepted coordinates and explicitly qualified categories."""
-    from agent.tools.analysis import categorical as owner
-    from agent.tools.analysis.embedding_analysis import _cell_order_digest
-    store = sessions._application.run_store
-    ids, xy, identity, coordinate_source = (coordinate_data if coordinate_data is not None
-                                           else _coordinate_input(sessions, coordinate))
-    if 'registered_source' in categories:
-        if not field.startswith('source:'):
-            raise ValueError('A registered source selects an exact original observation field.')
-        from .local_resources import LocalResourceAdmission
-        selected = categories['registered_source']
-        record = LocalResourceAdmission(sessions._application._workspace).load(selected['resource_id'])
-        if record.record_sha256 != selected['record_sha256'] or record.source_sha256 != selected['source_sha256']:
-            raise ValueError('Changed registered visualization source.')
-        name = field.split(':', 1)[1]
-        from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
-        if _unsafe_fact_field(name) or _unsafe_fact_value(name) or name not in owner.fields(record.source_path, include_numeric=True):
-            raise ValueError('Select an exact eligible observation field.')
-        other_ids, labels = owner.observations(record.source_path, record.source_sha256, name, include_numeric=True)
-        other_identity = dict(artifact_sha256=record.source_sha256, source_sha256=record.source_sha256,
-                              run_id=None, step_id=None, accepted_step_sha256=None)
-        category_source = dict(role='categories', field=field, artifact_kind='categorical_observations',
-            artifact_path=record.source_path, integrity=dict(sha256=record.source_sha256),
-            registered_source=dict(selected), source_sha256=record.source_sha256,
-            observation_role='supplied_source_observation; biological validity not assessed')
-    else:
-        ls, _, lr = _accepted_step(store, categories['run_id'], categories['step_id'])
-        if (accepted_step_digest(ls) != categories['accepted_step_sha256']
-                or categories['output_key'] not in ls.result):
-            raise ValueError('Changed accepted visualization input.')
-        if not inventory(sessions, lr, ls, field=field, include_numeric=True)['fields']:
-            raise ValueError('Select an exact eligible observation field.')
-        other_ids, labels, other_identity = _column(sessions, lr, ls, field, associate=True, include_numeric=True)
-        artifact = _files(sessions, lr, ls)[field.split(':', 1)[0]]
-        category_source = dict(producing_step_id=ls.step_id, tool_name=ls.tool_name,
-            **({'result_field': describe(ls.tool_name, ls.result)['path_field']} if field.startswith('result:') else {}),
-            artifact_kind='categorical_observations', artifact_path=artifact['path'],
-            integrity=dict(sha256=artifact['sha256']), role='categories',
-            observation_role=other_identity['role'],
-            **(dict(run_id=lr.run_id, accepted_step_sha256=categories['accepted_step_sha256'])
-               if categories.get('accepted_dependency') else dict(accepted_output=dict(categories))),
-            field=field, source_sha256=other_identity['source_sha256'],
-            **({'neighbors_identity_sha256': other_identity['neighbors_identity_sha256']}
-               if other_identity.get('neighbors_identity_sha256') is not None else {}))
-    basis = qualified_sources(identity, other_identity)
-    owner.require_same_cells(ids, other_ids, left_source=identity['artifact_sha256'], right_source=other_identity['artifact_sha256'])
-    from .dialogue_evidence import _unsafe_fact_value
-    if not owner.is_continuous(labels) and _unsafe_fact_value(labels.tolist()):
-        raise ValueError('Selected labels are ineligible for public figure delivery.')
-    return dict(cell_ids=ids, coordinates=xy, labels=labels, field=field,
-        sources=[coordinate_source, category_source],
-        correspondence=dict(basis=basis, n_cells=len(ids), cell_order_sha256=_cell_order_digest(ids)))
+    location, name = field.split(':', 1)
+    plots = _color_fields(sessions, coordinate_data or _coordinate_input(sessions, coordinate),
+                          categories, location, [name])
+    if field not in plots:
+        raise ValueError('Select an exact eligible observation field.')
+    return plots[field]
 
 
 def marker_activity_overlay(sessions, coordinate, activity):
@@ -452,13 +666,14 @@ def marker_activity_overlay(sessions, coordinate, activity):
     from agent.tools.analysis import hierarchical_annotation
     from agent.report.annotation_visualization import marker_activity_input
     store = sessions._application.run_store
-    ids, xy, identity, coordinate_source = _coordinate_input(sessions, coordinate)
+    ids, xy, identity, coordinate_source, before = _coordinate_input(sessions, coordinate)
     step, _, run = _accepted_step(store, activity['run_id'], activity['step_id'])
     if (accepted_step_digest(step) != activity['accepted_step_sha256']
             or step.tool_name != 'annotate_scATAC_cell_types' or activity['output_key'] not in step.result):
         raise ValueError('Select an accepted native annotation with per-cell Gene Activity.')
     result = step.result
-    data = hierarchical_annotation.presentation_data(result['manifest_path'], result['manifest_sha256'])
+    data = hierarchical_annotation.presentation_data(result['manifest_path'], result['manifest_sha256'],
+                                                      marker_only=True, before=before)
     other_identity = dict(artifact_sha256=result['manifest_sha256'], source_sha256=data['source_sha256'],
         run_id=run.run_id, step_id=step.step_id, accepted_step_sha256=activity['accepted_step_sha256'])
     basis = qualified_sources(identity, other_identity)
@@ -470,7 +685,9 @@ def marker_activity_overlay(sessions, coordinate, activity):
             artifact_path=pin['path'], integrity=dict(sha256=pin['sha256']), role='activity',
             source_sha256=data['source_sha256'],
             **(dict(accepted_output=dict(activity), field='native:GeneActivity') if manifest else {})))
-    return marker_activity_input(data, ids, xy, sources, basis=basis)
+    markers = marker_activity_input(data, ids, xy, sources, basis=basis)
+    markers['before'] = before
+    return markers
 
 
 def captured_group(state, captured, handle):
@@ -494,6 +711,13 @@ def _captured_output(sessions, state, origin, handle):
 
 
 def _selected_output(sessions, state, interaction, purpose):
+    outputs = _selected_outputs(sessions, state, interaction, purpose)
+    if len(outputs) != 1:
+        raise ValueError('Select exactly one result for the requested purpose.')
+    return outputs[0]
+
+
+def _selected_outputs(sessions, state, interaction, purpose):
     """Resolve an explicit output purpose without tool/order inference."""
     from dataclasses import asdict
     from .session_state import selection_uses
@@ -501,25 +725,26 @@ def _selected_output(sessions, state, interaction, purpose):
     turn = state.turn(interaction.turn_id)
     source, _ = delivery_source(state, interaction)
     selected = [s for s in state.turn(source.turn_id).selections if purpose in selection_uses(s)]
-    if len(selected) != 1:
-        raise ValueError('Select exactly one new result for the requested purpose.')
+    if not selected:
+        raise ValueError('Select a new result for the requested purpose.')
     revisions = [r for r in state.revisions if r.revision_id == turn.revision_id
                  and r.turn_id == interaction.turn_id and r.run_id == turn.run_id]
     if len(revisions) != 1:
         raise ValueError('The requested new result has not been accepted.')
-    choice = selected[0]
-    outputs = [o for o in revisions[0].outputs if (o.name, o.step_id, o.output_key)
-               == (choice.name, choice.step_id, choice.output_key)]
-    if len(outputs) != 1:
-        raise ValueError('The selected result is unavailable.')
-    output = outputs[0]
-    sessions._validate_locator(output)
-    return dict(asdict(output), revision_id=revisions[0].revision_id)
+    locators = []
+    for choice in selected:
+        output, = [o for o in revisions[0].outputs if (o.name, o.step_id, o.output_key)
+                    == (choice.name, choice.step_id, choice.output_key)]
+        sessions._validate_locator(output)
+        locators.append(dict(asdict(output), revision_id=revisions[0].revision_id))
+    return locators
 
 
 def _captured_source_binding(origin):
     """Use the exact ordered source offer shown to the interpreter."""
     from .local_resources import available_input_view, LocalResourceAdmission
+    if origin.snapshot.get('dialogue', {}).get('source_view') is not None:
+        return LocalResourceAdmission._submission_binding(origin.snapshot['dialogue']['source_view'])
     if (origin.submission or {}).get('candidate_input') is not None:
         from .raw_handoff import _candidate_view
         viewed = _candidate_view(origin)
@@ -575,6 +800,13 @@ def visualization_inputs(sessions, session_id, interaction):
     drawing = (origin.admitted or {}).get('visualization')
     if drawing is None:
         return None
+    if drawing.get('kind') == 'evaluation_plot':
+        handle = drawing['source']
+        selected = (_captured_source(sessions, session_id, origin, handle) if handle.startswith('source.')
+                    else _captured_output(sessions, state, origin, handle))
+        declaration = drawing.get('confusion_input')
+        units = declaration['value'] if declaration and declaration['evidence'] in origin.utterance else None
+        return dict(selected=selected, views=drawing['views'], confusion_input=units)
     if drawing.get('kind') == 'qc':
         return (_captured_output(sessions, state, origin, drawing['source']),)
     if drawing.get('kind') == 'marker_activity_umap':
@@ -629,73 +861,94 @@ def _ancestral_overlay(sessions, state, coordinate, field, coordinate_data):
 
 def coordinate_plot_inputs(sessions, session_id, request):
     """Resolve individual fields using the accepted overlay and observation owners."""
-    from agent.tools.analysis.categorical import _labels, is_continuous
     state, source_turn, origin, drawing, choices = request
 
     def output(operand, purpose):
         if operand == 'new':
             return _selected_output(sessions, state, source_turn, 'visualization_' + purpose)
-        if operand.startswith('source.'):
-            return _captured_source(sessions, session_id, origin, operand)
-        return _captured_output(sessions, state, origin, operand)
+        handle, _, slot = operand.partition(':')
+        item = (_captured_source(sessions, session_id, origin, handle) if handle.startswith('source.')
+                else _captured_output(sessions, state, origin, handle))
+        if slot:
+            item['slot'] = slot
+        return item
 
-    coordinate = output(drawing['coordinates'], 'coordinates')
+    coordinates = (_selected_outputs(sessions, state, source_turn, 'visualization_coordinates')
+                   if drawing['coordinates'] == 'new' else [output(drawing['coordinates'], 'coordinates')])
+    plots, outcomes = [], []
+    for coordinate in coordinates:
+        views, rows = _layout_views(sessions, state, drawing, choices, coordinate, output, len(outcomes))
+        plots.extend(views)
+        outcomes.extend(rows)
+    identity = coordinates[0] if len(coordinates) == 1 else dict(
+        revision_id=coordinates[0]['revision_id'], names=[item['name'] for item in coordinates])
+    return identity, tuple(plots), tuple(outcomes)
+
+
+def _layout_views(sessions, state, drawing, choices, coordinate, output, offset):
     coordinate_data = _coordinate_input(sessions, coordinate, include_tsne=True)
-    ids, xy, _, source = coordinate_data
+    ids, xy, _, source, before = coordinate_data
     from agent.tools.analysis.embedding_analysis import _cell_order_digest
     plots, outcomes = [], []
     if not drawing['colorings']:
-        plots.append(dict(request_index=0, cell_ids=ids, coordinates=xy, labels=None, field=None, sources=[source],
-                          correspondence=dict(basis='same_accepted_artifact', n_cells=len(ids),
+        plots.append(dict(before=before, request_index=offset, cell_ids=ids, coordinates=xy, labels=None, field=None, sources=[source],
+                          correspondence=dict(basis=qualified_sources(coordinate_data[2], coordinate_data[2]), n_cells=len(ids),
                                               cell_order_sha256=_cell_order_digest(ids))))
-        outcomes.append(dict(index=0, status='ready', fields=[]))
-    for index, coloring in enumerate(drawing['colorings']):
+        outcomes.append(dict(index=offset, status='ready', fields=[]))
+    requests, grouped = [], {}
+    for index, coloring in enumerate(drawing['colorings'], offset):
         proposed = [choices[str(index)]] if str(index) in choices else list(coloring['fields'])
-        if '@reference' in proposed:
+        if '@reference' in proposed and 'run_id' in coordinate:
             app = sessions._application
             fields = observation_choices(app.run_store, app.registry, coordinate['run_id'], coordinate['step_id'])
             inferred = ['result:' + item['field'] for item in fields if item['role'] in ('reference', 'ground_truth')]
             proposed = list(dict.fromkeys(f for field in proposed
                 for f in (inferred if field == '@reference' else [field])))
-        candidates = []
-        try:
-            labels = coordinate if coloring['labels'] == 'coordinates' else output(coloring['labels'], 'labels')
-        except (ValueError, OSError, KeyError, RuntimeError, StopIteration):
-            outcomes.append(dict(index=index, status='unavailable', fields=proposed))
-            continue
+        operand = coloring['labels']
+        actual = {}
         for field in proposed:
-            actual = field
-            try:
-                if field == '@grouping':
-                    grouping = handoff(sessions._application.run_store, coordinate['run_id'], coordinate['step_id'])['groups']
-                    if grouping is None:
-                        continue
-                    actual = 'result:' + grouping['field']
+            name = field
+            if field == '@grouping' and 'run_id' in coordinate:
+                grouping = handoff(sessions._application.run_store, coordinate['run_id'], coordinate['step_id'])['groups']
+                if grouping:
+                    name = 'result:' + grouping['field']
+            if ':' in name:
+                location, column = name.split(':', 1)
+                actual[field] = name
+                grouped.setdefault((operand, location), []).append(column)
+        requests.append((operand, proposed, actual))
+
+    available = {}
+    for (operand, location), names in grouped.items():
+        try:
+            labels = coordinate if operand == 'coordinates' else output(operand, 'labels')
+            fields = _color_fields(sessions, coordinate_data, labels, location, list(dict.fromkeys(names)))
+            available.update(((operand, field), value) for field, value in fields.items())
+        except (ValueError, OSError, KeyError, RuntimeError, StopIteration):
+            continue
+    for index, (operand, proposed, actual) in enumerate(requests, offset):
+        candidates = []
+        for field, name in actual.items():
+            plot = available.get((operand, name))
+            if plot is None and operand == 'coordinates' and 'run_id' in coordinate and name.startswith('result:'):
                 try:
-                    plot = cell_overlay(sessions, coordinate, labels, actual, coordinate_data=coordinate_data)
-                except (KeyError, ValueError):
-                    if coloring['labels'] != 'coordinates' or not actual.startswith('result:'):
-                        raise
-                    plot = _ancestral_overlay(sessions, state, coordinate, actual, coordinate_data)
-                plot['request_index'] = index
-            except (ValueError, OSError, KeyError, RuntimeError, StopIteration):
-                continue
-            candidates.append((field, plot))
+                    plot = _ancestral_overlay(sessions, state, coordinate, name, coordinate_data)
+                except (ValueError, OSError, KeyError, RuntimeError, StopIteration):
+                    continue
+            if plot is not None:
+                candidates.append((field, dict(plot, request_index=index)))
         if len(candidates) == 1:
             plots.append(candidates[0][1])
             outcomes.append(dict(index=index, status='ready', fields=[candidates[0][1]['field']]))
         elif len(candidates) > 1:
             options = []
             for field, plot in candidates:
-                count = None
-                if not is_continuous(plot['labels']):
-                    tokens, _, _ = _labels(plot['labels'])
-                    count = len(set(tokens) - {None})
+                count = None if plot['categories'] is None else len(set(plot['categories'][0]) - {None})
                 options.append(dict(field=field, label=plot['field'].split(':', 1)[1], count=count))
             outcomes.append(dict(index=index, status='ambiguous', fields=proposed, options=options))
         else:
             outcomes.append(dict(index=index, status='unavailable', fields=proposed))
-    return coordinate, tuple(plots), tuple(outcomes)
+    return plots, outcomes
 
 
 def qc_plot(sessions, selected):

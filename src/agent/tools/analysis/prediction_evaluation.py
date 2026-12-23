@@ -6,7 +6,8 @@ from agent.schemas.verification_authority import digest
 from agent.tools._file_identity import pins as file_pins, snapshots, unchanged
 from agent.tools._native_process import call
 from agent.tools.data.authority_context import current
-from .native_publication import NativePublication
+from .figure_fonts import optional_plot
+from .native_publication import NativePublication, accepted_sources
 from .sequence_prediction import write
 
 TOOL = 'evaluate_cell_predictions'
@@ -26,6 +27,21 @@ for metric, title in CORRELATION_TITLES.items():
     DELIVERY_FILES[name + '.png'] = (title, 'image/png')
     DELIVERY_FILES[name + '.svg'] = (title + ' (vector figure)', 'image/svg+xml')
 
+SUMMARY_FIGURES = {
+    'probability.png': 'Maximum predicted class probability',
+    'signal-distributions.png': 'Measured and reconstructed TF-IDF distributions',
+    'pt-signal.png': 'Predicted accessibility distributions',
+    'pt-change.png': 'Accessibility changes from input controls',
+    'osp-signal.png': 'Predicted stimulation signal',
+    'osp-change.png': 'Predicted accessibility change',
+    'response-overview.png': 'Descriptive changes from measured input cells',
+}
+CHANGE_TABLES = {'change-summary.tsv': 'Descriptive changes by condition',
+                 'largest-changes.tsv': 'Largest positive and negative changes'}
+DELIVERY_FILES.update({name: (title, 'image/png') for name, title in SUMMARY_FIGURES.items()})
+DELIVERY_FILES.update({name: (title, 'text/tab-separated-values') for name, title in CHANGE_TABLES.items()})
+DELIVERY_FILES['changes.tsv.gz'] = ('Predicted mean TF-IDF change by cCRE', 'application/gzip')
+
 # Display order shared by historical inline and independent evaluations.
 RESPONSE_FIT_TITLES = {
     'r2_all': 'Mean accessibility · fitted R² · all cCREs',
@@ -41,6 +57,7 @@ OSP_FIGURES = {
     'osp-states.png': 'Joint UMAP of Query resting and predicted cells with measured stimulated cells',
 }
 DELIVERY_FILES.update({name: (title, 'image/png') for name, title in OSP_FIGURES.items()})
+DELIVERY_FILES['osp-means.tsv.gz'] = ('Predicted, resting and observed means on the full decoder axis', 'application/gzip')
 DELIVERY_FILES['da_ccres.tsv.gz'] = ('Measured differential cCREs and predicted changes', 'application/gzip')
 PT_ORIGINAL_FIGURES = {
     'pt-means.png': 'Predicted and measured mean accessibility at measured DA cCREs',
@@ -77,7 +94,7 @@ FIGURES = (
     ('umap-comparison.png', 'classification_umap'),
     ('correlations.png', 'imputation_correlations'),
     *((metric.replace('_', '-') + '.png', metric) for metric in CORRELATION_TITLES),
-    *((name, Path(name).stem) for name in (*PT_FIGURES, *OSP_FIGURES)),
+    *((name, Path(name).stem) for name in (*PT_FIGURES, *OSP_FIGURES, *SUMMARY_FIGURES)),
 )
 SANKEY_FILES = ('sankey.png', 'sankey.tsv', 'sankey.json')
 CLASSIFICATION_PROFILE = digest([KIND, 4])
@@ -90,21 +107,68 @@ DELIVERY_FILES['sankey.json'] = ('Ordered stages and categorical flow evidence',
 DELIVERY_FILES['sankey.svg'] = ('Label correspondence (vector figure)', 'image/svg+xml')
 
 
+DELIVERY_FILES.update({
+    'probability.tsv': ('Maximum probability per cell', 'text/tab-separated-values'),
+    'signal-distributions.tsv': ('Common bin edges and counts including zeros', 'text/tab-separated-values'),
+    'means.tsv.gz': ('Predicted mean TF-IDF by cCRE', 'application/gzip'),
+    'states.h5ad': ('Joint response coordinates', 'application/x-hdf5'),
+    'layout.h5ad': ('Shared label comparison coordinates', 'application/x-hdf5'),
+    'state.png': ('Joint response UMAP by state', 'image/png'),
+    'condition.png': ('Joint response UMAP by condition', 'image/png'),
+})
+FIGURES += (('state.png', 'response_state'), ('condition.png', 'response_condition'))
+
+
 def evaluation_files(value):
-    if value['result']['evaluation'] == 'perturbation_response':
+    expected = _evaluation_files(value)
+    if value.get('profile') != publication.profile:
+        return expected
+    mode = value['result']['evaluation']
+    required = [name for name in expected if not name.endswith(('.png', '.svg'))]
+    if mode == 'class_probability':
+        required.append('probability.tsv')
+    if mode == 'imputation_distribution':
+        required.append('signal-distributions.tsv')
+    if mode == 'response_summary' and not value['arguments'].get('reference_path'):
+        required.append('means.tsv.gz')
+    if value['arguments'].get('plot', True):
+        optional = set(expected)
+        if value['arguments'].get('plot_umap', True):
+            if mode == 'perturbation_response':
+                optional.update(('states.h5ad', 'state.png', 'condition.png'))
+            if mode == 'classification':
+                optional.add('layout.h5ad')
+        published = {Path(pin['path']).name for pin in value['files']}
+        required.extend(optional.intersection(published).difference(required))
+    return required
+
+
+def _evaluation_files(value):
+    mode = value['result']['evaluation']
+    if mode == 'class_probability':
+        return ('metrics.json', 'probability.png')
+    if mode == 'imputation_distribution':
+        return ('metrics.json', 'signal-distributions.png')
+    if mode == 'response_summary':
+        prefix = value['response_model'].lower()
+        changes = (prefix+'-change.png', 'response-overview.png', *CHANGE_TABLES, 'changes.tsv.gz')
+        return ('metrics.json', prefix+'-signal.png', *(changes if value['arguments'].get('reference_path') else ()))
+    if mode == 'perturbation_response':
         if value.get('response_model') == 'OSP':
             files = ['metrics.json', 'osp-fitting.png', 'osp-change-fitting.png']
+            if value.get('has_means'):
+                files.append('osp-means.tsv.gz')
             if value['has_measured_da']:
                 files.append('da_ccres.tsv.gz')
             if value['has_direction']:
                 files.append('osp-direction.png')
-            if value['has_states']:
+            if value.get('has_states'):
                 files.append('osp-states.png')
             return tuple(files)
         figures = PT_FIGURES if value.get('has_comparisons') else PT_ORIGINAL_FIGURES
         return ('metrics.json', *(('pt-comparisons.tsv',) if value.get('has_comparisons') else ()),
                 *(('pt-da.tsv.gz', *figures) if value['has_measured_da'] else ()))
-    if value['result']['evaluation'] == 'imputation' and 'imputation_metrics' in value:
+    if mode == 'imputation' and 'imputation_metrics' in value:
         metrics = tuple(value['imputation_metrics'])
         if metrics not in (tuple(CORRELATION_TITLES)[:2], tuple(CORRELATION_TITLES)):
             raise ValueError('Invalid imputation metric publication')
@@ -113,15 +177,15 @@ def evaluation_files(value):
     if value['profile']==digest([KIND,1]):
         return ('metrics.json',)
     vector = ('sankey.svg',) if any(Path(pin['path']).name == 'sankey.svg' for pin in value.get('files', ())) else ()
-    if value['result']['evaluation'] == 'label_correspondence':
+    if mode == 'label_correspondence':
         return ('metrics.json', *SANKEY_FILES, *vector)
-    if value['result']['evaluation'] == 'classification' and value['profile'] in (CLASSIFICATION_PROFILE, digest([KIND, 3])):
+    if mode == 'classification' and value['profile'] in (publication.profile, CLASSIFICATION_PROFILE, digest([KIND, 3])):
         args = value['arguments']
         files = ['metrics.json', *CLASSIFICATION_TABLES, 'cell-comparison.tsv',
                  'confusion.png', 'confusion-reference-normalized.png', 'per-class.png']
         if args.get('classification_mode', 'original') != 'original':
             files += ['label-mappings.tsv', *('standardized-' + name for name in CLASSIFICATION_TABLES)]
-        if value['profile'] == CLASSIFICATION_PROFILE:
+        if value['profile'] != digest([KIND, 3]):
             files += ['composition.png', *SANKEY_FILES, *vector]
             if value['has_umap']:
                 files.append('umap-comparison.png')
@@ -145,8 +209,8 @@ def _historical_classification_figures(args):
 FACT_FIELDS = ('evaluation','n_cells')
 RESULT_FIELDS = dict(status=(str,), evaluation=(str,), n_cells=(int,), manifest_path=(str,), manifest_sha256=(str,),
                      metrics_path=(str,), metrics_sha256=(str,))
-publication = NativePublication(tool=TOOL,kind=KIND,contract=CONTRACT,profile=CLASSIFICATION_PROFILE,
-    historical_profiles=tuple(digest([KIND, version]) for version in (1, 2, 3)),
+publication = NativePublication(tool=TOOL,kind=KIND,contract=CONTRACT,profile=digest([KIND, 5]),
+    historical_profiles=tuple(digest([KIND, version]) for version in (1, 2, 3, 4)),
     verifier=VERIFIER, files=evaluation_files, arguments=_serialize,outputs={'metrics':'metrics.json'})
 arguments, load, result, verify_result = _serialize, publication.load, publication.result, publication.verify_result
 
@@ -158,12 +222,16 @@ def prepare_operation(arguments, context):
     if arguments.get('evaluation') == 'label_correspondence' and 'label_stages' in arguments:
         from .categorical_flow import prepare_stages
         return prepare_stages(arguments, context)
-    if arguments.get('evaluation') in ('imputation', 'perturbation_response') and arguments.get('reference_model_resource_id'):
+    if arguments.get('evaluation') in ('imputation', 'imputation_distribution', 'response_summary', 'perturbation_response') and arguments.get('reference_model_resource_id'):
         from .cell_representation import researcher_resource
         if researcher_resource(arguments, 'reference_model_resource_id', context) is None:
             arguments = dict(arguments)
             del arguments['reference_model_resource_id']
-    if arguments.get('evaluation') == 'imputation':
+    if arguments.get('evaluation') == 'response_summary' and arguments.get('reference_path'):
+        from .cell_representation import _prepare_measurement
+        return _prepare_measurement(arguments, context, dict(arguments), native_tfidf=True,
+            input_key='reference_path', measurement_key='reference_matrix_semantics')
+    if arguments.get('evaluation') in ('imputation', 'imputation_distribution'):
         import h5py
         from anndata.io import read_elem
         from agent.tools._file_identity import checked_file
@@ -178,7 +246,7 @@ def prepare_operation(arguments, context):
         path = checked_file(source.path, source.sha256)
         result = dict(arguments)
         with h5py.File(checked_file(predicted.path, predicted.sha256), 'r') as handle:
-            keys = tuple('uns/imputation/' + name for name in ('source_sha256', 'model_resource', 'assembly'))
+            keys = ('uns/imputation/source_sha256', 'uns/imputation/assembly')
             keys = tuple(name for name in keys if metadata_item(handle, name) is not None)
             inspect(handle, require_matrix=False, metadata_paths=keys)
             provenance = {name.rsplit('/', 1)[-1]: read_elem(handle[name]) for name in keys}
@@ -188,9 +256,9 @@ def prepare_operation(arguments, context):
                 input_key='reference_path', measurement_key='reference_matrix_semantics')
             with h5py.File(path, 'r') as handle:
                 assembly = metadata_item(handle, 'uns/assembly')
-                resource = metadata_item(handle, 'uns/model_resource')
-                supplied_tfidf = (result.get('reference_matrix_semantics') == 'native_tfidf'
-                                  and resource is not None and read_elem(resource) == provenance.get('model_resource'))
+                supplied_tfidf = (result.get('reference_matrix_semantics') == 'native_tfidf' and any(
+                    metadata_item(handle, 'uns/' + key) is not None
+                    for key in ('vocabulary_sha256', 'resources/vocabulary/sha256', 'model_resource')))
             if assembly is None and not supplied_tfidf and not result.get('reference_assembly'):
                 declared = context.coordinate_context(arguments['reference_path']).get('assembly')
                 if declared:
@@ -199,6 +267,8 @@ def prepare_operation(arguments, context):
                     raise ScientificInputRequired(ScientificInputRequirement('reference_assembly', 'reference_assembly',
                         'scalar', choices=(expected,), messages=('Identify the assembly of the measured reference.',)),
                         bindings=result)
+        if arguments['evaluation'] == 'imputation_distribution':
+            return result
         label = _reference_label(path, arguments.get('reference_label'), context=context, arguments=result)
         checked_file(path, source.sha256)
         return dict(result, reference_label=label) if label else result
@@ -309,7 +379,7 @@ def _prepare_response_contrast(arguments, context, source, *, projection=False):
             manifest = prediction.result['manifest_path']
             saved, _ = OWNERS[OSP_PREDICT].load(manifest, operand.binding.manifest_sha256)
             declaration = saved['provenance']
-            original = source is not None and source.sha256 == declaration['source_sha256']
+            original = source is not None and source.sha256 == declaration.get('source_sha256')
     elif operand is not None and (prediction := context.existing(operand)):
         with h5py.File(checked_file(prediction.path, prediction.sha256)) as h:
             key = 'uns/matrix_semantics'
@@ -323,7 +393,7 @@ def _prepare_response_contrast(arguments, context, source, *, projection=False):
                 keys = {k: v for k, v in keys.items() if metadata_item(h, v) is not None}
                 inspect(h, require_matrix=False, metadata_paths=tuple(keys.values()))
                 declaration = {k: read_elem(h[v]) for k, v in keys.items()}
-                original = source is not None and source.sha256 == declaration['source_sha256']
+                original = source is not None and source.sha256 == declaration.get('source_sha256')
         checked_file(prediction.path, prediction.sha256)
     if osp:
         if not projection:
@@ -342,16 +412,18 @@ def _prepare_response_contrast(arguments, context, source, *, projection=False):
     return osp
 
 
-def _reference_label(path, requested, *, context=None, arguments=None):
+def _reference_label(path, requested, *, context=None, arguments=None, frame=None):
     import h5py
     from .categorical import cell_label_fields, fields, has_field, selected_observations
+    from contextlib import nullcontext
 
     if requested and has_field(path, requested):
         return requested
-    names = fields(path)
-    suitable = cell_label_fields(path, names)
-    with h5py.File(path, 'r') as handle:
-        frame = selected_observations(handle, suitable)
+    with (nullcontext(path) if isinstance(path, h5py.File) else h5py.File(path)) as handle:
+        names = fields(handle)
+        suitable = cell_label_fields(handle, names)
+        if frame is None:
+            frame = selected_observations(handle, suitable)
     options = tuple(name for name in suitable
                     if any(isinstance(value, str) and value.strip() for value in frame[name]))
     if requested is None and len(options) <= 1:
@@ -365,15 +437,17 @@ def _reference_label(path, requested, *, context=None, arguments=None):
 
 
 def evaluate_cell_predictions(input_path, reference_path=None, *, output_dir, evaluation, reference_label=None,
-                              prediction_label=None, prediction_method=None, reference_model_resource_id=None, control_label=None,
-                              stimulated_label=None, ot_max_iterations=None, visualize_states=None,
+                              prediction_label=None, prediction_method=None, probability_slot=None,
+                              query_role=None, label_correspondence=None, reference_model_resource_id=None, control_label=None,
+                              stimulated_label=None, ot_max_iterations=None,
                               context_column=None, reference_matrix_semantics=None, reference_assembly=None,
                               classification_mode=None, label_mappings=None, incompatible_pairs=None,
                               prediction_cell_id_column=None, reference_cell_id_column=None,
                               prediction_status_column=None, reference_status_column=None,
                               prediction_abstentions=None, reference_abstentions=None,
                               prediction_abstention_statuses=None, reference_abstention_statuses=None,
-                              umap_slot=None, coordinates_path=None, label_stages=None, stage_sources=None):
+                              umap_slot=None, coordinates_path=None, label_stages=None, stage_sources=None,
+                              plot=True, plot_umap=True, umap_seed=None, use_rep=None, neighbors_key=None):
     values = locals().copy()
     return execute({key: value for key, value in values.items() if value is not None})
 
@@ -385,55 +459,36 @@ def execute(values, execution_identity=None):
 
 
 def evaluate(predicted, reference, args, *, figure_dir=None):
-    if args['evaluation'] == 'perturbation_response':
-        from .response_evaluation import evaluate_populations
-        return evaluate_populations(predicted, reference, args, figure_dir)
     import numpy as np
-    from epizoo.metrics.correlations import compute_imputation_correlations, get_matrix, rowwise_pearson
     from .categorical import matching_positions
     rows = matching_positions(predicted.obs_names, reference.obs_names)
     label = args.get('reference_label')
     coverage = dict(n_cells=predicted.n_obs, reference_cells=reference.n_obs)
-    if args['evaluation'] == 'classification':
-        from .annotation_evaluation import evaluate_frames
-        return evaluate_frames(dict(prediction=predicted.obs, reference=reference.obs.iloc[rows]),
-            dict(prediction=None, reference=None), args, reference.n_obs, figure_dir)[0]
-    if args['evaluation'] != 'imputation':
-        raise ValueError('Choose classification or imputation evaluation')
+    from .model_inputs import same_scale
     provenance = predicted.uns.get('imputation',{})
-    if predicted.uns.get('matrix_semantics') != 'imputed_tfidf' or not provenance.get('model_resource'):
-        raise ValueError('Select a reconstructed TF-IDF result with model provenance')
-    # A reference-specific declaration can identify the exact preprocessing resource.
-    # Any contradictory recorded declaration prevails over a supplied claim.
+    if predicted.uns.get('matrix_semantics') != 'imputed_tfidf':
+        raise ValueError('Select reconstructed TF-IDF signals')
     recorded = reference.uns.get('model_resource')
     explicit = args.get('reference_model_resource_id')
-    if (recorded and explicit and recorded != explicit or
-            (recorded or explicit) != provenance['model_resource'] or
-            reference.uns.get('matrix_semantics') != 'native_tfidf' or
-            reference.uns.get('assembly',provenance['assembly']) != provenance['assembly']):
+    from .sequence_reference import assembly_labels_match
+    assembly = provenance.get('assembly', predicted.uns.get('assembly'))
+    if (not assembly or not assembly_labels_match((reference.uns.get('assembly', assembly), assembly))
+            or reference.uns.get('matrix_semantics') != 'native_tfidf'
+            or not (same_scale(provenance, reference.uns) or
+                    (recorded or explicit) and (recorded or explicit) == provenance.get('model_resource'))):
         raise ValueError('Select reference native TF-IDF with matching model preprocessing and assembly')
+    from .response_evaluation import _measured
     coverage_features = reference.n_vars
     cols = matching_positions(predicted.var_names, reference.var_names, axis='feature')
-    reference = reference[rows, cols]
-    if label and all(isinstance(value, str) and value.strip() for value in reference.obs[label]):
-        metrics = compute_imputation_correlations(reference, predicted, cell_type_key=label, return_summary=False)
-    else:
-        actual, estimated = get_matrix(reference), get_matrix(predicted)
-        metrics = dict(cell_corr=rowwise_pearson(actual, estimated),
-                       feature_corr=rowwise_pearson(actual.T, estimated.T))
-        if label:
-            from epizoo.metrics.correlations import compute_cell_type_correlation
-            labels = reference.obs[label].to_numpy()
-            labeled = np.asarray([isinstance(value, str) and bool(value.strip()) for value in labels])
-            if labeled.any():
-                values = np.full(predicted.n_obs, np.nan, dtype=np.float32)
-                values[labeled] = compute_cell_type_correlation(
-                    x_true=actual[labeled], x_imputed=estimated[labeled], cell_types=labels[labeled])
-                metrics['cell_type_corr'] = values
+    reference = _measured(reference, rows, cols, predicted.var_names, label=label)
+    if args['evaluation'] == 'imputation_distribution':
+        from agent.tools.models.scientific_figures import imputation
+        imputation(reference.X, predicted.X, figure_dir, plot=args.get('plot', True))
+        return dict(coverage, n_features=predicted.n_vars, reference_features=coverage_features)
+    metrics = _correlations(reference, predicted, label)
     if figure_dir is not None:
-        from agent.tools.models.scientific_figures import correlations
+        from agent.tools.models.scientific_figures import table_figure, save
         import pandas as pd
-        correlations(metrics, figure_dir, CORRELATION_TITLES)
         for metric, values in metrics.items():
             feature = metric == 'feature_corr'
             identity = 'ccre_id' if feature else 'cell_id'
@@ -441,7 +496,13 @@ def evaluate(predicted, reference, args, *, figure_dir=None):
                                   'pearson_r': values})
             if metric == 'cell_type_corr':
                 frame['reference_cell_type'] = reference.obs[label].to_numpy()
-            frame.to_csv(figure_dir / (metric.replace('_', '-') + '.tsv'), sep='\t', index=False, na_rep='NA')
+            stem = metric.replace('_', '-')
+            frame.to_csv(figure_dir / (stem + '.tsv'), sep='\t', index=False, na_rep='NA')
+            if args.get('plot', True):
+                with optional_plot(figure_dir):
+                    fig = table_figure(stem, frame)
+                    for suffix in ('.png', '.svg'):
+                        save(fig, figure_dir, stem + suffix)
 
     def summary(values):
         defined = values[np.isfinite(values)]
@@ -454,11 +515,51 @@ def evaluate(predicted, reference, args, *, figure_dir=None):
                 **{key: summary(values) for key, values in metrics.items()})
 
 
-def prepare_pt_reference(predicted, reference, args, checksum, catalog):
-    return _prepare_native_reference(predicted, reference, args, checksum, catalog, pt=True)
+def _correlations(reference, predicted, label):
+    """Use EpiZoo's Pearson kernel on complete profiles in bounded blocks."""
+    import numpy as np
+    from scipy import sparse
+    from epizoo.metrics.correlations import rowwise_pearson
+
+    actual, estimated = reference.X, predicted.X
+
+    def dense(block):
+        return block.toarray() if sparse.issparse(block) else block
+
+    def blocks(count, width):
+        step = max(1, 1_000_000 // width)
+        for start in range(0, count, step):
+            yield slice(start, start + step)
+
+    n, m = predicted.shape
+    # Keep a single bounded block for both orientations on small decoders.
+    if n * m <= 1_000_000:
+        estimated = estimated[:]
+    cells, features = np.empty(n, dtype='f4'), np.empty(m, dtype='f4')
+    metrics = dict(cell_corr=cells, feature_corr=features)
+    groups = [(None, None)]
+    if label:
+        labels = reference.obs[label]
+        groups = labels.groupby(labels, observed=True, sort=False, dropna=False).indices.items()
+        grouped = np.full(n, np.nan, dtype='f4')
+    for name, ids in groups:
+        mean = None
+        if isinstance(name, str) and name.strip():
+            mean = np.asarray(actual[ids].sum(axis=0, dtype='f4')).ravel() / len(ids)
+            metrics['cell_type_corr'] = grouped
+        for rows in blocks(n if ids is None else len(ids), m):
+            idx = rows if ids is None else ids[rows]
+            values = dense(estimated[idx])
+            cells[idx] = rowwise_pearson(dense(actual[idx]), values)
+            if mean is not None:
+                grouped[idx] = rowwise_pearson(values, np.broadcast_to(mean, values.shape))
+    columns = actual.tocsc() if sparse.issparse(actual) else actual
+    for cols in blocks(m, n):
+        features[cols] = rowwise_pearson(dense(columns[:, cols]).T, dense(estimated[:, cols]).T)
+    return metrics
 
 
-def _prepare_native_reference(predicted, reference, args, checksum, catalog, *, pt=False):
+def _prepare_native_reference(predicted, reference, args, checksum, catalog=None, *, pt=False):
     import anndata as ad
     import numpy as np
     from scipy import sparse
@@ -468,11 +569,13 @@ def _prepare_native_reference(predicted, reference, args, checksum, catalog, *, 
     from .cell_representation import OSP_MEASUREMENT
     osp = predicted.uns.get('matrix_semantics') == OSP_MEASUREMENT
     provenance = predicted.uns.get('osp_prediction' if osp else 'pt_prediction' if pt else 'imputation', {})
-    original = not pt and checksum == provenance.get('source_sha256')
+    from .model_inputs import preprocessing_identity, matching_preprocessing_files, pinned_preprocessing, same_scale
+    identity = predicted.uns if pt else provenance
+    identity.update(preprocessing_identity(predicted.uns, provenance))
+    reference.uns.update(preprocessing_identity(reference.uns))
+    original = checksum == provenance.get('source_sha256')
     resource_id = provenance.get('model_resource')
     explicit = args.get('reference_model_resource_id')
-    if explicit and resource_id and explicit != resource_id:
-        raise ValueError('Selected preprocessing resource differs from prediction')
     recorded = reference.uns.get('matrix_semantics')
     declared = args.get('reference_matrix_semantics')
     if recorded == 'unspecified_retained_measurement':
@@ -480,64 +583,83 @@ def _prepare_native_reference(predicted, reference, args, checksum, catalog, *, 
     if recorded and declared and recorded != declared:
         raise ValueError('Declared measurement conflicts with the reference')
     measurement = recorded or declared or (provenance.get('input_measurement') if original else None)
-    expected_assembly = 'hg38' if pt else provenance.get('assembly')
+    from .sequence_reference import assembly_labels_match
+    from agent.tools.data.scatac_reference import species_match
+    expected_assembly = 'hg38' if pt or osp else provenance.get('assembly', predicted.uns.get('assembly'))
+    species = 'human' if pt or osp else provenance.get('species', predicted.uns.get('species'))
+    if species and any('species' in d.uns and not species_match(species, d.uns['species'])
+                       for d in (predicted, reference)):
+        raise ValueError('Measured reference species must match the prediction')
     assembly = reference.uns.get('assembly', args.get('reference_assembly'))
-    if assembly is None and (original or not pt and measurement == 'native_tfidf'
-                             and reference.uns.get('model_resource') == resource_id):
+    matched = not pt and measurement == 'native_tfidf' and same_scale(identity, reference.uns)
+    if assembly is None and (original or not pt and measurement == 'native_tfidf' and (
+            matched or resource_id and reference.uns.get('model_resource') == resource_id)):
         assembly = expected_assembly
-    if not assembly or assembly != expected_assembly or args.get('reference_assembly', assembly) != assembly:
+    if not assembly or not expected_assembly or not assembly_labels_match((
+            assembly, expected_assembly, args.get('reference_assembly', assembly),
+            predicted.uns.get('assembly',expected_assembly), provenance.get('assembly',expected_assembly))):
         raise ValueError('Measured reference assembly must match the prediction')
-    if pt and measurement == 'native_tfidf':
+    assembly = expected_assembly
+    if measurement == 'native_tfidf':
+        if osp and (reference.uns.get('preprocessing', 'epiagent.preprocessing.global_TFIDF') != 'epiagent.preprocessing.global_TFIDF'
+                    or not np.issubdtype(reference.X.dtype, np.floating)):
+            raise ValueError('Native TF-IDF differs from the OSP preprocessing identity')
         reference.uns.update(matrix_semantics=measurement, assembly=assembly)
-        return reference, dict(route='supplied_native_tfidf', source_sha256=checksum), {}
-    if measurement is not None and measurement not in (*MEASUREMENTS, 'native_tfidf'):
+        prepared = dict(route='supplied_native_tfidf', source_sha256=checksum)
+        if not explicit and pt:
+            return reference, prepared, {}
+        if not explicit and matched:
+            prepared.update(frequency_confirmed=True, **{k: provenance[k] for k in
+                ('frequency_sha256','vocabulary_sha256','filter_sha256') if k in provenance})
+            return reference, prepared, {}
+    elif measurement is not None and measurement not in MEASUREMENTS:
         raise ValueError('Select measured accessibility or native TF-IDF')
 
-    entry = catalog.get(resource_id or explicit)
+    from .sequence_prediction import library
+    pinned = pinned_preprocessing(identity)
+    if not pinned and (pt or explicit and resource_id and explicit != resource_id):
+        raise ValueError('Selected preprocessing resource differs from prediction or lacks a shared identity')
+    entry = (catalog or library()).get(explicit or resource_id)
     resource = entry['resource']
-    method, species = ('epiagent', 'human') if pt else (provenance.get('method'), provenance.get('species'))
+    method = 'epiagent' if pt or osp else provenance.get('method')
     if (entry['kind'] != 'representation_model' or method not in ('epiagent', 'epizoo')
-            or (resource['method'], resource['species'], resource['assembly']) != (method, species, assembly)):
+            or resource['method'] != method or not species_match(species, resource['species'])
+            or not assembly_labels_match((resource['assembly'], assembly))):
         raise ValueError('Measured reference preprocessing must match the prediction model, species and assembly')
     roles = ('frequency', 'vocabulary', 'filter') if method == 'epizoo' else ('frequency', 'vocabulary')
     bindings = {role: resource['files'][role] for role in roles}
+    if not matching_preprocessing_files(identity, bindings):
+        raise ValueError('Prediction and reference preprocessing differ')
+    history = None
+    if not osp and not pinned:
+        history = accepted_sources(args['input_path'], 'imputed_accessibility.v1')
     pins = {}
     for role, item in bindings.items():
-        key = role + '_sha256'
-        expected = (predicted.uns if pt else provenance).get(key)
-        if (expected is not None or pt) and item['sha256'] != expected:
-            raise ValueError(f'Prediction and reference preprocessing differ for {role}')
-        checked_file(item['path'], item['sha256'])
-        pins[item['path']] = item['sha256']
+        if history is not None and history.get(item['path']) != item['sha256']:
+            raise ValueError(f'Accepted imputation used different {role} preprocessing')
+        if measurement != 'native_tfidf' or osp and role == 'vocabulary':
+            checked_file(item['path'], item['sha256'])
+            pins[item['path']] = item['sha256']
     preprocessing = {role + '_sha256': item['sha256'] for role, item in bindings.items()}
 
     if measurement == 'native_tfidf':
+        if pt:
+            return reference, prepared, {}
+        if (not same_scale(preprocessing, reference.uns)
+                and reference.uns.get('model_resource', entry['id'] if osp else None) != entry['id']):
+            raise ValueError('Select native TF-IDF with matching recorded preprocessing')
         if osp:
             from agent.tools.data.model_ccre_matrix import _vocabulary
-            if (reference.uns.get('model_resource', entry['id']) != entry['id']
-                    or any(reference.uns.get(key, expected) != expected for key, expected in preprocessing.items())
-                    or reference.uns.get('preprocessing', 'epiagent.preprocessing.global_TFIDF') != 'epiagent.preprocessing.global_TFIDF'
-                    or not np.issubdtype(reference.X.dtype, np.floating)
-                    or not predicted.var_names.equals(_vocabulary(bindings['vocabulary']['path'])[1])):
+            if not predicted.var_names.equals(_vocabulary(bindings['vocabulary']['path'])[1]):
                 raise ValueError('Native TF-IDF differs from the OSP preprocessing identity')
-            frequency_confirmed = 'frequency_sha256' in reference.uns
-            reference.uns.update(matrix_semantics=measurement, assembly=assembly)
-            return reference, dict(route='supplied_native_tfidf', source_sha256=checksum, model_resource=entry['id'],
-                frequency_confirmed=frequency_confirmed, **preprocessing), pins
-        if (recorded != 'native_tfidf' or reference.uns.get('model_resource') != entry['id']
-                or any(reference.uns.get(key, expected) != expected for key, expected in preprocessing.items())):
-            raise ValueError('Select native TF-IDF with matching recorded preprocessing')
-        if reference.isbacked:
-            reference = reference.to_memory()
-        values = reference.X
-        values = values.data if sparse.issparse(values) else values
-        if values is None or not np.isfinite(values).all() or (values < 0).any():
-            raise ValueError('Measured native TF-IDF must be finite and nonnegative')
-        return reference, dict(route='supplied_native_tfidf', source_sha256=checksum,
-                               model_resource=entry['id'], **preprocessing), pins
+            prepared['frequency_confirmed'] = 'frequency_sha256' in reference.uns
+        elif recorded != 'native_tfidf':
+            raise ValueError('Select recorded native TF-IDF')
+        return reference, dict(prepared, model_resource=entry['id'], **preprocessing), pins
 
     matrix, route, path, pin = measured_input(args['reference_path'], checksum, bindings['vocabulary'],
-        context=current(), assembly=assembly, reference_assembly=resource['assembly'], declared_measurement=measurement)
+        context=current(), assembly=resource['assembly'], reference_assembly=resource['assembly'],
+        declared_measurement=measurement, original=reference)
     counts = sparse.csr_matrix(matrix.X, dtype=np.float32)
     if not np.isfinite(counts.data).all() or (counts.data < 0).any():
         raise ValueError('Measured accessibility must be finite and nonnegative')
@@ -571,7 +693,8 @@ def _execute(args, execution_identity):
     correspondence = args['evaluation'] == 'label_correspondence'
     stages = args.get('stage_sources', {}) if correspondence else {}
     paths.update(source['path'] for source in stages.values())
-    if classification and args.get('coordinates_path'):
+    if (args['evaluation'] in ('classification', 'perturbation_response') and args.get('plot', True)
+            and args.get('plot_umap', True) and args.get('coordinates_path')):
         paths.add(args['coordinates_path'])
     before = snapshots(paths)
     sources = file_pins(paths)
@@ -579,8 +702,12 @@ def _execute(args, execution_identity):
         checksums = {pin['path']: pin['sha256'] for pin in sources}
         if any(checksums[source['path']] != source['sha256'] for source in stages.values()):
             raise ValueError('Selected categorical stage source changed.')
-    backed = 'r' if args['evaluation'] == 'perturbation_response' else None
-    if classification:
+    mode = args['evaluation']
+    if mode == 'class_probability':
+        from agent.tools.models.scientific_figures import probability
+        scores = probability(args['input_path'], args.get('probability_slot'), root, plot=args.get('plot', True))
+        n_cells = scores['n_cells']
+    elif classification:
         from .annotation_evaluation import aligned_observations, evaluate_frames, resolve_fields
         resolved = resolve_fields(args)
         data, roles, reference_cells = aligned_observations(resolved)
@@ -598,7 +725,7 @@ def _execute(args, execution_identity):
         n_cells = flow['n_cells']
         scores = dict(n_cells=n_cells, n_stages=len(flow['stages']))
     else:
-        scores, n_cells, sources = _evaluate_matrices(args, root, sources, paths, backed)
+        scores, n_cells, sources = _evaluate_matrices(args, root, sources, paths)
     write(root/'metrics.json',scores)
     output = dict(status='success',evaluation=args['evaluation'],n_cells=n_cells)
     manifest = dict(arguments=args,result=output,sources=sources,files=file_pins(root.iterdir()),
@@ -607,10 +734,12 @@ def _execute(args, execution_identity):
         manifest['has_umap'] = 'umap' in scores
     if args['evaluation'] == 'imputation':
         manifest['imputation_metrics'] = [metric for metric in CORRELATION_TITLES if metric in scores]
-    if scores.get('response_model') == 'OSP':
-        manifest.update(response_model='OSP', has_measured_da=(root/'da_ccres.tsv.gz').exists(),
-                        has_direction=(root/'osp-direction.png').exists(), has_states=(root/'osp-states.png').exists())
-    elif backed:
+    if mode == 'response_summary':
+        manifest['response_model'] = scores['response_model']
+    elif scores.get('response_model') == 'OSP':
+        manifest.update(response_model='OSP', has_means=True, has_measured_da=(root/'da_ccres.tsv.gz').exists(),
+                        has_direction=any(row['combined'] is not None for row in scores['direction_accuracy'].values()))
+    elif mode == 'perturbation_response':
         manifest['has_comparisons'] = (root/'pt-comparisons.tsv').exists()
         manifest['has_measured_da'] = (root/'pt-da.tsv.gz').exists()
     unchanged(before)
@@ -621,64 +750,70 @@ def _execute(args, execution_identity):
     return publication.verify_publication(path,expected_sha256=checksum)
 
 
-def _evaluate_matrices(args, root, sources, paths, backed):
+def _signals(handle):
+    """Keep X backed and skip unrelated embeddings, graphs, layers and raw matrices."""
     import anndata as ad
+    from anndata.io import read_elem
+    from .peak_h5ad import inspect, metadata_item
+    keys = [k for k in ('obs', 'var', 'uns', 'X') if metadata_item(handle, k) is not None]
+    inspect(handle, require_matrix=False, metadata_paths=keys, storage_only=True)
+    return ad.AnnData(filename=handle, **{k: read_elem(handle[k]) for k in keys if k != 'X'})
+
+
+def _evaluate_matrices(args, root, sources, paths):
+    import h5py
     from contextlib import ExitStack
     with ExitStack() as files:
-        predicted = ad.read_h5ad(args['input_path'], backed=backed)
-        if backed:
-            files.callback(predicted.file.close)
-        reference = ad.read_h5ad(args['reference_path'], backed='r')
-        files.callback(reference.file.close)
-        checksum = next(row['sha256'] for row in sources if row['path'] == args['reference_path'])
-        from .sequence_prediction import library
-        catalog = library()
-        if not backed and current() is not None:
-            path = args['input_path']
-            accepted = [item['record'] for item in current().accepted.values()
-                        if item['record']['artifact_contract'] == 'imputed_accessibility.v1'
-                        and any(pin['path'] == path for pin in item['record']['files'])]
-            if accepted:
-                source = next(pin for pin in sources if pin['path'] == path)
-                if not all(source in item['files'] for item in accepted):
-                    raise ValueError('Reconstructed reference operand changed after acceptance')
-                pins = {pin['path']: pin['sha256'] for item in accepted for pin in item['historical_sources']}
-                model = catalog.get(predicted.uns['imputation']['model_resource'])['resource']
-                for role in ('vocabulary', 'frequency', *(['filter'] if model['method'] == 'epizoo' else [])):
-                    resource = model['files'][role]
-                    if pins.get(resource['path']) != resource['sha256']:
-                        raise ValueError(f'Accepted imputation used different {role} preprocessing')
-        from .cell_representation import OSP_MEASUREMENT
-        if backed and predicted.uns.get('matrix_semantics') == OSP_MEASUREMENT:
+        mode = args['evaluation']
+        response = mode in ('perturbation_response', 'response_summary')
+        handle = files.enter_context(h5py.File(args['input_path']))
+        predicted = _signals(handle)
+        semantics = predicted.uns.get('matrix_semantics')
+        if response and semantics not in ('pt_predicted_tfidf','osp_predicted_tfidf'):
+            raise ValueError('Select PT or OSP response predictions.')
+        if not response and semantics != 'imputed_tfidf':
+            raise ValueError('Select reconstructed TF-IDF signals')
+        pt = semantics == 'pt_predicted_tfidf'
+        reference = preparation = None
+        pins = {}
+        if args.get('reference_path'):
+            measured = files.enter_context(h5py.File(args['reference_path']))
+            reference = _signals(measured)
+            checksum = next(row['sha256'] for row in sources if row['path'] == args['reference_path'])
+            reference, preparation, pins = _prepare_native_reference(predicted, reference, args, checksum, pt=pt)
+        if mode == 'response_summary':
+            from agent.tools.models.response_summary import summarize
+            scores = summarize(predicted, reference, args, root, preparation)
+        elif response and not pt:
             from .response_evaluation import evaluate_osp
             from agent.tools.training_progress import phase
             phase('preparing_data')
-            reference, preparation, pins = _prepare_native_reference(predicted, reference, args, checksum, catalog)
-            pins.update((row['path'], row['sha256']) for row in sources)
-            scores = evaluate_osp(predicted, reference, args, root, preparation, pins)
+            scores = evaluate_osp(predicted, reference, args, root, preparation)
             phase('verifying_publication')
-        elif backed:
+        elif pt:
+            from .sequence_prediction import library
             from .perturbation_panel import hgnc_resource, vocabulary
             from .response_evaluation import evaluate_populations
             expected = predicted.uns.get('pt_prediction', {}).get('hgnc_sha256')
-            hgnc = hgnc_resource(catalog, expected=expected)
-            reference, preparation, pins = prepare_pt_reference(predicted, reference, args, checksum, catalog)
+            hgnc = hgnc_resource(library(), expected=expected)
             pins[hgnc['path']] = hgnc['sha256']
             scores = evaluate_populations(predicted, reference, args, root, vocab=vocabulary(hgnc['path']))
-            if not (root/'pt-comparisons.tsv').exists():
-                import pandas as pd
-                from .pt_comparisons import comparison_table
-                comparison_table(scores, pd.DataFrame()).to_csv(root/'pt-comparisons.tsv', sep='\t', index=False)
             scores.update(reference_preparation=preparation, hgnc_sha256=hgnc['sha256'],
                           vocabulary_sha256=reference.uns['vocabulary_sha256'],
                           frequency_sha256=reference.uns['frequency_sha256'])
         else:
-            label = _reference_label(args['reference_path'], args.get('reference_label'))
-            reference, preparation, pins = _prepare_native_reference(predicted, reference, args, checksum, catalog)
+            label = args.get('reference_label') if mode == 'imputation' else None
+            if mode == 'imputation' and not label:
+                label = _reference_label(measured, None, frame=reference.obs)
             scores = evaluate(predicted, reference, dict(args, reference_label=label), figure_dir=root)
             scores['reference_preparation'] = preparation
             if label:
                 scores['reference_label'] = label
+        if mode == 'perturbation_response' and args.get('plot', True) and args.get('plot_umap', True):
+            from . import response_projection as projection
+            checksum = next(row['sha256'] for row in sources if row['path'] == args['input_path'])
+            with optional_plot(root):
+                projection.evaluation_layout(handle, predicted, pt, checksum, args, root)
         sources = sorted([*sources, *file_pins(set(pins) - paths)], key=lambda row: row['path'])
         if any(row['path'] in pins and pins[row['path']] != row['sha256'] for row in sources):
             raise ValueError('Evaluation reference resource changed')

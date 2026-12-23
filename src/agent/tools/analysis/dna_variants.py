@@ -612,7 +612,7 @@ def _store(root, prepared, scores, cells, populations, umap, provenance, predict
 def _execute(args, identity):
     import inspect
     from agent.tools.models import epizoo_sequence
-    from .dna_variant_figures import render
+    from . import dna_variant_figures
 
     start = monotonic()
     bound = inspect.signature(score_dna_variants).bind(**args)
@@ -623,7 +623,7 @@ def _execute(args, identity):
     if any(root.iterdir()):
         raise ValueError('Variant scoring requires an empty result directory.')
     if options['plot_source_path']:
-        return _replot(root, args, options, identity, start, render)
+        return _replot(root, args, options, identity, start)
     catalog = library()
     entries = catalog.entries()
     training = representation._external(representation.EMBED,options)
@@ -703,8 +703,11 @@ def _execute(args, identity):
                           maf_deduplication=bool(options['maf_deduplication']),
                           maf_cancer_type=options['maf_cancer_type'])
     rows = _store(root, prepared, scores, cells, populations, umap, provenance, options['return_predictions'], cancer_ids)
-    render(root, options)
-    matched_inputs = {match['input_index'] for match in prepared['scored_candidates']}
+    matches = prepared['scored_candidates']
+    if matches:
+        displayed = dna_variant_figures.figure_match(options, matches)
+        dna_variant_figures.render(root, options, matches, rows, scores[displayed-1]['metrics']['point'], umap)
+    matched_inputs = {match['input_index'] for match in matches}
     fields = dict(status='success' if scores else 'no_scored_variants', n_variants=len(records),
         n_matches=len(scores), n_unscored=len(records) - len(matched_inputs), n_cells=len(cells),
         summary=dict(populations={label: len(value) for label, value in populations.items()},
@@ -733,7 +736,8 @@ def _publish(root, args, identity, start, provenance, sources, fields):
     return publication.verify_publication(path, expected_sha256=sha)
 
 
-def _replot(root, args, options, identity, start, render):
+def _replot(root, args, options, identity, start):
+    from . import dna_variant_figures
     import shutil
 
     path, sha = options['plot_source_path'], options['plot_source_sha256']
@@ -765,7 +769,17 @@ def _replot(root, args, options, identity, start, render):
         else:
             shutil.copyfile(row['path'], root/name)
     figure = {key: args.get(key, previous['provenance'].get(key, options[key])) for key in PLOT_PARAMETERS}
-    render(root, figure)
+    import h5py
+    import json
+    import pandas as pd
+    matches = json.loads((root/'variant-evidence.json').read_text(encoding='utf-8'))['scored_candidates']
+    if matches:
+        rows = pd.read_csv(root/'variant-effects.tsv.gz', sep='\t', dtype={'population': str}, keep_default_na=False)
+        displayed = dna_variant_figures.figure_match(figure, matches)
+        with h5py.File(root/'cell-effects.h5') as data:
+            point = data[f'matches/{displayed}/point'][:]
+            umap = data['X_umap'][:] if 'X_umap' in data else None
+        dna_variant_figures.render(root, figure, matches, rows, point, umap)
     unchanged(before)
     return _publish(root, args, identity, start,
                     dict(previous['provenance'], **figure, figure_source_sha256=sha, ranking_metric=RANKING_METRIC),

@@ -15,12 +15,13 @@ TRAINING_FUNCTIONS = {
                'train.EpiZooSeqTrainer.train', 'train.EpiZooCancerTrainer.train'},
 }
 _INFERENCE_PHASES = {'inference', 'embedding_inference', 'classification_inference', 'signal_reconstruction',
-                     'resting_embeddings', 'conditional_response', 'stimulated_embeddings'}
+                     'resting_embeddings', 'conditional_response', 'stimulated_embeddings',
+                     'pretrained_embeddings', 'integrated_embeddings'}
 _PHASES = _INFERENCE_PHASES | {'preparing_data', 'loading_model', 'preparing_ot', 'training', 'validation', 'iterations_complete',
                               'saving_checkpoint', 'joint_states', 'response_metrics',
                               'prediction_summary', 'verifying_publication', 'saving_result'}
 _EMBEDDING = 'extract_cell_embeddings'
-_INFERENCE = frozenset((_EMBEDDING, 'predict_cell_types', 'impute_accessibility'))
+_INFERENCE = frozenset((_EMBEDDING, 'predict_cell_types', 'impute_accessibility', 'infer_reference_embeddings', 'map_query_data'))
 
 
 def native_ot(package, function):
@@ -34,7 +35,7 @@ def target(tool, args):
     if tool == 'evaluate_cell_predictions':
         return args.get('evaluation') == 'perturbation_response'
     return tool in _INFERENCE or tool in ('posttrain_epizoo_model','fine_tune_foundation_model', 'train_cell_type_classifier', 'train_imputation_model',
-                    'integrate_reference_data', 'train_rdi_model', 'infer_reference_embeddings', 'train_osp_model', 'predict_osp_response', 'predict_pt_response',
+                    'integrate_reference_data', 'train_rdi_model', 'train_osp_model', 'predict_osp_response', 'predict_pt_response',
                     'build_cell_state_reference', 'evaluate_ccre_knockout', 'train_pt_model', 'train_regulatory_sequence_model')
 
 
@@ -117,7 +118,8 @@ def _set_phase(value, name):
                 evidence.setdefault(key, item)
     except (OSError, ValueError, KeyError):
         obs = {}
-    if name in ('preparing_ot', 'training', 'joint_states', 'response_metrics', 'prediction_summary'):
+    if name in ('preparing_ot', 'training', 'response_metrics') or obs.get('phase') in (
+            'pretrained_embeddings', 'integrated_embeddings', 'resting_embeddings', 'conditional_response'):
         obs = {}
     _write(value, dict(obs, phase=name))
 

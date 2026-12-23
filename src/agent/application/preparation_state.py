@@ -611,6 +611,8 @@ def question_text(requirement, language=None):
     if name in ('motif_clusters', 'motif_species', 'motif_category', 'primary_groups', 'second_groups'):
         return message(language, 'preparation.motifOperand', label=label)
     if requirement.get('applicability', {}).get('multiple_selection'):
+        if applicability.get('selection_options'):
+            return message(language, 'preparation.selectOneOrMoreLabel', label=label)
         if requirement.get('tool_name') == 'score_dna_variants' and name == 'groups':
             return message(language, 'preparation.referenceGroups')
         if requirement.get('tool_name') in ('interpret_regulatory_sequences', 'annotate_regulatory_motifs'):
@@ -732,6 +734,8 @@ def displayed_answers(interaction, preceding, language=None):
             value = legacy_enum_label(requirement, value, language)
         applicability = requirement.get('applicability', {})
         options = applicability.get('multiple_selection') or applicability.get('selection_builder', {}).get('items')
+        if applicability.get('selection_options'):
+            value = _selected_values(value, options)
         if options and isinstance(value, (tuple, list)):
             captions = {(type(row['value']), row['value']): row.get('confirmation_label', row['label'])
                         for row in options}
@@ -831,6 +835,17 @@ def answer_question(interactions, interaction, *, values, interpreted=False):
     return record_answers(previous, interaction, values, provenance='interpreted_resource' if interpreted else 'exact_submission')
 
 
+def _selected_values(value, rows):
+    # Preserve the submitted text or array in the ledger. Use canonical
+    # choices only when validating the offer and showing the saved answer.
+    names = {row['value'].casefold(): row['value'] for row in rows}
+    if isinstance(value, str):
+        value = value.split(',')
+    if isinstance(value, (list, tuple)):
+        return [names.get(v.strip().casefold()) if isinstance(v, str) else None for v in value]
+    return value
+
+
 def validate_choice(selected_requirement, selected, value):
     if selected_requirement['kind'] in ('resource','scope','input_role','input_resource','declaration') or selected_requirement.get('choices'):
         index = int(selected['handle'].rsplit('.', 1)[1])
@@ -842,6 +857,8 @@ def validate_choice(selected_requirement, selected, value):
     applicability = selected_requirement.get('applicability', {})
     value = _serialize(value)
     if rows := applicability.get('multiple_selection'):
+        if applicability.get('selection_options'):
+            value = _selected_values(value, rows)
         if not isinstance(value, list) or not value or any(type(item) not in (str, int, float, bool) for item in value):
             raise SessionConflictError('Select exact, distinct offered options.')
         identities = {(type(item), item) for item in value}

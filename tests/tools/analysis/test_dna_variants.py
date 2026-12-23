@@ -108,3 +108,24 @@ def test_variant_model_uses_qualified_assembly_equivalence():
     assert resolve('index') == resource
     with pytest.raises(ScientificDiagnostic):
         resolve('different')
+
+
+def test_variant_figures_use_existing_ordered_effects(tmp_path, monkeypatch):
+    import numpy as np
+    from agent.tools.analysis import dna_variant_figures as figures
+    saved = {}
+    monkeypatch.setattr(figures, 'save_figure', lambda fig, path, **kwargs: saved.update({path.stem: fig}))
+    matches = [dict(id='variant', ccre='chr1:1-5', ref_sequence='AACGT', alt_sequence='AATGT', offset=2)]
+    rows = [dict(rank=1, population='001', match=1, signed_mean_local_log2_fold_change=-.2,
+                 directional_loa=.2, chrom='chr1', pos=3)]
+    xy = np.array([[3., 2.], [1., 4.]])
+    point = np.array([-.35, .1])
+    options = dict(figure_match=1, figure_limit=3)
+    assert figures.figure_match(options, matches) == 1
+    figures.render(tmp_path, options, matches, rows, point, xy)
+    assert set(saved) == {'sequence', 'ranking', 'genomic', 'cells'}
+    scatter = saved['cells'].axes[0].collections[0]
+    np.testing.assert_array_equal(scatter.get_offsets(), xy)
+    np.testing.assert_array_equal(scatter.get_array(), point)
+    assert '001' in saved['ranking'].axes[1].get_yticklabels()[0].get_text()
+    assert saved['ranking'].axes[1].patches[0].get_width() == .2

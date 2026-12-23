@@ -1472,5 +1472,19 @@
   "preparation.classifierLearningRate": "Classifier learning rate",
   "preparation.inferenceBatchSize": "Inference batch size",
   "preparation.referenceBatches": "Reference batch grouping",
-  "preparation.fileBatches": "One batch per input file"
+  "preparation.fileBatches": "One batch per input file",
+  "progress.pretrainedEmbeddings": "Computing pretrained embeddings",
+  "progress.integratedEmbeddings": "Computing integrated embeddings",
+  "results.referenceBoth": "EpiAgent reference embeddings · integrated and pretrained",
+  "results.referenceIntegrated": "Integrated EpiAgent reference embeddings",
+  "summary.field.modelSource": "Model source",
+  "summary.value.modelSource.external": "Supplied checkpoint",
+  "preparation.integrationMetrics": "analyses",
+  "preparation.integrationRepresentations": "representations",
+  "preparation.integratedEmbedding": "Integrated embeddings",
+  "preparation.zeroShotEmbedding": "Pretrained embeddings",
+  "preparation.homogeneity": "Homogeneity",
+  "error.plannerOutput": "The plan does not match the requested analysis or outputs. Specify the operation and results to keep.",
+  "error.plannedFigure": "The planned outputs cannot provide this plot. Check the selected embeddings and coloring fields.",
+  "preparation.transferLabels": "Transfer reference labels"
 }

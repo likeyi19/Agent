@@ -11,7 +11,7 @@ from agent.tools.analysis import cell_representation as rep
 from agent.tools.models import epiagent, epiagent_rdi, epizoo, epizoox
 from agent.tools._file_identity import file_sha256
 from agent.orchestration.scientific_inputs import ScientificInputRequired
-from test_epiagent_rdi import controlled_reference
+from test_epiagent_rdi import controlled_reference, forbid_weights
 
 
 def attached(path, role='weights'):
@@ -53,7 +53,23 @@ def test_attached_rdi_native_inference_and_query(tmp_path, monkeypatch):
         rep._external(rep.RDI_INFER,args)
     assert needed.value.requirements[0].argument == 'model_labels'
     args.update(attached(config,'model_config'))
-    result = rep._execute(rep.RDI_INFER,args,None)
+    from agent.tools import training_progress as progress
+    from agent.tools._cancellation import cancellation_scope, ToolWorkCancelled
+    observations = []
+    write = progress._write
+    def record(identity, observation):
+        observations.append(observation)
+        write(identity, observation)
+    monkeypatch.setattr(progress, '_write', record)
+    with progress.scope(progress.identity('run', 'infer', 1, args['output_dir'])):
+        result = rep._execute(rep.RDI_INFER,args,None)
+    assert [o.get('completed') for o in observations if o['phase']=='integrated_embeddings'] == [0,3,7]
+    assert [o['phase'] for o in observations if 'completed' not in o] == [
+        'preparing_data','loading_model','saving_result','verifying_publication']
+    with progress.scope(progress.identity('run','infer',2,args['output_dir'])):
+        with cancellation_scope(lambda:True), pytest.raises(ToolWorkCancelled):
+            epiagent_rdi._infer(model,data.obs.cell_sentences.tolist(),[0]*7,dict(args,seed=1))
+        assert observations[-1]['completed']==0
     ref = ad.read_h5ad(result['analysis_path'])
     test = TestCellDatasetForRDI(data.obs.cell_sentences.tolist(),max_length=12,is_random=True,
                                 batch_ids=[batches.index(v) for v in data.obs.study])
@@ -110,11 +126,11 @@ def test_trained_model_and_planned_inference(tmp_path, monkeypatch, finish):
         assert training['executed_iterations'] == training['optimizer_updates'] == training['classifier_optimizer_updates'] == 1
         reference = ad.read_h5ad(run.steps[1].result['analysis_path'])
         assert reference.obs_names.equals(data.obs_names)
-        assert {'X_epiagent_rdi', 'X_epiagent_zero_shot'} <= set(reference.obsm)
+        assert 'X_epiagent_rdi' in reference.obsm and 'X_epiagent_zero_shot' not in reference.obsm
     assert run.steps[0].verification.passed and len(run.steps)==2, run.errors
     model = bind_output(store,registry,run.run_id,'train','model')
     assert model.manifest_sha256 == run.steps[0].result['manifest_sha256']
-    assert 'X_epiagent_zero_shot' in ad.read_h5ad(Path(args['output_dir'])/'matching.h5ad').obsm
+    assert 'X_epiagent_initial' in ad.read_h5ad(Path(args['output_dir'])/'matching.h5ad').obsm
     assert not (Path(args['output_dir'])/'reference.h5ad').exists()
 
 
@@ -173,8 +189,25 @@ def test_matching_cache_and_fresh_conversation_round_trip(tmp_path,monkeypatch):
     infer = {k:v for k,v in args.items() if k not in ('steps','warmup_steps','log_steps')}
     original = epiagent_rdi.prepare_sentences
     monkeypatch.setattr(epiagent_rdi,'prepare_sentences',lambda *_:pytest.fail('recomputed matching inputs'))
-    first = rep._execute(rep.RDI_INFER,dict(infer,output_dir=str(tmp_path/'same'),
-        trained_model_path=trained['manifest_path'],trained_model_sha256=trained['manifest_sha256']),None)
+    from agent.tools import training_progress
+    from agent.report.evidence import reference_models
+    from agent.application.result_summary import reference_title
+    log = []
+    with training_progress.scope({'root':str(tmp_path)}), monkeypatch.context() as patch:
+        patch.setattr(training_progress, '_write', lambda _, row: log.append(row))
+        first = rep._execute(rep.RDI_INFER,dict(infer,output_dir=str(tmp_path/'same'),zero_shot=True,
+            batch_size=3, trained_model_path=trained['manifest_path'],trained_model_sha256=trained['manifest_sha256']),None)
+    completed = [row['completed'] for row in log if row['phase'] == 'integrated_embeddings']
+    assert completed[0:2] == [0, 3] and completed[-1] == len(data)
+    assert not any(row['phase'] == 'pretrained_embeddings' for row in log)
+    manifest = json.loads(Path(first['manifest_path']).read_text())
+    roles = reference_models(manifest)
+    assert [item['source'] for item in roles] == ['trained model publication','reused matching embedding']
+    facts = dict(representations=[item['representation'] for item in roles], representation_models=roles)
+    assert reference_title(rep.RDI_INFER, facts) == 'results.referenceBoth'
+    del manifest['reference']['zero_shot_sha256']
+    facts['representation_models'] = reference_models(manifest)
+    assert reference_title(rep.RDI_INFER, facts) != 'results.referenceBoth'
     accepted = ad.read_h5ad(first['analysis_path'])
     assert accepted.uns['epiagent_rdi']['zero_shot_source']=='matching'
     monkeypatch.setattr(epiagent_rdi,'prepare_sentences',original)
@@ -232,7 +265,15 @@ def test_osp_without_training_history(tmp_path,monkeypatch,sidecar):
     assert manifest['provenance']['baseline_unavailable']=='missing_external_tfidf_frequency'
     assert manifest['provenance']['reference_type_relationship']['status']=='unavailable'
     assert not manifest['provenance'].get('parent_optimizer_updates')
-    assert ad.read_h5ad(result['analysis_path']).shape == data.shape
+    fixed = ad.read_h5ad(result['analysis_path'])
+    assert fixed.shape == data.shape
+    assert {'X_epiagent_osp','X_epiagent_resting'} <= set(fixed.obsm)
+    assert [Path(pin['path']).name for pin in manifest['files']] == ['predicted.h5ad']
+    from agent.tools.analysis import prediction_evaluation
+    path.unlink()
+    prediction_evaluation._execute(dict(input_path=result['analysis_path'], evaluation='response_summary',
+                                         output_dir=str(tmp_path/'summary')), None)
+    assert (tmp_path/'summary/osp-signal.png').read_bytes().startswith(b'\x89PNG')
 
 
 def test_sequence_bundle_and_raw_weights_share_model_inputs(tmp_path, monkeypatch):
@@ -553,15 +594,397 @@ def test_installed_annotation_uses_native_defaults_and_declared_order(tmp_path, 
     entry = rep.library().install('representation_model', resource, label='Classifier', version='1',
                                   provenance='Synthetic', usage='Test')
 
+    native = cell_prediction.annotation_result
+
     class ReachedPrediction(Exception):
         pass
 
     def inspect_model(data, model, sentences, classes, *args, **kwargs):
         assert classes == ['B', 'A']
-        assert model.cfg == original.cfg
+        from dataclasses import replace
+        assert model.cfg == replace(original.cfg, use_flash_attn=model.cfg.use_flash_attn)
         torch.testing.assert_close(model.state_dict(), original.state_dict(), rtol=0, atol=0)
-        raise ReachedPrediction
+        if model.cfg.use_flash_attn:
+            raise ReachedPrediction
+        return native(data, model, sentences, classes, *args, **kwargs)
 
     monkeypatch.setattr(cell_prediction, 'annotation_result', inspect_model)
     with pytest.raises(ReachedPrediction):
-        rep._execute(rep.PREDICT, dict(args, model_resource_id=entry['id'], output_dir=str(tmp_path/'predict')), None)
+        rep._execute(rep.PREDICT, dict(args, model_resource_id=entry['id'], output_dir=str(tmp_path/'default')), None)
+    result = rep._execute(rep.PREDICT, dict(args, model_resource_id=entry['id'], use_flash_attn=False,
+                                            output_dir=str(tmp_path/'predict')), None)
+    assert not list((tmp_path/'predict').glob('*.png'))
+    from agent.tools.analysis import prediction_evaluation
+    from agent.tools.models import scientific_figures
+    request = dict(input_path=result['analysis_path'], evaluation='class_probability')
+    def broken_renderer(*args):
+        raise OSError('renderer')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scientific_figures, 'save', broken_renderer)
+        saved = prediction_evaluation._execute(dict(request, output_dir=str(tmp_path/'failed')), None)
+        assert (tmp_path/'failed/probability.tsv').exists() and not (tmp_path/'failed/probability.png').exists()
+        assert file_sha256(saved['metrics_path']) == saved['metrics_sha256']
+    assert file_sha256(result['analysis_path']) == result['analysis_sha256']
+    prediction_evaluation._execute(dict(request, output_dir=str(tmp_path/'plot')), None)
+    assert (tmp_path/'plot/probability.png').read_bytes().startswith(b'\x89PNG')
+
+
+def test_independent_query_inference_fixed_mapping_and_joint(tmp_path, monkeypatch):
+    from epiagent.model import EpiAgent_BC
+    from agent.tools.models import epiagent_qdm as qdm
+    with monkeypatch.context() as setup:
+        data, args = controlled_reference(tmp_path, setup, True)
+        catalog = rep.library()
+    monkeypatch.setattr(rep, 'library', lambda: catalog)
+    arch = dict(num_attention_heads=2, use_flash_attn=False)
+    model = EpiAgent_BC(batch_num=2, vocab_size=11, num_layers=1, embedding_dim=16,
+                        max_rank_embeddings=16, **arch)
+    weights = tmp_path/'encoder.pth'
+    torch.save(model.state_dict(), weights)
+    raw = {k:v for k,v in args.items() if k not in ('batch_label','steps','warmup_steps','log_steps','output_dir')}
+    raw.update(attached(weights), **arch, batch_size=3, max_length=12)
+    reference = rep._execute(rep.RDI_INFER, dict(raw, batch_label='study', model_labels=['B','A'],
+                             output_dir=str(tmp_path/'reference')), None)
+    direct = dict(reference_path=reference['analysis_path'], k=2, reference_label='cell_type')
+    # The explicit reference supplies the encoder settings and default annotation.
+    bare = {k:v for k,v in raw.items() if k not in (*arch, 'max_length', 'batch_size')}
+    paired = rep._execute(rep.QDM, dict(bare, reference_path=direct['reference_path'], k=2,
+                          output_dir=str(tmp_path/'direct')), None)
+    inferred = rep._execute(rep.QDM, dict(raw, query_task='infer', output_dir=str(tmp_path/'inferred')), None)
+    assert not (tmp_path/'inferred'/'neighbors.tsv.gz').exists()
+    query = ad.read_h5ad(inferred['analysis_path'])
+    assert not query.uns['epiagent_qdm']['inference']['batch_ids_supplied']
+    assert not np.array_equal(query.obsm[qdm.QUERY_KEY], ad.read_h5ad(reference['analysis_path']).obsm[qdm.REFERENCE_KEY])
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('Reopened a model, recomputed preprocessing or inferred a stored embedding')
+    for target, name in [(rep, 'library'), (epiagent_rdi,'prepare_sentences'), (epiagent_rdi,'load_model'),
+                         (epiagent,'embed')]:
+        monkeypatch.setattr(target, name, unexpected)
+    weights.unlink()
+    fixed = dict(input_path=inferred['analysis_path'], reference_path=reference['analysis_path'], k=2)
+    mapped = rep._execute(rep.QDM, dict(fixed, reference_label='cell_type', output_dir=str(tmp_path/'mapped')), None)
+    import gzip
+    assert gzip.open(tmp_path/'direct/neighbors.tsv.gz').read() == gzip.open(tmp_path/'mapped/neighbors.tsv.gz').read()
+    expected = ad.read_h5ad(paired['analysis_path'])
+    saved = ad.read_h5ad(mapped['analysis_path'])
+    np.testing.assert_array_equal(saved.obsm[qdm.QUERY_KEY], expected.obsm[qdm.QUERY_KEY])
+    assert saved.obs.equals(expected.obs)
+    no_labels = rep._execute(rep.QDM, dict(fixed, transfer_labels=False, output_dir=str(tmp_path/'only')), None)
+    assert ad.read_h5ad(no_labels['analysis_path']).obs.equals(query.obs)
+    assert not list(tmp_path.rglob('*.png'))
+    from epiagent import utils
+    with monkeypatch.context() as joint_only:
+        joint_only.setattr(utils, 'label_transfer_for_QDM', unexpected)
+        combined = rep._execute(rep.QDM, dict(fixed, input_path=mapped['analysis_path'], query_task='joint',
+                                output_dir=str(tmp_path/'joint')), None)
+    joint = ad.read_h5ad(combined['analysis_path'])
+    assert joint.obs_names.is_unique and joint.X is None
+    assert list(joint.obs.cell_id) == list(data.obs_names)*2
+    assert list(joint.obs.source) == ['reference']*len(data) + ['query']*len(data)
+    for column in qdm.qdm_columns(2).values():
+        assert list(joint.obs[column]) == [*data.obs.cell_type, *saved.obs[column]]
+    # Standalone embedding files need only the scientific links, without a Run or training record.
+    ref = ad.read_h5ad(reference['analysis_path'])
+    for obj, role, name in ((query, 'epiagent_qdm', 'query'), (ref, 'epiagent_rdi', 'ref')):
+        obj.X = None
+        obj.uns[role] = {k:v for k,v in obj.uns[role].items()
+                         if k in ('model_sha256', 'vocabulary_sha256', 'architecture', 'inference')}
+        obj.write_h5ad(tmp_path/(name+'.h5ad'))
+    rep._execute(rep.QDM, dict(input_path=str(tmp_path/'query.h5ad'), reference_path=str(tmp_path/'ref.h5ad'),
+                 k=2, reference_label='cell_type', output_dir=str(tmp_path/'plain')), None)
+    assert gzip.open(tmp_path/'plain/neighbors.tsv.gz').read() == gzip.open(tmp_path/'mapped/neighbors.tsv.gz').read()
+    query.uns['epiagent_qdm']['model_sha256'] = 'c'*64
+    query.write_h5ad(tmp_path/'swapped.h5ad')
+    with pytest.raises(ValueError, match='does not belong'):
+        rep._execute(rep.QDM, dict(fixed, input_path=str(tmp_path/'swapped.h5ad'), output_dir=str(tmp_path/'bad')), None)
+
+
+def test_finetuned_matching_is_not_a_pretrained_baseline(tmp_path, monkeypatch):
+    data, args = controlled_reference(tmp_path, monkeypatch, True)
+    first = rep._execute(rep.RDI_TRAIN, args, None)
+    second = rep._execute(rep.RDI_TRAIN, dict(args, trained_model_path=first['manifest_path'],
+        trained_model_sha256=first['manifest_sha256'], output_dir=str(tmp_path/'restart')), None)
+    initial = ad.read_h5ad(tmp_path/'restart/matching.h5ad')
+    assert initial.uns['epiagent_matching']['checkpoint_sha256'] == first['model_sha256']
+    assert set(initial.obsm) == {'X_epiagent_initial'}
+    infer = {k:v for k,v in args.items() if k not in ('steps','warmup_steps','log_steps','output_dir')}
+    infer.update(trained_model_path=second['manifest_path'], trained_model_sha256=second['manifest_sha256'])
+    monkeypatch.setattr(epiagent_rdi, 'prepare_sentences', lambda *_: pytest.fail('retokenized'))
+    stored = rep._execute(rep.RDI_INFER, dict(infer, output_dir=str(tmp_path/'reference')), None)
+    passes = []
+    monkeypatch.setattr(epiagent, 'load_model', lambda path, *a, **kw: passes.append(Path(path).name))
+    monkeypatch.setattr(epiagent, 'embed', lambda *a, **kw: np.ones((data.n_obs, 5)))
+    monkeypatch.setattr(epiagent_rdi, 'load_model', lambda *a,**kw: pytest.fail('reloaded BC'))
+    del infer['trained_model_path'], infer['trained_model_sha256']
+    extended = rep._execute(rep.RDI_INFER, dict(infer, input_path=stored['analysis_path'], zero_shot=True,
+                            output_dir=str(tmp_path/'both')), None)
+    both = ad.read_h5ad(extended['analysis_path'])
+    assert passes == ['checkpoint']
+    assert both.uns['epiagent_rdi']['zero_shot_sha256'] == file_sha256(tmp_path/'checkpoint')
+    np.testing.assert_array_equal(both.obsm['X_epiagent_rdi'], ad.read_h5ad(stored['analysis_path']).obsm['X_epiagent_rdi'])
+    assert both.obsm['X_epiagent_zero_shot'].shape == (data.n_obs, 5)
+    rep._execute(rep.RDI_INFER, dict(infer, input_path=extended['analysis_path'], zero_shot=True,
+                 output_dir=str(tmp_path/'retained')), None)
+    assert passes == ['checkpoint']
+
+
+@pytest.mark.parametrize('native', [True, False])
+def test_matching_is_an_independent_embedding_input(tmp_path, monkeypatch, native):
+    _, args = controlled_reference(tmp_path, monkeypatch, native)
+    trained = rep._execute(rep.RDI_TRAIN, args, None)
+    matching = Path(args['output_dir'])/'matching.h5ad'
+    options = {k:args[k] for k in ('method','species','assembly','model_resource_id','device')}
+    options.update(input_path=str(matching))
+    options = prepare_registered(rep.EMBED, options)
+    assert options['matrix_semantics'] == 'native_tfidf'
+
+    with monkeypatch.context() as patch:
+        forbid_weights(patch, resolve=True)
+        result = rep._execute(rep.EMBED, dict(options, output_dir=str(tmp_path/'emb')), None)
+        assert [row['path'] for row in json.loads(Path(result['manifest_path']).read_text())['sources']] == [str(matching)]
+        stored = ad.read_h5ad(result['analysis_path'])
+        np.testing.assert_array_equal(stored.obsm['X_epiagent'], ad.read_h5ad(matching).obsm['X_epiagent_initial'])
+    with monkeypatch.context() as patch:
+        calls = []
+        def embed(model, sentences, **kwargs):
+            assert sentences == stored.obs['cell_sentences'].tolist()
+            calls.append(model)
+            return np.ones((len(sentences), 3))
+        patch.setattr(epiagent, 'prepare', lambda *a, **kw: pytest.fail('retokenized'))
+        patch.setattr(epiagent, 'load_model', lambda path, *a, **kw: str(path))
+        patch.setattr(epiagent, 'embed', embed)
+        other = rep._execute(rep.EMBED, dict(options, **attached(Path(trained['model_path'])),
+                                             output_dir=str(tmp_path/'other')), None)
+        assert calls == [trained['model_path']]
+        assert ad.read_h5ad(other['analysis_path']).uns['representation']['checkpoint_sha256'] == trained['model_sha256']
+    matching.unlink()
+    (matching.parent/'matching.tsv').unlink()
+    infer = {k:v for k,v in args.items() if k not in ('steps','warmup_steps','log_steps','output_dir')}
+    result = rep._execute(rep.RDI_INFER, dict(infer, trained_model_path=trained['manifest_path'],
+        trained_model_sha256=trained['manifest_sha256'], output_dir=str(tmp_path/'inference')), None)
+    assert 'X_epiagent_rdi' in ad.read_h5ad(result['analysis_path']).obsm
+
+
+@pytest.mark.parametrize('select_trainer', [False, True])
+def test_add_linked_matching_baseline_without_either_model(tmp_path, monkeypatch, select_trainer):
+    from agent.tools.data.authority_context import VerificationContext, authority_operation
+    _, args = controlled_reference(tmp_path, monkeypatch, False)
+    trained = rep._execute(rep.RDI_TRAIN, args, None)
+    infer = {k:v for k,v in args.items() if k not in ('steps','warmup_steps','log_steps','output_dir')}
+    saved = rep._execute(rep.RDI_INFER, dict(infer, trained_model_path=trained['manifest_path'],
+        trained_model_sha256=trained['manifest_sha256'], output_dir=str(tmp_path/'first')), None)
+    manifest = json.loads(Path(saved['manifest_path']).read_text())
+    context = VerificationContext()
+    context.accepted[saved['manifest_path'], saved['manifest_sha256']] = {
+        'record':dict(resources=dict(manifest_identity=manifest))}
+    if select_trainer:
+        infer.update(trained_model_path=trained['manifest_path'], trained_model_sha256=trained['manifest_sha256'])
+    forbid_weights(monkeypatch, resolve=True)
+    with authority_operation(context):
+        both = rep._execute(rep.RDI_INFER, dict(infer, input_path=saved['analysis_path'], zero_shot=True,
+                            output_dir=str(tmp_path/'extend')), 'test')
+    result = ad.read_h5ad(both['analysis_path'])
+    initial = ad.read_h5ad(Path(args['output_dir'])/'matching.h5ad')
+    np.testing.assert_array_equal(result.obsm['X_epiagent_zero_shot'], initial.obsm['X_epiagent_initial'])
+    assert result.uns['epiagent_rdi']['zero_shot_source'] == 'matching'
+
+
+def _qdm_inputs(tmp_path, monkeypatch):
+    data, args = controlled_reference(tmp_path, monkeypatch, True)
+    data.obs['type2'] = ['other'] * len(data)
+    data.obs['site'] = data.obs['study']
+    data.write_h5ad(args['input_path'])
+    trained = rep._execute(rep.RDI_TRAIN, dict(args, label_column='cell_type'), None)
+    model = dict(trained_model_path=trained['manifest_path'], trained_model_sha256=trained['manifest_sha256'])
+    settings = {k:v for k,v in args.items() if k not in ('steps','warmup_steps','log_steps','output_dir')}
+    settings['batch_label'] = 'site'
+    reference = rep._execute(rep.RDI_INFER, dict(settings, **model, label_column='type2',
+        seed=17, max_length=11, is_random=False, batch_size=3, output_dir=str(tmp_path/'reference')), None)
+    query = dict(input_path=args['input_path'], matrix_semantics='native_tfidf', k=2)
+    return query, reference, model
+
+
+@pytest.mark.parametrize('select_trainer', [False, True])
+def test_extend_effective_reference(tmp_path, monkeypatch, select_trainer):
+    _, ref, trainer = _qdm_inputs(tmp_path, monkeypatch)
+    original = ad.read_h5ad(ref['analysis_path'])
+    before = json.loads(Path(ref['manifest_path']).read_text())['reference']
+    args = dict(input_path=ref['analysis_path'], method='epiagent', species='human', assembly='hg38',
+                model_resource_id='fixture', zero_shot=True, **(trainer if select_trainer else {}))
+    calls = []
+
+    def baseline(model, sentences, **kwargs):
+        assert sentences == original.obs[before['sentence_field']].tolist()
+        calls.append(kwargs)
+        return np.ones((len(sentences), 512))
+
+    def unexpected(*a, **kw):
+        pytest.fail('Recomputed conditioned vectors or reference preparation')
+
+    monkeypatch.setattr(epiagent_rdi, 'load_model', unexpected)
+    monkeypatch.setattr(epiagent_rdi, '_infer', unexpected)
+    monkeypatch.setattr(epiagent_rdi, 'prepare_sentences', unexpected)
+    monkeypatch.setattr(epiagent, 'load_model', lambda path, *a, **kw: calls.append(Path(path).name))
+    monkeypatch.setattr(epiagent, 'embed', baseline)
+    extended = rep._execute(rep.RDI_INFER, dict(args, output_dir=str(tmp_path/'extended')), None)
+    assert calls == ['checkpoint', dict(device='cpu', phase='pretrained_embeddings', batch_size=3,
+                                        max_length=11, is_random=False)]
+    cells = ad.read_h5ad(extended['analysis_path'])
+    result = json.loads(Path(extended['manifest_path']).read_text())['reference']
+    np.testing.assert_array_equal(cells.obsm[epiagent_rdi.INTEGRATED], original.obsm[epiagent_rdi.INTEGRATED])
+    assert result['reused_reference_sha256'] == ref['analysis_sha256']
+    assert result['zero_shot_sha256'] == file_sha256(tmp_path/'checkpoint')
+    for key in ('model_sha256','architecture','batch_label','batch_values','label_column','seed','is_random',
+                'max_length','inference_batch_size','device','matching_sha256','sentence_field'):
+        assert result[key] == before[key]
+        np.testing.assert_equal(cells.uns['epiagent_rdi'][key], original.uns['epiagent_rdi'][key])
+    override = rep._execute(rep.RDI_INFER, dict(args, label_column='cell_type', batch_size=2,
+                            output_dir=str(tmp_path/'override')), None)
+    changed = json.loads(Path(override['manifest_path']).read_text())['reference']
+    assert calls[-1]['batch_size'] == changed['zero_shot_sampling']['batch_size'] == 2
+    assert changed['inference_batch_size'] == 3
+    assert changed['label_column'] == 'cell_type'
+    with pytest.raises(ValueError, match='inference settings'):
+        rep._execute(rep.RDI_INFER, dict(args, seed=0, output_dir=str(tmp_path/'conflict')), None)
+
+
+def test_qdm_manifest_only_annotation(tmp_path, monkeypatch):
+    import h5py
+    write = ad.AnnData.write_h5ad
+
+    def historical(data, path, *a, **kw):
+        write(data, path, *a, **kw)
+        if 'epiagent_rdi' in data.uns:
+            with h5py.File(path, 'r+') as handle:
+                del handle['uns/epiagent_rdi/label_column']
+
+    monkeypatch.setattr(ad.AnnData, 'write_h5ad', historical)
+    query, ref, _ = _qdm_inputs(tmp_path, monkeypatch)
+    assert json.loads(Path(ref['manifest_path']).read_text())['reference']['label_column'] == 'type2'
+    out = rep._execute(rep.QDM, dict(query, trained_model_path=ref['manifest_path'],
+        trained_model_sha256=ref['manifest_sha256'], output_dir=str(tmp_path/'mapped')), None)
+    cells = ad.read_h5ad(out['analysis_path'])
+    assert cells.uns['epiagent_qdm']['reference_label'] == 'type2'
+    for metric in ('L2', 'cosine'):
+        assert set(cells.obs[f'predicted_label_{metric}_k2']) == {'other'}
+
+
+def test_qdm_reference_settings_across_model_routes(tmp_path, monkeypatch):
+    query, ref, model = _qdm_inputs(tmp_path, monkeypatch)
+    folder = tmp_path/'integration'
+    supplied = dict(**attached(folder/'model.pth'), **attached(folder/'training.json','model_config'))
+    separate = dict(model_resource_id='fixture', reference_path=ref['analysis_path'])
+    routes = [dict(trained_model_path=ref['manifest_path'], trained_model_sha256=ref['manifest_sha256']),
+              dict(separate, **model), dict(separate, **supplied)]
+    for i, route in enumerate(routes):
+        for override in (False, True):
+            explicit = dict(reference_label='cell_type', max_length=9, seed=0, batch_size=2, is_random=True) if override else {}
+            out = rep._execute(rep.QDM, dict(query, **route, **explicit, output_dir=str(tmp_path/f'q{i}-{override}')), None)
+            meta = ad.read_h5ad(out['analysis_path']).uns['epiagent_qdm']
+            assert meta['reference_label'] == ('cell_type' if override else 'type2')
+            assert meta['inference'] == dict(device='cpu', batch_ids_supplied=False, seed=0 if override else 17,
+                max_length=9 if override else 11, is_random=override, batch_size=2 if override else 3)
+            assert meta['reference_inference']['seed'] == 17
+
+
+def test_qdm_remap_owned_fields(tmp_path, monkeypatch):
+    query, ref, _ = _qdm_inputs(tmp_path, monkeypatch)
+    first = rep._execute(rep.QDM, dict(query, trained_model_path=ref['manifest_path'],
+        trained_model_sha256=ref['manifest_sha256'], output_dir=str(tmp_path/'first')), None)
+    forbid_weights(monkeypatch)
+    fixed = dict(input_path=first['analysis_path'], reference_path=ref['analysis_path'], k=2)
+    def remap(name, **kwargs):
+        result = rep._execute(rep.QDM, dict(fixed, output_dir=str(tmp_path/name), **kwargs), None)
+        return ad.read_h5ad(result['analysis_path'])
+    second = remap('second', reference_label='cell_type')
+    original = ad.read_h5ad(first['analysis_path'])
+    assert file_sha256(first['analysis_path']) == first['analysis_sha256']
+    for metric in ('L2','cosine'):
+        column = f'predicted_label_{metric}_k2'
+        assert set(original.obs[column]) == {'other'} and 'other' not in set(second.obs[column])
+    assert second.uns['epiagent_qdm']['reference_label'] == 'cell_type'
+    new_ref = ad.read_h5ad(ref['analysis_path'])
+    new_ref.obs['type2'] = 'updated'
+    new_ref.write_h5ad(tmp_path/'updated.h5ad')
+    fixed['reference_path'] = str(tmp_path/'updated.h5ad')
+    updated = remap('another')
+    assert set(updated.obs['predicted_label_L2_k2']) == {'updated'}
+    assert updated.uns['epiagent_qdm']['reference_sha256'] == file_sha256(fixed['reference_path'])
+    fixed['k'] = 3
+    plain = remap('neighbors', transfer_labels=False)
+    assert plain.obs.equals(ad.read_h5ad(query['input_path']).obs)
+    assert plain.uns['epiagent_qdm']['transfer_status'] == 'not requested'
+    plain.obs['predicted_label_L2_k3'] = 'original annotation'
+    plain.write_h5ad(tmp_path/'user.h5ad')
+    fixed['input_path'] = str(tmp_path/'user.h5ad')
+    with pytest.raises(ValueError, match='output fields'):
+        remap('collision', reference_label='cell_type')
+
+
+def test_qdm_qualified_coordinates(tmp_path, monkeypatch):
+    from agent.tools.analysis import sequence_reference
+    query, ref, model = _qdm_inputs(tmp_path, monkeypatch)
+    genome = dict(fasta=dict(sha256='a'*64), fai=dict(sha256='b'*64))
+    entries = [dict(kind='genome', resource=dict(assembly=a, genome=genome, species=dict(taxonomy_id=9606)))
+               for a in ('hg38', 'GRCh38')]
+    monkeypatch.setattr(sequence_reference, 'qualified_genome_entries', lambda:entries)
+    r = ad.read_h5ad(ref['analysis_path'])
+    r.uns['epiagent_rdi'].update(species='NCBITaxon:9606', assembly='GRCh38')
+    r.write_h5ad(tmp_path/'equivalent.h5ad')
+    args = dict(query, **model, reference_path=str(tmp_path/'equivalent.h5ad'), species='Homo sapiens', assembly='GRCh38')
+    source = ad.read_h5ad(query['input_path'])
+    source.uns.update(assembly='hg38', species='9606')
+    source.var['genome'] = 'GRCh38'
+    source.write_h5ad(tmp_path/'qualified.h5ad')
+    args['input_path'] = str(tmp_path/'qualified.h5ad')
+    resolved = prepare_registered(rep.QDM, args)
+    assert (resolved['species'], resolved['assembly']) == ('human', 'hg38')
+    mapped = rep._execute(rep.QDM, dict(args, output_dir=str(tmp_path/'mapped')), None)
+    stored = ad.read_h5ad(mapped['analysis_path'])
+    stored.uns['epiagent_qdm'].update(species='9606', assembly='GRCh38')
+    stored.write_h5ad(tmp_path/'stored.h5ad')
+    fixed = dict(input_path=str(tmp_path/'stored.h5ad'), reference_path=args['reference_path'],
+                 query_task='joint', species='NCBITaxon:9606', assembly='GRCh38')
+    rep._execute(rep.QDM, dict(fixed, output_dir=str(tmp_path/'joint')), None)
+    for key, value in [('species','mouse'), ('assembly','hg19')]:
+        with pytest.raises(ValueError):
+            rep._execute(rep.QDM, dict(fixed, **{key:value}, output_dir=str(tmp_path/key)), None)
+    stored.uns['epiagent_qdm']['species'] = dict(scientific_name='Homo sapiens', taxonomy_id=9606)
+    stored.write_h5ad(fixed['input_path'])
+    rep._execute(rep.QDM, dict(fixed, output_dir=str(tmp_path/'qualified')), None)
+    stored.uns['epiagent_qdm']['species']['taxonomy_id'] = 10090
+    stored.write_h5ad(fixed['input_path'])
+    with pytest.raises(ValueError, match='human'):
+        rep._execute(rep.QDM, dict(fixed, output_dir=str(tmp_path/'wrong-taxon')), None)
+    stored.uns['epiagent_qdm']['species']['taxonomy_id'] = 9606
+    stored.write_h5ad(fixed['input_path'])
+    entries.pop()
+    with pytest.raises(ValueError):
+        rep._execute(rep.QDM, dict(fixed, output_dir=str(tmp_path/'unconfirmed')), None)
+
+
+@pytest.mark.parametrize('known', [True, False])
+def test_conditioned_inference_ignores_unrequested_baseline(tmp_path, monkeypatch, known):
+    data, args = controlled_reference(tmp_path, monkeypatch, True)
+    trained = rep._execute(rep.RDI_TRAIN, args, None)
+    values = np.arange(len(data)*4).reshape(len(data),4)
+    data.obsm[epiagent_rdi.BASELINE] = values
+    if known:
+        data.uns['epiagent_rdi'] = dict(zero_shot_sha256='f'*64, seed=94)
+    data.write_h5ad(tmp_path/'extra.h5ad')
+    infer = {k:v for k,v in args.items() if k not in ('steps','warmup_steps','log_steps','output_dir')}
+    infer.update(input_path=str(tmp_path/'extra.h5ad'), trained_model_path=trained['manifest_path'],
+                 trained_model_sha256=trained['manifest_sha256'])
+    out = rep._execute(rep.RDI_INFER, dict(infer, output_dir=str(tmp_path/'conditioned')), None)
+    cells = ad.read_h5ad(out['analysis_path'])
+    np.testing.assert_array_equal(cells.obsm[epiagent_rdi.BASELINE], values)
+    assert epiagent_rdi.INTEGRATED in cells.obsm
+    link = cells.uns['epiagent_rdi']
+    assert link.get('zero_shot_sha256') == ('f'*64 if known else None)
+    if known:
+        assert link['zero_shot_sampling']['seed'] == 94
+    assert 'zero_shot_source' not in json.loads(Path(out['manifest_path']).read_text())['reference']
+    with pytest.raises(ValueError, match='baseline'):
+        rep._execute(rep.RDI_INFER, dict(infer, zero_shot=True, output_dir=str(tmp_path/'both')), None)

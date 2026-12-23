@@ -235,7 +235,7 @@ def displacement(ref, inputs, labels, a, b, root):
     save(fig, root, 'reference-displacement.png')
 
 
-def distances(frame, labels, root):
+def distances(frame, labels):
     identity = {(l['scenario'], l['random_repeat']): l for l in labels}
     names = []
     fig, (absolute, change) = panels(2, width=4.8, height=max(3.8, 0.65 * len(frame) + 2))
@@ -273,4 +273,4 @@ def distances(frame, labels, root):
     padding = max(0.05 * (right - left), 1e-12)
     change.set_xlim(min(left, -padding), max(right, padding))
     fig.suptitle('Experimental population comparison')
-    save(fig, root, 'distances.png')
+    return fig

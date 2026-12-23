@@ -361,7 +361,7 @@ def execute(values, execution_identity=None):
         return epizoo_sequence.execute(epizoo_sequence.PREDICT_KIND, args, execution_identity)
     if any(args.get(name) is not None for name in (
             'sequence_model_path', 'sequence_model_resource', 'region', 'groups', 'window_size', 'step_size',
-            'max_tokens', 'batch_size', 'device', 'use_amp', 'genome_resource', 'coverage_radius', 'plot')):
+            'max_tokens', 'batch_size', 'device', 'use_amp', 'genome_resource', 'coverage_radius')):
         raise ValueError('The supplied sequence-model settings require EpiZooSeq')
     resource,entry = (external_sequence(args,preparation_model('DHS64','sequence_predictor'))
                       if args.get('weights_path') else resolve_model())
@@ -417,21 +417,24 @@ def execute(values, execution_identity=None):
             dict(assembly=reference['assembly'], fasta_sha256=reference['genome']['fasta']['sha256']),
             sequence_id_policy='Ordinal identity; original headers retained in private records and FASTA. Duplicate headers remain distinct.')
         write(stage / 'metadata.json', metadata)
-        # A bounded useful figure is part of this publication, never fresh science.
-        import matplotlib
-        matplotlib.use('Agg')
-        from matplotlib.figure import Figure
-        fig = Figure(figsize=(max(5, min(16, len(indices)*.3)), min(10, 2+min(len(rows), 30)*.22)))
-        ax = fig.subplots(); plot = ax.imshow(mean[:30], aspect='auto', cmap='viridis')
-        ax.set_yticks(range(min(len(rows),30)), [r['sequence_id'] for r in rows[:30]])
-        ax.set_xticks(range(len(indices)), [labels[i] for i in indices], rotation=90, fontsize=7)
-        ax.set_title(f'DHS64 {head} · {min(len(rows),30)} sequences')
-        fig.colorbar(plot, ax=ax, label=MEASUREMENTS[head]); fig.tight_layout()
-        fig.savefig(stage / 'scores.png', dpi=120)
+        if args.get('plot'):
+            from .figure_fonts import optional_plot
+            with optional_plot(stage):
+                import matplotlib
+                matplotlib.use('Agg')
+                from matplotlib.figure import Figure
+                fig = Figure(figsize=(max(5, min(16, len(indices)*.3)), min(10, 2+min(len(rows), 30)*.22)))
+                ax = fig.subplots(); plot = ax.imshow(mean[:30], aspect='auto', cmap='viridis')
+                ax.set_yticks(range(min(len(rows),30)), [r['sequence_id'] for r in rows[:30]])
+                ax.set_xticks(range(len(indices)), [labels[i] for i in indices], rotation=90, fontsize=7)
+                ax.set_title(f'DHS64 {head} · {min(len(rows),30)} sequences')
+                fig.colorbar(plot, ax=ax, label=MEASUREMENTS[head]); fig.tight_layout()
+                fig.savefig(stage / 'scores.png', dpi=120)
+        summary['n_figures'] = int((stage/'scores.png').exists())
         cancellation_checkpoint()
         if file_pins(r['path'] for r in sources) != sources:
             raise AuthorityError('Sequence or selected scientific resource changed during prediction')
-        names = ('sequence-records.json','sequences.fasta','scores.tsv','predictions.npz','metadata.json','scores.png')
+        names = publication_type(KIND)['names'] + sequence_figure_names(KIND, summary)
         for name in names: os.link(stage / name, root / name)
     return publish(args, execution_identity, KIND, CONTRACT, summary, sources, names,
                    dict(model=entry, reference=reference, runtime=receipt))
@@ -439,7 +442,7 @@ def execute(values, execution_identity=None):
 
 def publication_type(kind):
     if kind in (KIND, EVAL_KIND):
-        names = (('sequence-records.json','sequences.fasta','scores.tsv','predictions.npz','metadata.json','scores.png')
+        names = (('sequence-records.json','sequences.fasta','scores.tsv','predictions.npz','metadata.json')
                  if kind == KIND else ('metrics.json',))
         return dict(contract=CONTRACT if kind == KIND else EVAL_CONTRACT, profile=PROFILE,
                     tool=TOOL if kind == KIND else EVALUATE, names=names,
@@ -459,12 +462,13 @@ def publication_type(kind):
 
 def sequence_figure_names(kind, result):
     from . import epizoo_sequence, sequence_attribution, regulatory_motifs
-    if kind in (epizoo_sequence.PREDICT_KIND, epizoo_sequence.TRACK_KIND):
-        # Earlier predictions always included the accessibility view.
-        count = result.get('n_figures', 1)
+    views = {KIND: 'scores.png', EVAL_KIND: 'evaluation.png', epizoo_sequence.EVAL_KIND: 'evaluation.png',
+             epizoo_sequence.PREDICT_KIND: 'accessibility.png', epizoo_sequence.TRACK_KIND: 'accessibility.png'}
+    if kind in views:
+        count = result.get('n_figures', int(kind != EVAL_KIND))
         if type(count) is not int or count not in (0, 1):
-            raise AuthorityError('Invalid EpiZooSeq figure inventory')
-        return ('accessibility.png',) if count else ()
+            raise AuthorityError('Invalid sequence figure inventory')
+        return (views[kind],) if count else ()
     if kind not in (sequence_attribution.KIND, regulatory_motifs.KIND):
         return ()
     count = result['n_figures']
@@ -497,8 +501,6 @@ def load(path, sha=None):
     if value['profile'] != definition['profile'] or Path(path) != Path(value['arguments']['output_dir']) / 'manifest.json':
         raise AuthorityError('Sequence publication identity differs')
     figures = sequence_figure_names(value['kind'], value['result'])
-    if value['arguments'].get('plot') and not figures:
-        raise AuthorityError('Missing requested sequence prediction figure')
     expected = set(definition['names'] + figures)
     if 'training_summary' not in value['provenance']:
         # Previously accepted training runs carry just the native epoch log.
@@ -618,6 +620,12 @@ def publication_record(context, tool_name, args, output, execution_identity, res
         source_policy='historical_verified_sources.v1', historical_sources=description['historical_sources']))
 
 
+def metric_figure(metrics):
+    from agent.tools.models.scientific_figures import metric_comparison, metric_rows
+    keys = ('rmse', 'mae', 'pearson', 'spearman') if 'rmse' in metrics[0] else ('auroc', 'average_precision', 'brier', 'log_loss')
+    return metric_comparison(metric_rows({row['condition']: row for row in metrics}, keys), bounded=False)
+
+
 def execute_evaluation(values, execution_identity=None):
     args = arguments(values)
     prior, _ = load(args['prediction_manifest_path'], args['prediction_manifest_sha256'])
@@ -678,16 +686,24 @@ def execute_evaluation(values, execution_identity=None):
     root = Path(args['output_dir']); root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()): raise ValueError('Evaluation output already exists')
     write(root / 'metrics.json', summary)
+    if args.get('plot', True):
+        from .figure_fonts import optional_plot
+        with optional_plot(root):
+            from agent.tools.models.scientific_figures import save
+            fig = metric_figure(metrics)
+            if fig is not None:
+                save(fig, root, 'evaluation.png')
+    summary['n_figures'] = int((root/'evaluation.png').exists())
     if file_pins(r['path'] for r in sources) != sources: raise AuthorityError('Evaluation inputs changed')
     cancellation_checkpoint()
-    return publish(args, execution_identity, EVAL_KIND, EVAL_CONTRACT, summary, sources, ('metrics.json',),
+    return publish(args, execution_identity, EVAL_KIND, EVAL_CONTRACT, summary, sources, ('metrics.json', *sequence_figure_names(EVAL_KIND, summary)),
                    dict(prediction_manifest_sha256=args['prediction_manifest_sha256']))
 
 
 def evaluate_regulatory_predictions(prediction_manifest_path, prediction_manifest_sha256,
                                     observations_path, observations_sha256, output_dir,
                                     observed_assembly=None, observed_measurement=None, observed_group_key=None,
-                                    observed_peak_set_key=None, observed_coordinate_system=None, observed_group=None):
+                                    observed_peak_set_key=None, observed_coordinate_system=None, observed_group=None, plot=True):
     return execute_evaluation({k: v for k, v in locals().items() if v is not None})
 
 

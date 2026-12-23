@@ -95,19 +95,23 @@ def experimental_metadata(obs, context):
             for field in dict.fromkeys((*fields, context)) if field in obs}
 
 
+def supervision_genes(value, vocab):
+    from .cell_representation import selected_genes
+    labels = selected_genes(value)
+    genes = selected_symbols(labels, vocab)
+    if len(genes) != len(labels):
+        raise ValueError('Multiple selected labels identify the same perturbation.')
+    return set(genes)
+
+
 def supervision(panel, vocab, *, positive=None, held_out=None, all_genes=False):
     """Resolve declarations independently against one measured, control-free panel."""
-    from .cell_representation import selected_genes
-
     def selection(value):
-        labels = selected_genes(value)
-        genes = selected_symbols(labels, vocab)
-        if len(genes) != len(labels):
-            raise ValueError('Multiple selected labels identify the same perturbation.')
-        missing = set(genes) - panel
+        genes = supervision_genes(value, vocab)
+        missing = genes - panel
         if missing:
             raise ValueError('Unavailable reference perturbations: ' + ', '.join(sorted(missing)))
-        return set(genes)
+        return genes
 
     supervised = selection(positive) if positive is not None else None
     if held_out is not None:

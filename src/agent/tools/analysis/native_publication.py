@@ -11,6 +11,19 @@ from agent.tools._file_identity import pins, snapshot
 from .sequence_prediction import read
 
 
+def accepted_sources(path, contract):
+    """Recover missing scientific identities only from the selected file's accepted record."""
+    context = current()
+    if context is None:
+        return None
+    for accepted in context.accepted.values():
+        record = accepted['record']
+        if record['artifact_contract'] == contract and any(p['path'] == str(path) for p in record['files']):
+            if context.files([path])[0] not in record['files']:
+                raise AuthorityError('Selected scientific result changed after acceptance')
+            return {p['path']: p['sha256'] for p in record['historical_sources']}
+
+
 class NativePublication:
     def __init__(self, *, tool, kind, contract, profile, verifier, files, arguments, outputs,
                  historical_profiles=()):

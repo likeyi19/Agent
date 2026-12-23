@@ -222,6 +222,14 @@ def _numeric_shape(item, *, dense=False):
     return None
 
 
+def reference_batch(handle):
+    path = 'uns/epiagent_rdi/batch_label' if 'uns/epiagent_rdi' in handle else 'uns/epiagent_matching/batch_label'
+    item = metadata_item(handle, path)
+    if isinstance(item, h5py.Dataset) and item.ndim == 0 and h5py.check_string_dtype(item.dtype):
+        inspect(handle, require_matrix=False, metadata_paths=(path,), max_logical_bytes=4096)
+        return item.asstr()[()]
+
+
 def matrix_measurement(handle, slot):
     from anndata.io import read_elem
     layer=slot.removeprefix('layers.')
@@ -276,11 +284,13 @@ def scientific_properties(path, names, *, graph_inputs=()):
         inspect(handle, require_matrix=False, max_logical_bytes=None, storage_only=True)
         n_cells,n_features=(_axis_size(handle,axis) for axis in ('obs','var'))
         if 'n_obs' in names and n_cells is not None:properties['n_obs']=n_cells
+        if 'reference_batch' in names:
+            properties['reference_batch'] = reference_batch(handle)
         if 'representations' in names:
             obsm = metadata_item(handle, 'obsm')
             properties['representations'] = tuple(
                 key for key in obsm
-                if key not in ('fragment_paired', 'fragment_single', 'base_values')
+                if key not in ('fragment_paired', 'fragment_single', 'base_values', 'X_epiagent_rdi_tfidf')
                 and (shape := _numeric_shape(metadata_item(handle, 'obsm/' + key))) is not None
                 and shape[0] == n_cells and shape[1] > 0
             ) if isinstance(obsm, h5py.Group) else ()

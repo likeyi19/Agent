@@ -70,7 +70,7 @@ def tool_specs():
         window_size=number((int,), 'Size of each centered sequence window in bases. Native default 2114.', minimum=1),
         step_size=number((int,), 'Distance between window centers in bases. Native default 100.', minimum=1),
         coverage_radius=number((int,), 'Window contribution radius in bases. Native default is floor(window size / 4).'),
-        plot=argument((bool,), 'Draw the EpiZooSeq heatmap or genomic track only when requested.', scientific_parameter=True),
+        plot=argument((bool,), 'Draw the score heatmap or genomic track only when requested.', scientific_parameter=True),
         use_amp=argument((bool,), 'Native automatic mixed precision for EpiZooSeq.', operand_message='preparation.useAmp', scientific_parameter=True))
     output = argument((str,Path), 'Managed result destination.')
 
@@ -134,6 +134,7 @@ def tool_specs():
         ('observed_group_key', 'Actual field identifying observed H5AD groups. Omit to use its index.'),
         ('observed_peak_set_key', 'Optional field identifying peak sets in the observed H5AD.'),
         ('observed_coordinate_system', 'The observed H5AD coordinate convention.'))}
+    evaluation_options['plot'] = argument((bool,), 'Draw evaluation figures (default true).', scientific_parameter=True)
     evaluate = spec(owner.EVALUATE, owner.evaluate_regulatory_predictions,
         dict(prediction, **observed, output_dir=output), evaluation_options, owner.EVAL_FIELDS,
         [prior, truth, scalar('output_dir',required=True),

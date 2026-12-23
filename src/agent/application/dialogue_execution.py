@@ -259,6 +259,8 @@ def scientific_parameters(registry):
             elif is_exact_string_argument(spec):
                 if list in spec.accepted_types:
                     item['ordered_list'] = True
+                if spec.planning.selection_options:
+                    item['selection_options'] = list(spec.planning.selection_options)
                 item.update(exact_string=True, provenance_role=(spec.planning.provenance_role.value if spec.planning.provenance_role is not None else None))
                 if spec.planning.observation_source is not None:
                     from .local_resources import source_ports
@@ -309,11 +311,23 @@ def _research_intent(interaction, decision):
             delivery.append('visualization')
         for operand, key, role in visualization_operands(drawing):
             handle = operand[key]
+            if role == 'evaluation_plot' and not handle.startswith('source.'):
+                if not set(drawing['views']) <= set(by_handle.get(handle, {}).get('evaluation_views', ())):
+                    raise IntentError('invalid_reference')
             if role == 'qc' and handle not in by_handle:
                 raise IntentError('invalid_reference')
-            if role == 'coordinates' and handle != 'new' and not by_handle.get(handle, {}).get(
-                    'cell_capabilities', {}).get('coordinates'):
-                raise IntentError('invalid_reference')
+            if role == 'coordinates' and handle != 'new':
+                if handle.startswith('source.'):
+                    handle, _, slot = handle.partition(':')
+                    if not any(row['source'] == handle and slot in row.get('axes', {}).get('obsm', {}).get('fields', ())
+                               for row in interaction.snapshot['dialogue'].get('source_fields', ())):
+                        raise IntentError('invalid_reference')
+                elif ':' in handle:
+                    handle, _, slot = handle.partition(':')
+                    if slot not in by_handle.get(handle, {}).get('cell_capabilities', {}).get('coordinate_slots', ()):
+                        raise IntentError('invalid_reference')
+                elif not by_handle.get(handle, {}).get('cell_capabilities', {}).get('coordinates'):
+                    raise IntentError('invalid_reference')
             if handle.startswith('source.'):
                 from .result_reading import _captured_source_binding
                 binding = _captured_source_binding(interaction)
@@ -573,6 +587,7 @@ def _bind_arguments(registry, utterance, inputs, declarations, *, replace_existi
     for declaration, name, specification, parameter in resolved:
         column = specification.planning.observation_source is not None
         if (not isinstance(declaration, ExplicitArgument) and not column and not specification.planning.conversational_count
+                and not specification.planning.selection_options
                 and specification.planning.conversational_choice != isinstance(declaration, ScalarChoiceArgument)):
             raise IntentError('unsupported_intent', diagnostic_reason='parameter_form_mismatch',
                               operand='parameter.form')
@@ -2078,6 +2093,16 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
         annotation_umap = (admitted.get('annotation') or {}).get('generate_umap') is True
         if annotation_umap:
             purposes.extend(p for p in ('visualization_coordinates', 'visualization_labels') if p not in purposes)
+        coordinate_plot = bool(drawing and drawing.get('kind') == 'coordinate_plot')
+        if 'visualization_coordinates' in purposes:
+            from agent.tools.analysis.cell_result import planned_coordinates
+            coordinate_steps = {step.step_id for step in plan.steps if planned_coordinates(
+                step.tool_name, step.arguments, include_tsne=coordinate_plot)}
+            if not coordinate_steps:
+                from agent.orchestration.error_policy import safe_message_for
+                raise PlannerError('PLANNED_FIGURE_UNAVAILABLE', safe_message_for('PLANNED_FIGURE_UNAVAILABLE'),
+                    category=ErrorCategory.INTERNAL_AGENT_ERROR, diagnostic_stage=PlanningDiagnosticStage.OUTPUT_SELECTION,
+                    diagnostic_reason_code='invalid_model_response')
         if purposes:
             item = schema['properties']['outputs']['items']
             item['properties']['use'] = {'type':'array', 'maxItems':len(purposes),
@@ -2122,7 +2147,8 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
             selection_prompt['requested_output_uses'] = purposes
             selection_prompt['instructions'] += (
                 ' Each output use is a list of explicitly requested purposes. Assign every offered purpose '
-                'to exactly one selected output of the actual plan; one output may satisfy several purposes. '
+                'to one selected output. A coordinate plot can select multiple requested layouts in order, '
+                'one per branch, each with visualization_coordinates and the same requested colorings. '
                 'visualization_coordinates identifies the requested newly computed coordinate result; visualization_labels '
                 'identifies the new result supplying the exact categorical field; comparison_result identifies '
                 'the explicitly requested new side of the comparison. Other outputs use=[]. '
@@ -2163,15 +2189,15 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
                     raise IntentError('planning_failed')
                 selections.append(OutputSelection(**item))
             if len({o.name for o in selections}) != len(selections): raise IntentError('planning_failed')
-            if (any(use not in purposes for s in selections for use in selection_uses(s))
-                    or any(sum(purpose in selection_uses(s) for s in selections) != 1 for purpose in purposes)):
+            if any(use not in purposes for s in selections for use in selection_uses(s)):
                 raise IntentError('planning_failed')
-            from agent.tools.analysis.cell_result import planned_coordinates
-            if any('visualization_coordinates' in selection_uses(s)
-                    and not any(p.step_id == s.step_id and planned_coordinates(
-                        p.tool_name, p.arguments, include_tsne=bool(drawing and drawing.get('kind') == 'coordinate_plot'))
-                        for p in plan.steps)
-                    for s in selections):
+            for purpose in purposes:
+                members = [s.step_id for s in selections if purpose in selection_uses(s)]
+                multiple = coordinate_plot and purpose == 'visualization_coordinates'
+                if not members or len(members) != (len(set(members)) if multiple else 1):
+                    raise IntentError('planning_failed')
+            if any('visualization_coordinates' in selection_uses(s) and s.step_id not in coordinate_steps
+                   for s in selections):
                 raise IntentError('planning_failed')
             if annotation_umap and any(
                     ('visualization_coordinates' in selection_uses(s) and s.output_key != 'matrix_path')

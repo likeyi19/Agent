@@ -8,6 +8,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
+from agent.tools._file_identity import snapshots
 
 from agent.report import visualization as v
 
@@ -30,13 +31,14 @@ def test_native_qc_plots_use_saved_values_and_own_profile_populations(tmp_path):
     selected = publication(tmp_path, 'filter', dict(n_fragment=[2000],tsse=[8]), ['obs'],
         parameters=dict(population=dict(stage='native_cell_filter'), effective_native_parameters=dict(min_counts=1000,min_tsse=4)))
     inputs = v._qc_input([('run',s) for s in (selected,measured,lengths,imported)])
-    projection, = v._qc_projection(lambda:inputs)
+    before = snapshots(s['artifact_path'] for s in inputs['sources'])
+    projection, = v._qc_projection(inputs)
     assert projection.data.value['depth'] == [10,100,1000,2000]
     assert projection.data.value['tsse'] == [1,4,None,8]
     assert projection.data.value['selected_cells'] == 1
     assert [(p['slot'],p['n_cells']) for p in projection.data.value['profiles']] == [('TSS_profile',4),('frag_size_distr',6)]
-    bundle = v.build_cell_overlay_visualizations(lambda:inputs,tmp_path/'presentation',
-        publisher=dict(session_id='session',turn_id='question'),kind='qc')
+    bundle = v.build_cell_overlay_visualizations((projection,),tmp_path/'presentation',before,
+        publisher=dict(session_id='session',turn_id='question'))
     manifest = json.loads(Path(bundle['manifest_path']).read_text())
     assert manifest['publisher']['kind']=='interaction'
     assert manifest['figures'][0]['presentation']['thresholds']==dict(min_counts=1000,min_tsse=4)
@@ -52,7 +54,7 @@ def test_qc_absence_and_changed_source_are_not_fabricated(tmp_path):
     step = publication(tmp_path,'depth',dict(n_fragment=[10,20]),['obs.n_fragment'])
     inputs=v._qc_input([('run',step)])
     Path(step.result['matrix_path']).write_bytes(b'changed')
-    with pytest.raises(ValueError):v._qc_projection(lambda:inputs)
+    with pytest.raises(ValueError):v._qc_projection(inputs)
 
 
 def test_qc_profile_after_tsse_stays_in_its_recorded_dependency_chain(tmp_path):

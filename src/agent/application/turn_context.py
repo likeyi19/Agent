@@ -46,8 +46,7 @@ def supplied_input_context(inputs, registry):
 
 def stored_step(sessions, locator):
     locator = OutputLocator(**locator) if isinstance(locator, dict) else locator
-    sessions._validate_locator(locator)
-    state = sessions._application.run_store.load(locator.run_id)
+    state = sessions._validate_locators((locator,))[locator.run_id]
     return next(s for s in state.steps if s.step_id == locator.step_id)
 
 
@@ -202,7 +201,7 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
             legacy_lineage[group['handle']] = previous
         revision = next(r for r in state.revisions if r.revision_id == item['revision_id'])
         names = {m['output_name'] for m in group['members']}
-        from .result_reading import handoff
+        from .result_reading import handoff, EVALUATIONS, evaluation_views
         capability = handoff(sessions._application.run_store, locator.run_id, locator.step_id,
                              include_inherited_coordinates=True)
         observed = [row for row in observation_choices(sessions._application.run_store,
@@ -212,8 +211,11 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
         graphs = [{key: graph[key] for key in ('function', 'neighbors_key', 'representation', 'dimensions', 'metric', 'n_neighbors', 'method', 'random_state')
                    if key in graph and (key != 'dimensions' or graph[key] is None)}
                   for graph in result_parameters.get('graph_inputs', ())]
-        from agent.tools.analysis.categorical import fields
-        observed_fields = []
+        from agent.tools.analysis.categorical import fields, is_label_table
+        from agent.tools.analysis.integration_evaluation import reference_slots
+        from agent.tools.analysis.peak_h5ad import inspect, metadata_item, reference_batch
+        import h5py
+        capabilities = {}
         file = (capability.get('file') or {}).get('path') if capability else None
         collection = next((dict(name=name, ordinal=index)
             for index, (name, port) in enumerate(spec.collection_members(step.result), 1)
@@ -226,16 +228,30 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
                          if member.name == 'dataset' and step.result.get(member.field_name)), None)
         if file:
             try:
-                observed_fields = [name for name in fields(file, include_numeric=True)
-                                   if not _unsafe_fact_value(name)][:32]
+                if is_label_table(file):
+                    columns = fields(file, include_numeric=True)
+                else:
+                    with h5py.File(file, 'r') as handle:
+                        inspect(handle, require_matrix=False, observation_fields=())
+                        columns = fields(handle, include_numeric=True)
+                        if step.tool_name in EVALUATIONS and capability:
+                            from agent.tools.analysis.categorical import layout_slots
+                            slots = [slot for slot in layout_slots(handle) if not _unsafe_fact_value(slot)]
+                            if slots:
+                                capabilities['coordinate_slots'] = slots
+                                capability['coordinates'] = slots[0] if len(slots) == 1 else None
+                        capabilities.update(reference_slots(handle))
+                        if capabilities and (key := reference_batch(handle)) in columns and not _unsafe_fact_value(key):
+                            capabilities['batch_label'] = key
+                observed_fields = [name for name in columns if not _unsafe_fact_value(name)][:32]
+                if observed_fields:
+                    capabilities['obs_fields'] = observed_fields
             except (ValueError, OSError, KeyError):
                 pass
         produced = [slot for slot in step.result.get('result_slots', ())
                     if slot in ('uns.paga', 'obsm.X_diffmap', 'obs.dpt_pseudotime')]
         retained = []
         if capability and capability.get('file') and capability['preserves_cell_identity']:
-            import h5py
-            from agent.tools.analysis.peak_h5ad import metadata_item
             retained_candidates = tuple(dict.fromkeys(
                 slot for _, earlier, _ in analysis_lineage(
                     sessions._application.run_store, locator.run_id, locator.step_id, cell_axis=True)[1:]
@@ -260,11 +276,12 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
             from agent.tools.analysis.sequence_prediction import read
             manifest = read(step.result['manifest_path'], step.result['manifest_sha256'])
             collections = representation.training_collections(manifest['training'])
-        result.append(dict(handle=group['handle'], outputs=[m['handle'] for m in group['members']],
+        views = evaluation_views(step)
+        result.append(dict(handle=group['handle'], **({'evaluation_views': list(views)} if views else {}), outputs=[m['handle'] for m in group['members']],
             canonical_output=item['handle'], tool=step.tool_name, version=item['version'],
             relations=list(item['relations']), uses=['reference'],
             result_contract=spec.result_contract.name,
-            cell_capabilities=({'obs_fields': observed_fields} if observed_fields else {}) if capability is None else dict(
+            cell_capabilities=capabilities if capability is None else dict(capabilities,
                 coordinates=capability['coordinates'],
                 **({'coordinate_method': 't-SNE'} if capability.get('coordinate_method') == 'tl.tsne' else {}),
                 grouping=None if capability['groups'] is None else capability['groups']['field'],
@@ -272,8 +289,7 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
                 **({'coordinate_initialization': initialization} if isinstance(initialization, str) else {}),
                 **({'neighbor_graphs': graphs} if graphs else {}),
                 **({'produced_slots': produced} if produced else {}),
-                **({'retained_slots': retained} if retained else {}),
-                **({'obs_fields': observed_fields} if observed_fields else {})),
+                **({'retained_slots': retained} if retained else {})),
             available_outputs=sorted({o.output_key for o in revision.outputs if o.name in names}),
             **({'collections': collections} if collections else {}),
             parameters=values, **({'observation_choices': observed} if observed else {}),

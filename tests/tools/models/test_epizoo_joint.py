@@ -81,12 +81,13 @@ def test_native_mapping_and_joint_membership(tmp_path, empty):
 
 
 def test_directional_votes_against_independent_reference():
-    from agent.tools.analysis.cross_species_cells import vote_neighbors
+    from agent.tools.analysis.cross_species_cells import centered_unit, vote_neighbors
     rng = np.random.default_rng(31)
     ref,qry = rng.normal(size=(12,5)),rng.normal(size=(7,5))
     labels=np.array(['a','b','b','c']*3)
     for k in (4,20):
-        pred,agree,indices,scores = vote_neighbors(ref,qry,labels,k)
+        pred,agree,indices,scores,usable = vote_neighbors(centered_unit(ref),centered_unit(qry),labels,k)
+        assert usable == len(labels)
         for i,row in enumerate(qry-qry.mean(axis=0)):
             centered = ref-ref.mean(axis=0)
             cosine = [float(np.dot(row,v)/(np.linalg.norm(row)*np.linalg.norm(v))) for v in centered]
@@ -205,7 +206,7 @@ def test_prepare_joint_population_keeps_measurements_and_roles_local(tmp_path):
             prepare(POSTTRAIN, dict(args, **{key: value}), context)
 
 
-def test_transfer_reports_usable_reference_and_evaluated_query(tmp_path):
+def test_transfer_reports_usable_reference_without_evaluating_query(tmp_path):
     import anndata as ad
     from agent.tools.analysis.cross_species_cells import transfer
 
@@ -214,12 +215,99 @@ def test_transfer_reports_usable_reference_and_evaluated_query(tmp_path):
     for role, values in [('anchor', ['A', None, ' ', 'B']), ('partner', ['A', None, 'B'])]:
         groups[role] = ad.AnnData(obs=pd.DataFrame({'annotation': values}, index=[role+str(i) for i in range(len(values))]),
                                   obsm={'X_epizoo': rng.normal(size=(len(values), 3))})
-    result = transfer(ad.concat(groups.values()), groups, tmp_path,
+    data = ad.concat(groups.values())
+    result = transfer(data, groups, tmp_path,
                       dict(direction='bidirectional', k=20, anchor_label='annotation', partner_label='annotation'))
     for ref, query in [('anchor', 'partner'), ('partner', 'anchor')]:
         row = result['directions'][ref+'_to_'+query]
         assert row['reference_cells'] == groups[ref].n_obs
         assert row['query_cells'] == groups[query].n_obs
         assert row['usable_labeled_reference_cells'] == row['effective_k'] == 2
-        assert row['evaluation']['n_cells'] == 2
-        assert 'reference_cells' not in row['evaluation']
+        assert 'evaluation' not in row and 'per_class' not in row
+    assert not list(tmp_path.glob('*.png'))
+
+
+def test_joint_h5ad_transfer_and_separate_directional_evaluation(tmp_path, monkeypatch):
+    import json
+    import anndata as ad
+    from pathlib import Path
+    from agent.tools.analysis import cross_species_cells as cross, prediction_evaluation as ev
+    from agent.tools._file_identity import file_sha256
+
+    args = {}
+    for role, species, assembly, values in [('anchor','human','hg38',['A',None,' ','B']),
+                                             ('partner','mouse','mm10',['a',None,'b'])]:
+        info = dict(dataset_role=role, species=species, assembly=assembly, vocabulary_kind='joint',
+                    joint_members_sha256='a'*64, checkpoint_sha256='b'*64)
+        if role == 'anchor':
+            info['parent_manifest_sha256'] = 'c'*64
+        data = ad.AnnData(obs=pd.DataFrame(dict(annotation=values), index=list('abcd')[:len(values)]),
+                          obsm={'X_epizoo':np.arange(3*len(values)).reshape(-1,3)}, uns={'representation':info})
+        path = tmp_path/(role+'.h5ad')
+        data.write_h5ad(path)
+        args[role+'_path'] = str(path)
+    raw = cross.execute(cross.COMPARE, dict(args,output_dir=str(tmp_path/'raw')), None)
+    cells = ad.read_h5ad(raw['analysis_path'])
+    assert list(cells.obsm) == ['X_epizoo'] and cells.obs_names.is_unique
+    calls = []
+    center = cross.centered_unit
+    def counted(values):
+        calls.append(len(values))
+        return center(values)
+    monkeypatch.setattr(cross, 'centered_unit', counted)
+    result = cross.execute(cross.TRANSFER, dict(args, direction='bidirectional', k=1,
+        anchor_label='annotation', partner_label='annotation', output_dir=str(tmp_path/'votes')), None)
+    assert calls == [4,3]
+    out = Path(result['analysis_path'])
+    assert not list(out.parent.glob('*.png'))
+    assert ad.read_h5ad(out).obs.epizoo_prediction.tolist() == ['a','a','b','b','A','A','B']
+    monkeypatch.setattr(cross, 'vote_neighbors', lambda *_: pytest.fail('repeated transfer'))
+    for query, mapping in [('partner', {'A':'a','B':'b'}), ('anchor', {'a':'A','b':'B'})]:
+        assessed = ev._execute(dict(input_path=str(out),output_dir=str(tmp_path/query),evaluation='classification',
+            query_role=query, prediction_label='epizoo_prediction', reference_label='annotation',
+            label_correspondence=mapping), None)
+        scores = json.loads(Path(assessed['metrics_path']).read_text())
+        assert scores['n_cells'] == scores['n_correct'] == 2
+        assert scores['reference_cells'] == (3 if query == 'partner' else 4)
+        assert (tmp_path/query/'confusion.png').read_bytes().startswith(b'\x89PNG')
+    with pytest.raises(ValueError, match='query role'):
+        ev._execute(dict(input_path=str(out),output_dir=str(tmp_path/'invalid'),evaluation='classification',
+            prediction_label='epizoo_prediction',reference_label='annotation',label_correspondence={'A':'a'}), None)
+    assert file_sha256(out) == result['analysis_sha256']
+    # ARA-5B accepted embeddings recorded the token file in their source pins.
+    from agent.tools.data.authority_context import VerificationContext, authority_operation
+    from agent.tools._file_identity import file_closure
+    from agent.schemas.verification_authority import AuthorityError
+    del data.uns['representation']['joint_members_sha256']
+    data.write_h5ad(path)
+    with pytest.raises(ValueError, match='membership'):
+        cross.execute(cross.COMPARE, dict(args,output_dir=str(tmp_path/'unknown')), None)
+    context = VerificationContext()
+    context.accepted[('published', 'f'*64)] = dict(record=dict(artifact_contract='cell_representation.v1',
+        files=file_closure([path]), historical_sources=[dict(path='/old/joint-members.tsv.gz', sha256='a'*64)]))
+    with authority_operation(context):
+        cross.execute(cross.COMPARE, dict(args,output_dir=str(tmp_path/'mixed')), None)
+        data.obs['annotation'] = ['changed']*3
+        data.write_h5ad(path)
+        with pytest.raises(AuthorityError, match='changed'):
+            cross.execute(cross.COMPARE, dict(args,output_dir=str(tmp_path/'changed')), None)
+    data.uns['representation']['joint_members_sha256'] = 'd'*64
+    data.write_h5ad(path)
+    with pytest.raises(ValueError, match='membership'):
+        cross.execute(cross.COMPARE, dict(args,output_dir=str(tmp_path/'mismatch')), None)
+
+
+def test_explicit_harmony_and_paired_layouts(tmp_path):
+    import anndata as ad
+    from agent.tools.analysis.cross_species_cells import compare
+
+    labels = ['human'] * 32 + ['mouse'] * 32
+    data = ad.AnnData(obs=pd.DataFrame(dict(epizoo_species=labels), index=list(map(str,range(64)))),
+                      obsm={'X_epizoo': np.random.default_rng(7).normal(size=(64, 5))})
+    options = dict(representation='both', seed=4, project=True)
+    result = compare(data, tmp_path, options, {'species': labels})
+    assert result['paired_umap']
+    for key in ('raw', 'harmony'):
+        xy = data.obsm['X_umap_'+key]
+        assert xy.shape == (64,2) and np.isfinite(xy).all()
+    assert (tmp_path/'raw-harmony-species.png').read_bytes().startswith(b'\x89PNG')

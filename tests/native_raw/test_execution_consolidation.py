@@ -148,9 +148,11 @@ def test_native_plan_edit_read_download_and_exact_upstream_reuse(tmp_path, monke
     pins = {p:p.read_bytes() for p in app._application._workspace.run_paths(run.run_id).scientific.rglob('*') if p.is_file()}
     fields = result_parameters(app._application.sessions, 'analysis', revision.revision_id)
     assert any(s['step_id'] == 'clusters' for s in fields['steps'])
-    def forbidden(**kwargs):
-        pytest.fail('Result-scoped parameter edit called a model')
-    model.complete = forbidden
+    def summary_only(*, prompt, response_schema):
+        assert 'dialogue_schema_version' in json.loads(prompt), 'Result edit invoked planning'
+        return json.dumps(dict(support='supported', summary=[], paragraphs=[dict(
+            kind='limitation', text='See the accepted result.', citations=[], comparisons=[])]))
+    model.complete = summary_only
     result = app.submit_turn('analysis', 'edit', '', expected_generation=1, rerun_revision_id=revision.revision_id,
         parameter_overrides=[dict(tool='run_' + package, native_function='tl.leiden', step_id='clusters',
             argument='kwargs', value={'resolution': 1.7})])

@@ -172,6 +172,7 @@ class ArgumentPlanningSemantics:
     conditional_note: str | None = None
     default_when_omitted: object = inspect.Parameter.empty
     conversational_choice: bool = False
+    selection_options: tuple[str, ...] = ()
     planner_choice: bool = False
     conversational_exact_string: bool = False
     conversational_count: bool = False
@@ -1806,6 +1807,7 @@ def _planning_argument(
     artifacts: tuple[ArtifactSemanticKind, ...] = (),
     scientific_parameter: bool = False,
     conversational_choice: bool = False,
+    selection_options: tuple[str, ...] = (),
     planner_choice: bool = False,
     conversational_exact_string: bool = False,
     conversational_count: bool = False,
@@ -1834,6 +1836,7 @@ def _planning_argument(
             accepted_artifact_kinds=artifacts,
             scientific_parameter=scientific_parameter,
             conversational_choice=conversational_choice,
+            selection_options=selection_options,
             planner_choice=planner_choice,
             conversational_exact_string=conversational_exact_string,
             conversational_count=conversational_count,
@@ -2048,6 +2051,12 @@ def build_default_tool_registry() -> ToolRegistry:
             ),
         },
         optional_arguments={
+            "plot": _planning_argument((bool,), "Draw evaluation figures (default true).", source=direct, scientific_parameter=True),
+            "plot_umap": _planning_argument((bool,), "Show clusters and reference on a shared UMAP when available (default true).", source=direct, scientific_parameter=True),
+            **{key: _planning_argument((str,), title, source=direct, scientific_parameter=True)
+               for key, title in (("umap_slot", "Existing UMAP slot"), ("neighbors_key", "Scanpy neighborhood"),
+                                  ("use_rep", "Embedding for UMAP"))},
+            "umap_seed": _planning_argument((int,), "Random seed for new layouts only.", source=direct, scientific_parameter=True),
             "cluster_key": _planning_argument(
                 (str,),
                 "Explicit observation key containing fixed predicted clusters.",
@@ -2155,6 +2164,7 @@ def build_default_tool_registry() -> ToolRegistry:
                     ),
                     accepted_upstream_types=("cluster_key.v1",),
                 ),
+                *(_semantic_argument_port(key, required=False) for key in ("plot", "plot_umap", "umap_seed", "umap_slot", "neighbors_key", "use_rep")),
                 _semantic_argument_port("overwrite", required=False),
             ),
             producer_ports=(

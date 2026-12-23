@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
-from agent.tools.analysis.sequence_reference import coordinates
+from agent.tools.analysis.sequence_reference import assembly_labels_match, coordinates
 
 
 MEASUREMENTS = ('peak_counts', 'fragment_counts', 'binary_accessibility', 'insertion_counts',
@@ -63,7 +63,7 @@ def _vocabulary(vocabulary):
 def prepare_matrix(data, vocabulary, *, assembly, reference_assembly,
                    coordinate_source='feature_names', coordinate_system='zero_based_half_open'):
     """Return the matrix and transformation applied to the selected source."""
-    if assembly != reference_assembly or not assembly:
+    if not assembly or not assembly_labels_match((assembly, reference_assembly)):
         raise ValueError('Source and cCRE reference assemblies must agree')
     if data.X is None:
         raise ValueError('A measured matrix is required')
@@ -117,18 +117,20 @@ def measured_input(path, checksum, vocabulary, *, context, assembly, reference_a
     from agent.tools.analysis.native_matrix import SNAPATAC2
     from agent.tools.analysis.peak_h5ad import matrix_measurement, scientific_properties
 
-    if assembly != reference_assembly:
+    if not assembly_labels_match((assembly, reference_assembly)):
         raise ValueError('Source and model vocabulary assemblies differ')
     path = str(path)
 
     def read_counts():
-        if original is not None:
+        if original is not None and not original.isbacked:
             return original
         if 'X' not in handle:
             raise ValueError('Model preprocessing requires count-like accessibility or source fragments')
         matrix = read_elem(handle['X'])
-        identities = {key: read_elem(handle['uns'][key]) for key in ('frequency_sha256', 'vocabulary_sha256')
-                      if 'uns/' + key in handle}
+        from agent.tools.analysis.model_inputs import preprocessing_identity
+        identities = preprocessing_identity(original.uns if original is not None else {
+            key: read_elem(handle['uns'][key]) for key in ('frequency_sha256', 'vocabulary_sha256', 'resources')
+            if 'uns/' + key in handle})
         return ad.AnnData(matrix, obs=obs, var=var, uns=identities)
 
     with h5py.File(path, 'r') as handle:
@@ -136,7 +138,7 @@ def measured_input(path, checksum, vocabulary, *, context, assembly, reference_a
         # Fragment-only SnapATAC2 inputs have no feature axis before counting.
         var = original.var if original is not None else read_elem(handle['var']) if 'var' in handle else None
         axis = None
-        if 'uns' in handle and 'assembly' in handle['uns'] and read_elem(handle['uns']['assembly']) != assembly:
+        if 'uns/assembly' in handle and not assembly_labels_match((read_elem(handle['uns/assembly']), assembly)):
             raise ValueError('Declared assembly differs from the source')
         # Private count layers already carry their own checked measurement.
         measurement = matrix_measurement(handle, 'X') if count_slot == 'X' else declared_measurement
@@ -146,7 +148,7 @@ def measured_input(path, checksum, vocabulary, *, context, assembly, reference_a
             measurement = None
         measured = (measurement or declared_measurement) in MEASUREMENTS and not (
             measurement and declared_measurement and measurement != declared_measurement)
-        available = original is not None or ('X' in handle and handle['X'].attrs.get('encoding-type') not in ('null', b'null'))
+        available = original is not None and not original.isbacked or ('X' in handle and handle['X'].attrs.get('encoding-type') not in ('null', b'null'))
         if measured and var is not None and available:
             axis = _vocabulary(vocabulary['path'])
             _, names = axis

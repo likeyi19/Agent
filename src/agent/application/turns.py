@@ -438,7 +438,7 @@ def _answer_admitted(sessions, interaction, admitted, model):
         return answer(sessions, sessions_id(sessions), current, model)
     from .scientific_dialogue import answer
     result = answer(sessions, sessions_id(sessions), current, model)
-    _update(sessions, interaction.turn_id, status=('clarification' if result.visualization_options else
+    _update(sessions, interaction.turn_id, status=('clarification' if result.clarification else
             'answered' if result.status in {'answered', 'unsupported'} else 'failed'))
     return result
 
@@ -524,6 +524,9 @@ def _respond_captured(sessions, state, interaction, captured, submission, execut
         source_fields = captured['dialogue'].get('source_fields', ())
         visible['dialogue']['source_fields'] = [dict(source=row['source'], fields=list(row['fields']),
                                                    complete=row['complete']) for row in source_fields]
+        visible['dialogue']['coordinate_slots'] = [
+            row['source'] + ':' + slot for row in source_fields
+            for slot in row.get('axes', {}).get('obsm', {}).get('fields', ())]
         visible['dialogue']['scientific_parameters'] = scientific_parameters(sessions._application.registry)
         visible['dialogue']['capabilities'] = scientific_capabilities(sessions._application.registry)
         if reference_resources is not None and reference_resources.library is not None:
@@ -635,7 +638,8 @@ def _respond_captured(sessions, state, interaction, captured, submission, execut
         if interaction.base_revision_id is None:
             if not (isinstance(decision, (ExecuteCandidate, Clarify, ParameterAnswer, RequestRoles, RoleAnswer, RequestResources, ResourceAnswer))
                     or isinstance(decision, Execute)
-                    or isinstance(decision, Answer) and decision.intent == 'guidance'):
+                    or isinstance(decision, Answer) and (decision.intent == 'guidance'
+                        or decision.scientific.target.output.startswith('source.'))):
                 raise IntentError('unavailable_context')
         if isinstance(decision, (Execute, RequestRoles, RequestResources)):
             from .scientific_guidance import references_candidate

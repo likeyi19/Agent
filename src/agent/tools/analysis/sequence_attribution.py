@@ -427,6 +427,7 @@ def _figures(stage, rows, analyses, arrays):
         relevant = [item for item in analyses if item['sequence_id'] == row['sequence_id']]
         if not relevant:
             continue
+        profiles = {item['id']: profile_arrays(arrays, item['id'], row) for item in relevant}
         batches = [relevant] + [[item] for item in relevant] if len(relevant) > 1 else [relevant]
         for batch in batches:
             start, end = batch[0]['crop']
@@ -436,7 +437,7 @@ def _figures(stage, rows, analyses, arrays):
             axes = fig.subplots(len(batch), 1, sharex=True, sharey=True, squeeze=False)
             limits = []
             for ax, item in zip(axes[:, 0], batch):
-                scores, *coverage = profile_arrays(arrays, item['id'], row)
+                scores, *coverage = profiles[item['id']]
                 scores = scores[start:end]
                 coverage = tuple(mask[start:end] for mask in coverage)
                 plot_profile(ax, row, scores, coverage, start, item['group'] if comparison else 'Signed nucleotide attribution')

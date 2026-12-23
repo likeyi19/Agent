@@ -608,14 +608,8 @@ class MatrixPackage:
         if not requested and properties.get(default_property) is not False:
             return arguments
 
-        roles = properties.get('representation_slots', {})
-        candidates = tuple(
-            key for key in properties.get('representations', ())
-            if roles.get(key) == 'analytical' or (key not in ('X_umap', 'X_tsne', 'spatial')
-                and not key.startswith('X_draw_graph_') and roles.get(key) != 'visualization')
-        )
-        documented = tuple(key for key in candidates if roles.get(key) == 'analytical')
-        candidates = documented or candidates
+        from .cell_result import analytical_representations
+        candidates = analytical_representations(properties)
         if len(candidates) == 1:
             if default == candidates[0] and properties.get(default_property):
                 return arguments

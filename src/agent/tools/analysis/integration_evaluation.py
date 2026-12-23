@@ -15,6 +15,7 @@ from agent.tools._native_process import call
 from agent.tools.data.authority_context import current
 from .categorical import selected_observations
 from .clustering_evaluation import CLUSTER_METRICS, _cluster_scores, _normalized_labels, _software_versions
+from .figure_fonts import optional_plot
 from .native_publication import NativePublication
 from .sequence_prediction import write
 
@@ -22,12 +23,12 @@ TOOL = 'evaluate_reference_integration'
 KIND = 'reference_integration_evaluation'
 CONTRACT = KIND + '.v1'
 VERIFIER = dict(id='agent.' + KIND, compatibility_version='1')
-KEYS = dict(integrated='X_epiagent_rdi', zero_shot='X_epiagent_zero_shot', pca='X_epiagent_rdi_pca')
-TITLES = dict(integrated='Integrated EpiAgent', zero_shot='Zero-shot EpiAgent', pca='PCA')
-METRICS = (*CLUSTER_METRICS, 'kBET', 'iLISI', 'umap')
+KEYS = dict(integrated='X_epiagent_rdi', initial='X_epiagent_initial', zero_shot='X_epiagent_zero_shot', pca='X_epiagent_rdi_pca')
+METRICS = (*CLUSTER_METRICS, 'kBET', 'iLISI')
 DELIVERY_FILES = {
     'metrics.json': ('Integration comparison and settings', 'application/json'),
-    'comparison.h5ad': ('Selected embeddings and requested analyses', 'application/x-hdf5'),
+    'comparison.h5ad': ('Evaluation annotations and derived analyses', 'application/x-hdf5'),
+    'rdi-metrics.png': ('Selected integration metrics', 'image/png'),
     'rdi-batch.png': ('Reference representations by batch', 'image/png'),
     'rdi-cell-types.png': ('Reference representations by annotation', 'image/png'),
 }
@@ -51,10 +52,13 @@ def _selection(value, domain):
 def _files(value):
     args = value['arguments']
     files = ['metrics.json', 'comparison.h5ad']
-    if 'umap' in _selection(args['metrics'], METRICS):
+    if value['profile'] == digest([KIND, 1]) and 'umap' in _selection(args['metrics'], (*METRICS, 'umap')):
         files.append('rdi-batch.png')
         if args.get('label_key'):
             files.append('rdi-cell-types.png')
+    if value['profile'] == publication.profile and args.get('plot', True):
+        allowed = dict(FIGURES) if args.get('plot_umap', True) else {'rdi-metrics.png'}
+        files.extend(name for name in allowed if any(Path(pin['path']).name == name for pin in value['files']))
     return files
 
 
@@ -62,9 +66,27 @@ def arguments(values):
     return _serialize({key: str(value) if isinstance(value, Path) else value for key, value in values.items()})
 
 
-publication = NativePublication(tool=TOOL, kind=KIND, contract=CONTRACT, profile=digest([KIND, 1]),
+publication = NativePublication(tool=TOOL, kind=KIND, contract=CONTRACT, profile=digest([KIND, 3]),
+    historical_profiles=(digest([KIND, 1]), digest([KIND, 2])),
     verifier=VERIFIER, files=_files, arguments=arguments, outputs=dict(metrics='metrics.json', analysis='comparison.h5ad'))
 result, verify_result = publication.result, publication.verify_result
+
+
+def reference_slots(handle):
+    from .peak_h5ad import metadata_item
+    stored = {name: key for name, key in KEYS.items()
+              if metadata_item(handle, 'obsm/' + key) is not None}
+    if not stored:
+        return {}
+    return dict(representations=stored, has_tfidf_slot=metadata_item(handle, 'uns/epiagent_rdi/tfidf_slot') is not None)
+
+
+def representations(args):
+    if key := args.get('use_rep'):
+        if args.get('representations') or '/' in key:
+            raise ValueError('Choose one exact embedding slot or a set of named representations.')
+        return {key: key}
+    return {name: KEYS[name] for name in _selection(args.get('representations', 'integrated'), KEYS)}
 
 
 def prepare_operation(args, context):
@@ -73,16 +95,24 @@ def prepare_operation(args, context):
         return args
     try:
         metrics = _selection(args['metrics'], METRICS)
-        _selection(args.get('representations', 'integrated'), KEYS)
+        representations(args)
     except ValueError as exc:
         raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
+    missing = []
     if not args.get('label_key') and set(metrics).intersection((*CLUSTER_METRICS, 'kBET')):
-        raise ScientificInputRequired(*parameter_requirements(context.tool, ('label_key',)), bindings=args)
+        missing.append('label_key')
+    if not args.get('batch_label') and set(metrics).intersection(('iLISI', 'kBET')):
+        props = context.properties(args.get('input_path'), ('reference_batch',))
+        if 'reference_batch' in props and not props['reference_batch']:
+            missing.append('batch_label')
+    if missing:
+        raise ScientificInputRequired(*parameter_requirements(context.tool, missing), bindings=args)
     return args
 
 
-def evaluate_reference_integration(input_path, output_dir, metrics, *, representations='integrated',
-                                   label_key=None, resolution=None, target_cluster_count=None, seed=None):
+def evaluate_reference_integration(input_path, output_dir, metrics, *, representations=None, use_rep=None, batch_label=None, neighbors_key=None,
+                                   label_key=None, resolution=None, target_cluster_count=None, seed=None,
+                                   plot=True, plot_umap=True, umap_seed=None):
     return execute({k: v for k, v in locals().items() if v is not None})
 
 
@@ -99,10 +129,23 @@ def _execute(args, execution_identity):
     before = snapshots([args['input_path']])
     sources = pins(list(before))
     with h5py.File(args['input_path'], 'r') as handle:
-        comparison, summary = reference_integration_evaluation(handle, root, args)
+        comparison, summary = reference_integration_evaluation(handle, args)
     comparison.write_h5ad(root / 'comparison.h5ad')
     write(root / 'metrics.json', summary)
-    manifest = dict(arguments=args, result=dict(status='success', n_cells=comparison.n_obs),
+    from agent.tools.models.scientific_figures import metric_rows
+    rows = metric_rows(summary['representations'], METRICS)
+    if args.get('plot', True):
+        with optional_plot(root):
+            from agent.tools.models.scientific_figures import metric_comparison, save
+            fig = metric_comparison(rows)
+            if fig is not None:
+                save(fig, root, 'rdi-metrics.png')
+        if args.get('plot_umap', True):
+            for field, name in ((summary['batch_label'], 'rdi-batch.png'), (summary['label_key'], 'rdi-cell-types.png')):
+                if field in comparison.obs:
+                    with optional_plot(root):
+                        _plot_layouts(comparison, summary['representations'], field, root, name)
+    manifest = dict(arguments=args, result=dict(status='success', n_cells=comparison.n_obs), has_scores=bool(rows),
                     sources=sources, files=pins(root.iterdir()), contract=CONTRACT, profile=publication.profile,
                     execution_identity=execution_identity, native_completion='succeeded')
     unchanged(before)
@@ -173,23 +216,45 @@ def _pca(handle, link, seed, summary):
     return baseline.obsm['X_pca']
 
 
-def reference_integration_evaluation(handle, root, args):
+def _plot_layouts(data, keys, field, root, name):
+    import scanpy as sc
+    from agent.tools.models.scientific_figures import panels, save, umap_point_size
+    fitted = [key for key in keys if key + '_umap' in data.obsm]
+    if not fitted:
+        return
+    fig, axes = panels(len(fitted), width=4.4)
+    for key, ax in zip(fitted, axes):
+        sc.pl.embedding(data, basis=key + '_umap', size=umap_point_size(data.n_obs), color=field,
+                        title=key, ax=ax, legend_loc='right margin' if ax is axes[-1] else None, show=False)
+    fig.suptitle(f'Reference integration by {field} · independent UMAP spaces')
+    save(fig, root, name)
+
+
+def reference_integration_evaluation(handle, args):
     from .peak_h5ad import inspect
+    from .native_clustering import layout_graphs, load_graph, umap_layout
     inspect(handle, require_matrix=False, storage_only=True)
     metrics = _selection(args['metrics'], METRICS)
-    selected = _selection(args.get('representations', 'integrated'), KEYS)
+    selected = representations(args)
     cluster = [name for name in metrics if name in CLUSTER_METRICS]
     batch_scores = [name for name in metrics if name in ('kBET', 'iLISI')]
-    plot = 'umap' in metrics
     label = args.get('label_key')
     if (cluster or 'kBET' in metrics) and not label:
         raise ValueError('Select reference annotations for clustering agreement or stratified kBET.')
-    if 'uns/epiagent_rdi' not in handle:
-        raise ValueError('Select an integrated RDI reference.')
-    link = read_elem(handle['uns/epiagent_rdi'])
-    batch = link['batch_label']
-    seed = args.get('seed', int(link['seed']))
-    obs = selected_observations(handle, [batch] + ([label] if label else []))
+    link = next((read_elem(handle[key]) for key in ('uns/epiagent_rdi','uns/epiagent_matching') if key in handle), {})
+    batch = args.get('batch_label') or link.get('batch_label')
+    if batch_scores and not batch:
+        raise ValueError('Select a batch column for batch mixing.')
+    seed = args.get('seed', int(link.get('seed', 0)))
+    layout = args.get('plot', True) and args.get('plot_umap', True)
+    required = ([batch] if batch_scores else []) + ([label] if cluster or 'kBET' in metrics else [])
+    obs = selected_observations(handle, required)
+    if layout:
+        extra = [k for k in (batch, label) if k and k not in obs and k in handle['obs'].attrs['column-order']]
+        if extra:
+            with optional_plot():
+                for field in extra:
+                    obs[field] = read_elem(handle['obs'][field])
     if not obs.index.is_unique or not all(obs.index):
         raise ValueError('Expected distinct ordered reference cells')
     if cluster or 'kBET' in metrics:
@@ -219,41 +284,43 @@ def reference_integration_evaluation(handle, root, args):
         summary['scib'] = dict(type='embed', scaled=True)
         if 'iLISI' in metrics:
             summary['scib'].update(k0=90, subsample=None, n_cores=1)
-    # A compact comparison holds no original measurement matrix.
-    output = ad.AnnData(obs=obs, uns={'epiagent_rdi': {k: v for k, v in link.items() if k != 'tfidf_slot'}})
-    colors = []
-    if plot:
-        from agent.tools.models.scientific_figures import panels, save, umap_point_size
-        colors = [('batch', batch, 'rdi-batch.png')]
-        if label:
-            colors.append(('annotation', label, 'rdi-cell-types.png'))
-        figures = [panels(len(selected), width=4.4) for _ in colors]
-    for index, name in enumerate(selected):
-        key = KEYS[name]
-        if name == 'pca' and 'tfidf_slot' in link:
-            embedding = _pca(handle, link, seed, summary)
-            output.uns['epiagent_rdi']['pca_seed'] = seed
-        else:
-            if key not in handle['obsm']:
-                raise ValueError(f'The selected reference has no stored {name} representation.')
-            embedding = read_elem(handle['obsm'][key])
-            if name == 'pca':
-                summary.update(pca_source='stored', pca_dimensions=embedding.shape[1],
-                               pca_seed=int(link.get('pca_seed', link['seed'])))
-        if embedding.ndim != 2 or not np.isfinite(embedding).all():
-            raise ValueError('Invalid reference representation')
-        output.obsm[key] = embedding
-        view = ad.AnnData(obs=obs[[]].copy(), obsm={key: embedding.astype(np.float32, copy=False)})
-        view.obs['batch'] = obs[batch].astype('category')
-        if label:
+    # Only new derivatives travel with the scores. The input remains selectable.
+    output = ad.AnnData(obs=obs)
+    graph = args.get('neighbors_key')
+    if graph and (len(selected) != 1 or '/' in graph):
+        raise ValueError('Select one representation and its Scanpy neighborhood for Leiden.')
+    for name, key in selected.items():
+        stored = 'obsm/' + key in handle
+        view = ad.AnnData(obs=obs[[]].copy())
+        if not graph or batch_scores:
+            if name == 'pca' and not stored:
+                embedding = _pca(handle, link, seed, summary)
+                output.obsm[key] = embedding
+                output.uns['epiagent_rdi'] = dict(pca_seed=seed, seed=seed)
+            else:
+                if not stored:
+                    raise ValueError(f'The selected reference has no stored {name} representation.')
+                embedding = read_elem(handle['obsm'][key])
+                if name == 'pca':
+                    summary.update(pca_source='stored', pca_dimensions=embedding.shape[1],
+                                   pca_seed=int(link['pca_seed']) if 'pca_seed' in link else None)
+            if embedding.ndim != 2 or not np.isfinite(embedding).all():
+                raise ValueError('Invalid reference representation')
+            view.obsm[key] = embedding.astype(np.float32, copy=False)
+        if batch_scores:
+            view.obs['batch'] = obs[batch].astype('category')
+        if cluster or 'kBET' in metrics:
             view.obs['annotation'] = obs[label].astype('category')
         scores = summary['representations'][key] = {}
-        if cluster or plot:
-            import scanpy as sc
-            neighbors = min(10 if name == 'pca' else 15, view.n_obs - 1)
-            scores['neighbors'] = neighbors
-            sc.pp.neighbors(view, n_neighbors=neighbors, use_rep=key, random_state=seed)
         if cluster:
+            if graph:
+                params = load_graph(handle, view, graph, key)
+                scores.update(neighbors_key=graph, neighbors=int(params['n_neighbors']))
+            else:
+                import scanpy as sc
+                neighbors = min(10 if name == 'pca' else 15, view.n_obs - 1)
+                scores['neighbors'] = neighbors
+                sc.pp.neighbors(view, n_neighbors=neighbors, use_rep=key, random_state=seed)
             scores.update(_reference_leiden(view, seed, args.get('resolution', 1.), target))
             if 'unavailable' not in scores:
                 field = key + '_leiden'
@@ -263,14 +330,19 @@ def reference_integration_evaluation(handle, root, args):
                 scores.update(_cluster_scores(truth, view.obs['leiden'], cluster))
         for metric in batch_scores:
             scores[metric] = _batch_score(metric, view, key)
-        if plot:
-            sc.tl.umap(view, random_state=seed)
-            output.obsm[key + '_umap'] = view.obsm['X_umap']
-            for (color, _, _), (_, axes) in zip(colors, figures):
-                sc.pl.umap(view, size=umap_point_size(view.n_obs), color=color, title=TITLES[name],
-                           ax=axes[index], legend_loc='right margin' if index == len(selected)-1 else None, show=False)
-    if plot:
-        for (_, field, filename), (fig, _) in zip(colors, figures):
-            fig.suptitle(f'Reference integration by {field} · independently fitted UMAPs')
-            save(fig, root, filename)
+        if layout and (label in obs or batch in obs):
+            from .categorical import layout_values
+            slot = key + '_umap'
+            with optional_plot():
+                if 'obsm/' + slot in handle:
+                    xy = layout_values(handle, slot, view.n_obs)
+                else:
+                    if not cluster:
+                        available = layout_graphs(handle, graph, key)
+                        if len(available) == 1:
+                            load_graph(handle, view, available[0], key)
+                        elif graph or available:
+                            continue
+                    xy = umap_layout(view, key, args.get('umap_seed', seed), 10 if name == 'pca' else 15)
+                output.obsm[slot] = xy
     return output, summary

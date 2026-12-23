@@ -121,6 +121,8 @@ PUBLIC_ERROR_IDS = {
     'PROVIDER_REQUEST_TOO_LARGE': ('error.providerSize',),
     'PROVIDER_RATE_LIMITED': ('error.providerRate',),
     'PROVIDER_TIMEOUT': ('error.providerTimeout',),
+    'PLANNER_OUTPUT_INVALID': ('error.plannerOutput',),
+    'PLANNED_FIGURE_UNAVAILABLE': ('error.plannedFigure',),
     'PROVIDER_CONNECTION_FAILED': ('error.providerConnection',),
     'PROVIDER_UNAVAILABLE': ('error.providerUnavailable',),
     'PROVIDER_QUOTA_EXCEEDED': ('error.providerQuota',),

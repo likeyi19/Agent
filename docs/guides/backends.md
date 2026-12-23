@@ -277,8 +277,8 @@ results could answer the question. New scientific requests use normal input
 preparation.
 
 One publication contains `query.h5ad`, `neighbors.tsv.gz` and `metrics.json`.
-The source UMAP uses the joint coordinates. Successful transfer adds a composition
-comparison and, when coordinates are available, paired L2/cosine label maps. The compressed table preserves
+Request joint analysis for a combined embedding. Compare transferred labels
+with independent query annotations using classification evaluation. The compressed table preserves
 reference cell IDs, ranks and native scores for both searches, including when
 the reference has no usable labels.
 
@@ -340,8 +340,8 @@ defaults to the training value and can be changed within the rank capacity
 The primary H5AD stores continuous decoder outputs in X, including negative
 values, and trained-encoder CLS representations in `obsm/X_epiagent_osp`
 (with PER) and `obsm/X_epiagent_resting` (without PER). Prediction uses only resting
-cells. It publishes a signal distribution and, when the resting measurements
-are comparable, a change distribution. Historical predictions can also contain
+cells. Use the independent response summary for signal and change distributions.
+Historical predictions can also contain
 coordinates in `uns/osp_state_projection`.
 `uns/osp_prediction` identifies the model, source, measured input, feature
 resources and contrast. An entirely resting Query is sufficient.
@@ -366,7 +366,7 @@ features leave those top-set metrics unavailable. At each requested N, direction
 accuracy reports available upward and downward counts and their pooled fraction
 correct. A missing direction has no score and partial sets are marked incomplete.
 
-Set `visualize_states=true` for a joint UMAP of all three states. This reuses
+Request `project_response_umap` with a measured reference for a joint UMAP of all three states. This reuses
 both prediction embeddings and compatible observed stimulated embeddings in
 historical predictions. Otherwise only observed stimulated cells are encoded
 with the original trained encoder. With a separate reference, the plot shows
@@ -384,21 +384,71 @@ recorded in the training publication. Retain the manifest and its checksum for
 exact reuse. The native method and benchmark are described in the
 [EpiAgent paper](https://doi.org/10.1038/s41592-025-02822-z).
 
+### Evaluation figures and numerical results
+
+Evaluation draws applicable figures by default. Set `plot=false` to keep
+metrics and tables alone. For clustering, reference integration, classification
+and PT or OSP evaluation, `plot_umap=false` keeps the other figures and
+skips layout work. These options belong to the evaluation. Sequence prediction
+uses `plot=true` only when a score heatmap or track is requested.
+
+Fixed clustering reports show metric bars. RDI compares the selected scores
+and uses independent representation layouts for batch and annotation views.
+Classification shows counts and normalized confusion, per-class metrics,
+composition and Sankey flows. It compares both labelings on shared coordinates.
+Use `coordinates_path` or `umap_slot` to select a layout, or identify a
+Scanpy graph with `neighbors_key` or an embedding with `use_rep`. The
+`label_correspondence` analysis accepts ordered `label_stages` without
+requiring a reference truth assignment. The numerical flows remain available
+when rendering is disabled.
+
+Once an evaluation is accepted, select that result in AI Research and ask
+for a view. For example, ask “Draw the confusion matrix and per-class scores
+from this evaluation” or “Plot the saved per-cell Pearson distribution.”
+These requests work after numerical-only evaluation. You can also supply
+a compatible table with the same columns. For confusion counts, label the
+first column `reference` or `reference \ prediction` and put predicted classes
+across the columns. Agent can normalize these counts by reference class.
+Fractions alone cannot recover cell totals. If the matrix contains only zeros
+and ones with at most one 1 per row, a counts plot needs confirmation that
+the input contains counts. Both interpretations give the same normalized plot.
+For Pearson distributions, keep
+`pearson_r` and its `cell_id` or `ccre_id` axis. Keep `reference_cell_type`
+when the correlations use cell-type means.
+
+To recolor a saved UMAP, choose the layout and observation field. A layout
+can use its own labels or a field such as batch on the verified source.
+Agent aligns that field to the evaluation layout by cell ID, including when
+the source has extra cells or a different row order. For RDI, specify the
+representation when several layouts are available. Display requires no new fit.
+
 ### Foundation model result figures
 
-SCA publishes predicted counts and proportions, the distribution of the native
-maximum class probability, and a label map when compatible coordinates exist.
-Independent evaluation publishes the aligned confusion matrix. DI compares measured
-and decoded values for the delivered cells and cCREs in native TF-IDF space.
-Independent evaluation plots valid native Pearson values by sampling unit and
-reports undefined counts. UFE publishes its embeddings. A requested projection
-uses the existing representation visualization workflow.
+Prediction publishes the fixed H5AD. A figure or evaluation can use that file
+again, including after a failed downstream step. Select the result explicitly.
 
-The independent integration evaluation can show the requested representations
-by batch and by an optional annotation. Its own publication holds the scores and settings.
-OSP prediction retains its descriptive signal and available change plots.
-Independent evaluation publishes signal and change fits, available direction
-accuracy, a measured DA table and an optional three-state plot. Each published PNG has its own preview and download in the result gallery.
+* For SCA label counts and proportions, use `summarize_cell_observations` on
+  the desired predicted or rare-filtered fields. Color an existing layout with
+  the selected field. For a maximum class probability histogram, request
+  `evaluate_cell_predictions` with `evaluation=class_probability`. Select
+  `probability_slot` if several probability matrices are present. Classification
+  metrics and confusion plots use `evaluation=classification`.
+* For DI, `evaluation=imputation_distribution` compares delivered cell and cCRE
+  values with the corresponding measured values on the same native TF-IDF
+  scale, including implicit zeros. `evaluation=imputation` computes Pearson
+  correlations by cell, feature and, when applicable, measured cell type.
+  Both take a measured `reference_path`. Prepared matrices can identify their
+  shared vocabulary, frequency and applicable EpiZoo filter directly by digest.
+* For PT and OSP, `evaluation=response_summary` plots distributions of predicted
+  mean signal. Supply the corresponding measured controls in `reference_path`
+  for changes by cCRE, summaries and the largest positive and negative changes.
+  The original input can identify the selected controls. For a separate file
+  specify `reference_label` and `control_label`. Cell identities, context,
+  cCREs and TF-IDF preprocessing must correspond. Performance evaluation uses
+  `evaluation=perturbation_response` with measured outcomes.
+
+UFE publishes embeddings. The independent integration evaluation can show
+requested representations by batch and by an optional annotation.
 
 ### Choosing and reusing UMAP coordinates
 
@@ -410,13 +460,20 @@ an existing projection, select the saved coordinates and the desired fields.
 
 Use `project_response_umap` for a joint view of an OSP or PT prediction
 and its input cells. The projection uses the paired encoder representations
-saved with the prediction. A PT control appears once even when several
+saved with the prediction. A supplied H5AD needs the PT or OSP measurement,
+paired embeddings and corresponding cell and condition identities. The projection
+seed defaults to zero. Changing it leaves the prediction seed used for
+measured-cell token sampling unchanged. Evaluation uses `umap_seed` and
+can reuse a selected `states.h5ad` via `coordinates_path`. Without that
+selection, a response comparison uses available input and predicted vectors.
+It never loads the model for a default figure.
+The projection stores the joint vectors in `obsm/X_epiagent`. A PT control appears once even when several
 targets were predicted for it. Each cell and target pair retains its own
 prediction. No performance evaluation is required.
 
 Set `include_measured=true` to request measured outcomes from the linked
 source or select a compatible measured reference. The additional cells
-must use the prediction's trained encoder and compatible preprocessing.
+require a linked prediction with the trained encoder and compatible preprocessing.
 Explicit `false` excludes measured outcomes. When the setting is omitted,
 a supplied reference includes them. A conflicting setting and reference
 are rejected. Adding a population requires a new joint fit. Both state

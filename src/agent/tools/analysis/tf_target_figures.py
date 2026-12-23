@@ -3,7 +3,7 @@
 from decimal import Decimal
 import math
 
-from agent.tools.analysis.figure_fonts import save_figure
+from agent.tools.analysis.figure_fonts import save_pair
 
 
 def _strength(row):
@@ -54,7 +54,6 @@ def render(root, lists, rows, limit):
         ax.set_title(title)
         ax.legend(loc='upper left', bbox_to_anchor=(0, -.13), frameon=False, fontsize='small')
         fig.tight_layout()
-        save_figure(fig, root/'tf-targets.png', dpi=155, bbox_inches='tight')
-        save_figure(fig, root/'tf-targets.pdf', bbox_inches='tight')
+        save_pair(fig, root/'tf-targets', dpi=155)
     finally:
         plt.close(fig)

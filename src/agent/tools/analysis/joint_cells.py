@@ -25,20 +25,20 @@ def _paths(value):
 
 def dataset_scope(path, checksum):
     from .peak_h5ad import dataset_species
-    from .sequence_reference import assembly_observations
+    from .sequence_reference import assembly_observations, reconcile_assembly
     species = dataset_species(path)
     scope = {} if species is None else {'species': species}
-    rows = assembly_observations(path, checksum)['observations']
-    assemblies = {value for row in rows for value in row['values']}
-    if len(assemblies) == 1 and any(row['complete'] for row in rows):
-        scope['assembly'] = assemblies.pop()
+    assembly = reconcile_assembly(assembly_observations(path, checksum))
+    if assembly:
+        scope['assembly'] = assembly
     return scope
 
 
 def compatible_roles(record, selected_role, *claims):
     from agent.tools.data.scatac_reference import species_match
+    from .sequence_reference import assembly_labels_match
     def matches(left, right):
-        if left.get('assembly') and right.get('assembly') and left['assembly'] != right['assembly']:
+        if left.get('assembly') and right.get('assembly') and not assembly_labels_match((left['assembly'], right['assembly'])):
             return False
         return not left.get('species') or not right.get('species') or species_match(left['species'], right['species'])
 
@@ -163,12 +163,12 @@ def apply_model(tool, root, record, pins, opts, sources, digests, *, embedding_s
     joint = dict(species=roles, ref_to_joint=maps['anchor'], new_to_joint=maps['partner'])
     phase('loading_model')
     model = epizoox.reload(pins['model.pth']['path'],record['architecture'])
-    provenance = dict(vocabulary_kind='joint',
+    provenance = dict(vocabulary_kind='joint', joint_members_sha256=pins['joint-members.tsv.gz']['sha256'],
                       species=', '.join(record[r]['species'] for r in populations), datasets=datasets)
     if opts.get('trained_model_sha256'):
         provenance['parent_manifest_sha256'] = opts['trained_model_sha256']
     else:
-        provenance.update(joint_members_sha256=pins['joint-members.tsv.gz']['sha256'], model_source='external',
+        provenance.update(model_source='external',
                           model_state=record.get('model_state','unknown'))
     if training:
         for name in (*VOCABULARY_FILES, *OFFICIAL_FILES):

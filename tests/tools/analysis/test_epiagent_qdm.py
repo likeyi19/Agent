@@ -78,13 +78,14 @@ def test_invalid_inputs(fault):
         label_transfer_for_QDM(data, **({'source_values':['same','same']} if fault=='source' else {}))
 
 
-def test_rdi_pair_is_a_required_semantic_channel():
+def test_rdi_pair_and_separate_reference_channels():
     from agent.orchestration.registry import build_default_tool_registry
     from agent.orchestration import build_semantic_compiler_contract
     registry = build_default_tool_registry()
     spec = registry.get('map_query_data')
     port = next(p for p in spec.semantic_planning.consumer_ports if p.name=='model')
-    assert port.required and port.accepted_upstream_types == ('epiagent_rdi_reference.v1','epiagent_reference_embeddings.v1')
+    assert not port.required and 'epiagent_rdi_model.v1' in port.accepted_upstream_types
+    assert {'reference','weights'} <= {p.name for p in spec.semantic_planning.consumer_ports}
     channels = build_semantic_compiler_contract(registry).step_output_channels
     models = [c for c in channels if c.consumer_tool_name=='infer_reference_embeddings' and c.target_port=='model']
     assert {c.producer_tool_name for c in models} == {'train_rdi_model', 'integrate_reference_data'}
@@ -94,7 +95,7 @@ def test_rdi_pair_is_a_required_semantic_channel():
                and c.consumer_tool_name=='evaluate_reference_integration' and c.target_port=='dataset'
                for c in channels)
     pairs = [c for c in channels if c.consumer_tool_name==spec.name and c.target_port=='model']
-    assert {p.producer_tool_name for p in pairs} == {'integrate_reference_data','infer_reference_embeddings'}
+    assert {p.producer_tool_name for p in pairs} == {'integrate_reference_data','infer_reference_embeddings','train_rdi_model'}
     for paired in pairs:
         assert [(m.output_key,m.argument_name) for m in paired.members] == [
             ('manifest_path','trained_model_path'),('manifest_sha256','trained_model_sha256')]
@@ -151,18 +152,21 @@ def test_reference_votes_preserve_query_annotations(tmp_path, monkeypatch, label
     options = dict(k=2, reference_label=None, input_path=source, device='cpu', seed=0,
                    max_length=8, is_random=True, batch_size=4, explicit_inference={})
     monkeypatch.setattr(qdm,'_reference',lambda *a:(ref,'training-hash'))
-    monkeypatch.setattr(qdm.epiagent_rdi,'load_model',lambda *a,**kw:None)
+    from types import SimpleNamespace
+    ref.uns['epiagent_rdi'] = dict(vocabulary_sha256='v', tfidf_frequency_usage='precomputed_input_frequency_unverified')
+    monkeypatch.setattr(qdm.epiagent_rdi,'load_model',lambda *a,**kw:SimpleNamespace(_agent_rdi_config={}))
     monkeypatch.setattr(qdm.epiagent,'embed',lambda *a,**kw:np.ones((2,512)))
     result = dict(model_path='model.pth', model_sha256='model', manifest_sha256='rdi', analysis_sha256='ref')
-    provenance = {'preparation':'ordered_native_tfidf'}
-    qdm.map_query(query,ad.read_h5ad(source),None,tmp_path,options,provenance,{'training':training},result)
+    provenance = dict(preparation='ordered_native_tfidf', checkpoint_sha256='model')
+    original = ad.read_h5ad(source)
+    qdm.infer_query(query, original, None, options, provenance, 'model.pth', {}, training['resources'])
+    qdm.map_query(original,tmp_path,options,provenance,{'training':training},result).write_h5ad(tmp_path/'query.h5ad')
     mapped = ad.read_h5ad(tmp_path/'query.h5ad')
     assert set(mapped.obsm)=={qdm.QUERY_KEY}
     assert set(mapped.uns)=={'epiagent_qdm'} and not query.uns and not query.obsm
     transferred = labels is not None and None not in labels
     pd.testing.assert_frame_equal(mapped.obs[query.obs.columns], query.obs)
-    assert (tmp_path/'qdm-transfer.png').is_file() == transferred
-    assert (tmp_path/'qdm-composition.png').is_file() == transferred
+    assert not list(tmp_path.glob('*.png'))
     predicted = ['predicted_label_L2_k2', 'predicted_label_cosine_k2']
     assert set(mapped.obs) - set(query.obs) == (set(predicted) if transferred else set())
     import json
@@ -186,7 +190,6 @@ def test_reference_votes_preserve_query_annotations(tmp_path, monkeypatch, label
         assert (other.eq('other') if transferred else other.isna()).all()
     else:
         assert 'reference_label' not in table
-    assert (tmp_path/'qdm-source.png').stat().st_size > 0
     if transferred and truth_values is None:
         from types import SimpleNamespace
         from agent.orchestration import build_default_tool_registry
@@ -220,7 +223,7 @@ def test_reference_votes_preserve_query_annotations(tmp_path, monkeypatch, label
         assert summary['key'] == 'label_agreement' and summary['population'] == 'L2 / cosine'
         assert [fields[side]['source_role'] for side in ('prediction', 'reference')] == ['L2', 'cosine']
     with pytest.raises(ValueError, match='reference label column'):
-        qdm.map_query(query,query,None,tmp_path,dict(options,reference_label='absent'),provenance,{'training':training},result)
+        qdm.map_query(original,tmp_path,dict(options,reference_label='absent'),provenance,{'training':training},dict(model_sha256='model'))
 
 
 @pytest.mark.parametrize('damage', ['none','edited_neighbor','missing_figure','manifest'])
@@ -229,13 +232,14 @@ def test_query_publication_requires_the_complete_closure(tmp_path, damage):
     from agent.tools._file_identity import file_closure
     from agent.tools.analysis import cell_representation as owner
     from agent.tools.analysis.sequence_prediction import write
+    from agent.schemas.verification_authority import digest
     pub = owner.OWNERS[owner.QDM].publication
     args = {'output_dir':str(tmp_path)}
     files = ('query.h5ad','neighbors.tsv.gz','metrics.json','qdm.png')
     for name in files:
         (tmp_path/name).write_bytes(name.encode())
     path = tmp_path/'manifest.json'
-    sha = write(path,dict(arguments=args, result={'status':'success'}, contract=pub.contract, profile=next(iter(pub.historical_profiles)),
+    sha = write(path,dict(arguments=args, result={'status':'success'}, contract=pub.contract, profile=digest([pub.kind, 'upstream representation learning v1']),
         files=file_closure(tmp_path/name for name in files), sources=[], native_completion='succeeded',
         execution_identity='execution', output_files=files))
     if damage=='edited_neighbor':
@@ -262,4 +266,4 @@ def test_preparation_rejects_k_above_selected_rdi_population(monkeypatch):
     monkeypatch.setattr(owner.OWNERS[owner.RDI],'load',lambda *a:({'result':{'n_cells':8}},'pin'))
     args=dict(method='epiagent',species='human',assembly='hg38',trained_model_path='manifest.json',trained_model_sha256='pin')
     with pytest.raises(ScientificDiagnostic,match='between 1 and 8'):
-        owner.prepare_operation(args,SimpleNamespace(),tool=owner.QDM)
+        owner.prepare_operation(args,SimpleNamespace(properties=lambda *_: {}),tool=owner.QDM)

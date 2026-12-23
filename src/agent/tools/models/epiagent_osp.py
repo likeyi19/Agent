@@ -41,7 +41,7 @@ def _annotations(obs, column):
     return sorted(set(labels)), len(labels)
 
 
-def _signals(data, frequency, options, provenance, bindings):
+def _signals(data, frequency, provenance, bindings):
     external = provenance['preparation'] == 'ordered_native_tfidf'
     method = 'epiagent.preprocessing.global_TFIDF'
     if external:
@@ -53,9 +53,7 @@ def _signals(data, frequency, options, provenance, bindings):
     tfidf, sentences = prepare_sentences(data, frequency, provenance)
     if external and 'frequency_sha256' in supplied:
         provenance['tfidf_frequency_usage'] = 'declared_frequency_matches_managed_identity'
-    tfidf.obs = data.obs.copy()
     tfidf.var_names = data.var_names
-    tfidf.obs['cell_sentences'] = sentences
     provenance.update(preprocessing='externally_supplied_native_tfidf' if external else method,
                       training_signal='native_tfidf', frequency_sha256=bindings['frequency']['sha256'],
                       vocabulary_sha256=bindings['vocabulary']['sha256'])
@@ -196,9 +194,9 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
                         annotated_prediction_cells=prediction_annotated, unannotated_prediction_cells=query.n_obs-prediction_annotated,
                         seen_types=seen, unseen_types=others if reference_complete else [],
                         unverified_types=[] if reference_complete else others)
-    tfidf, sentences = _signals(query, frequency, options, provenance, bindings)
+    _, sentences = _signals(query, frequency, provenance, bindings)
     from .response_summary import verify_scale
-    comparable = verify_scale(query, provenance, saved, bindings)
+    verify_scale(query, provenance, saved, bindings)
     device = options['device']
     model = load_model(checkpoint, saved['architecture'], device, from_backbone=False)
     provenance.update(query_population=population, condition_column=column if column in data.obs else None,
@@ -211,7 +209,6 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
         predicted_cells=query.n_obs, observed_stimulated_cells=int((~resting).sum()), measurement=MEASUREMENT)
     path = root/'predicted.h5ad'
     ad.AnnData(obs=query.obs.copy(), var=query.var.copy()).write_h5ad(path)
-    mean = np.zeros(data.n_vars, dtype=np.float64)
     with h5py.File(path, 'r+') as handle:
         output = handle.create_dataset('X', (query.n_obs, data.n_vars), dtype='f4', chunks=True)
         output.attrs.update({'encoding-type':'array','encoding-version':'0.2.0'})
@@ -223,38 +220,19 @@ def predict(data, checkpoint, frequency, root, options, provenance, bindings, sa
             loader = DataLoader(dataset, batch_size=len(batch), collate_fn=collate_fn_for_OSP_test)
             response = infer_reconstructed_signals(model, device, loader, need_cell_embeddings=True)
             if start == 0:
-                conditioned = np.empty((query.n_obs, response['cell_embeddings'].shape[1]), dtype=np.float32)
+                conditioned = handle.create_dataset('obsm/X_epiagent_osp',
+                    (query.n_obs, response['cell_embeddings'].shape[1]), dtype='f4')
+                conditioned.attrs.update({'encoding-type':'array','encoding-version':'0.2.0'})
             conditioned[start:start+len(batch)] = response['cell_embeddings']
             values = response['predicted_signals']
             if values.shape != (len(batch), data.n_vars) or not np.isfinite(values).all():
                 raise ValueError('Invalid OSP decoder dimensions or nonfinite predictions')
             output[start:start+len(batch)] = values
-            mean += values.sum(axis=0, dtype=np.float64)
-    mean /= query.n_obs
-    embed_options = dict(device=device, batch_size=options['batch_size'], max_length=options['max_length'], is_random=True)
-    baseline = epiagent.embed(model, sentences, phase="resting_embeddings", **embed_options).astype(np.float32, copy=False)
-    rest_mean = np.asarray(tfidf.X.mean(axis=0, dtype=np.float64)).ravel() if comparable else None
-    del model
-    from .osp_figure import draw_prediction
-    from .response_summary import describe_change, extremes, overview
-    import pandas as pd
-    if not tfidf.var_names.equals(query.var_names):
-        raise ValueError('Resting measurement and decoder cCRE order differ')
-    axis = np.asarray(query.var_names)
-    if comparable:
-        delta = mean - rest_mean
-        largest = extremes(axis, mean, rest_mean, labels[1], 'pooled', query.n_obs)
-        overview(root, axis, largest, [(labels[1], delta)],
-                 [describe_change(labels[1], 'pooled', query.n_obs, delta)],
-                 title=f'Predicted stimulation change · {query.n_obs} resting cells · {len(axis)} cCREs')
-        pd.DataFrame(dict(ccre=axis, predicted_mean=mean, measured_resting_mean=rest_mean,
-                          predicted_change=delta)).to_csv(root/'changes.tsv.gz', sep='\t', index=False)
-    draw_prediction(root, mean, rest_mean)
-    provenance.update(state_projection='Not requested', decoder_features=len(axis), query_controls=query.n_obs)
-    phase('saving_result')
-    from anndata.io import write_elem
-    with h5py.File(path, 'r+') as handle:
-        write_elem(handle['obsm'], 'X_epiagent_osp', conditioned)
+        from anndata.io import write_elem
+        baseline = epiagent.embed(model, sentences, phase='resting_embeddings', device=device,
+            batch_size=size, max_length=options['max_length'], is_random=True).astype(np.float32, copy=False)
+        provenance.update(decoder_features=query.n_vars, query_controls=query.n_obs)
+        phase('saving_result')
         write_elem(handle['obsm'], 'X_epiagent_resting', baseline)
         write_elem(handle['uns'], 'matrix_semantics', MEASUREMENT)
         write_elem(handle['uns'], 'assembly', 'hg38')

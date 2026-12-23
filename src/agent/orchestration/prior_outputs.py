@@ -139,6 +139,8 @@ def bind_output(store, registry, run_id, step_id, port_name):
 
 # Additional views of the same publication, with their own Registry ports.
 _COMPANION_PORTS = {
+    ('train_rdi_model','model'): 'dataset',
+    ('train_rdi_model','dataset'): 'model',
     ('infer_reference_embeddings','model'): 'dataset',
     ('infer_reference_embeddings','dataset'): 'model',
     ('integrate_reference_data', 'model'): 'dataset',
@@ -494,7 +496,8 @@ def companion_output_bindings(binding, store, registry):
     name = _companion_port(binding.tool_name, binding.source_port, registry)
     if not name:
         return ()
-    if (binding.tool_name, binding.source_port) not in _COMPANION_PORTS:
+    # Older training results exposed only model parameters.
+    if (binding.tool_name, binding.source_port) not in _COMPANION_PORTS or binding.tool_name == 'train_rdi_model':
         stored = validate_binding(binding, store=store, registry=registry)
         port = source_port(registry, binding.tool_name, name)
         if any(stored.result.get(m.field_name) is None for m in port.members):

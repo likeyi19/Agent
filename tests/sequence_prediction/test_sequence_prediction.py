@@ -90,6 +90,7 @@ def test_publication_report_recovery_no_native_replay(tmp_path,native,monkeypatc
     done = app.run(AgentRequest('sequence-test','Predict DNA',{}))
     assert done.status.value == 'SUCCEEDED',done.error
     assert native == [2]
+    assert not (tmp_path/'prediction/scores.png').exists()
     r = done.run_result.steps[0].result
     assert r['score_min'] == -1.5 and r['n_conditions'] == 64
     monkeypatch.setattr(owner,'native_predict',lambda *a:pytest.fail('native replay'))
@@ -130,7 +131,7 @@ def test_accepted_sequence_continuation_retains_independent_prediction(tmp_path,
 
 @pytest.mark.parametrize('head,expected',[('continuous',-1.5),('binary',.25)])
 def test_exact_condition_head_and_download(tmp_path,native,head,expected):
-    r = owner.execute(dict(sequence='ACGT',condition='biosample-57',head=head,output_dir=str(tmp_path/'out')))
+    r = owner.execute(dict(sequence='ACGT',condition='biosample-57',head=head,plot=True,output_dir=str(tmp_path/'out')))
     assert r['conditions'] == ['biosample-57'] and r['score_min'] == expected
     assert r['score_examples'][0]['condition_index'] == 57
     from agent.application.sequence_delivery import prepare
@@ -157,6 +158,9 @@ def test_evaluation_correspondence_and_scale(tmp_path,native,monkeypatch):
         observations_path=str(path),observations_sha256=file_closure([path])[0]['sha256'],output_dir=str(tmp_path/name))
     monkeypatch.setattr(owner,'native_predict',lambda *a:pytest.fail('evaluation repeated inference'))
     e=owner.execute_evaluation(args('eval'))
+    assert (tmp_path/'eval/evaluation.png').exists()
+    plain=owner.execute_evaluation(dict(args('plain'), plot=False))
+    assert plain['metrics_sha256']==e['metrics_sha256'] and not (tmp_path/'plain/evaluation.png').exists()
     assert e['metrics'][0]['rmse'] == .5 and e['metrics'][0]['pearson'] is None
     for incompatible in ('MPRA', 'ATAC', 'peak_counts'):
         row['measurement']=incompatible;save()
@@ -218,6 +222,7 @@ def test_binary_metrics_require_exact_labels_and_measurement(tmp_path,native):
     assert metrics['auroc'] == .5 and metrics['average_precision'] == .5
     assert metrics['brier'] == .3125
     assert native == [2]
+    assert not (tmp_path/'prediction/scores.png').exists()
 
 
 def test_model_resource_change_during_execution_is_not_published(tmp_path,native,monkeypatch):

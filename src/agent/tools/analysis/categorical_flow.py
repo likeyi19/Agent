@@ -1,58 +1,58 @@
 """Categorical flow figure from the same observed counts used in DE-1."""
 from collections import Counter
-from itertools import pairwise
 from html import escape
 
 import pandas as pd
 
-from .categorical import association, counts, label_token
-from .figure_fonts import SANKEY_FONT_FAMILY
+from .categorical import _labels, label_token, matching_positions, selected_observations
+from .figure_fonts import SANKEY_FONT_FAMILY, optional_plot
 from .sequence_prediction import write
 
 
-def sankey(ids, fields, vectors, sources, root, *, stage_titles=None):
+def sankey(ids, fields, vectors, sources, root, *, plot=True, classification=False):
 
     ids = tuple(ids)
     if len(fields) < 2 or not len(fields) == len(vectors) == len(sources) or not ids:
         raise ValueError('Select at least two ordered categorical stages and a nonempty cell population.')
     nodes, links, stages = [], [], []
-    lookups = []
+    previous = None
     for stage, (field, vector, source) in enumerate(zip(fields, vectors, sources)):
-        vector = vector.astype(object).reset_index(drop=True)
+        vector = vector.astype(object)
         missing = vector.isna() | vector.map(lambda x: isinstance(x, str) and not x.strip())
         observed = set(map(str, vector[~missing]))
         marker = '[Missing observation]'
         while marker in observed:
             marker += '*'
         vector[missing] = marker
-        vectors[stage] = vector
         stages.append(dict(stage=stage + 1, field=field, source_sha256=source['sha256'],
                            missing_cells=int(missing.sum())))
+        # Vectors already share the selected axis. Only the adjacent link counts are needed.
+        tokens, labels, _ = _labels(vector)
+        frequencies = Counter(tokens)
         lookup = {}
-        for record in counts(vector, limit=len(vector))['records']:
-            value = record['category']
-            token = label_token(value, source='Sankey', allow_boolean=True)
+        for token, value in labels.items():
             lookup[token] = len(nodes)
-            nodes.append(dict(stage=stage + 1, label=value, count=record['count']))
-        lookups.append(lookup)
-    for stage, (left, right) in enumerate(pairwise(vectors)):
-        result = association(ids, left, ids, right, limit=len(ids))
-        for row in result['records']:
-            a = lookups[stage][label_token(row['left'], source='Sankey', allow_boolean=True)]
-            b = lookups[stage + 1][label_token(row['right'], source='Sankey', allow_boolean=True)]
-            links.append(dict(source=a, target=b, count=row['count']))
+            nodes.append(dict(stage=stage + 1, label=value, count=frequencies[token]))
+        current = [lookup[token] for token in tokens]
+        if previous is not None:
+            pairs = Counter(zip(previous, current, strict=True))
+            links.extend(dict(source=a, target=b, count=n) for (a, b), n in sorted(pairs.items()))
+        previous = current
     data = dict(n_cells=len(ids), stages=stages, nodes=nodes, links=links)
     write(root / 'sankey.json', data)
     pd.DataFrame([dict(from_stage=nodes[row['source']]['stage'], from_label=nodes[row['source']]['label'],
                        to_stage=nodes[row['target']]['stage'], to_label=nodes[row['target']]['label'],
                        cells=row['count']) for row in links]).to_csv(root / 'sankey.tsv', sep='\t', index=False)
-    figure = sankey_figure(data, stage_titles or fields)
-    figure.write_image(root / 'sankey.png', scale=2)
-    figure.write_image(root / 'sankey.svg')
+    if plot:
+        with optional_plot(root):
+            figure = sankey_figure(data, classification=classification)
+            figure.write_image(root / 'sankey.png', scale=2)
+            figure.write_image(root / 'sankey.svg')
     return data
 
 
-def sankey_figure(data, headings):
+def sankey_figure(data, *, classification=False):
+    headings = ('Reference labels', 'Predicted labels') if classification else [s['field'] for s in data['stages']]
     from matplotlib.colors import to_rgba
     from plotly.graph_objects import Figure, Sankey
     from agent.report.visualization import _categorical_palette
@@ -182,22 +182,28 @@ def prepare_stages(arguments, context):
 
 
 def aligned_sankey(args, sources, root):
-    from .categorical import axis, matching_positions, observations
+    import h5py
 
     by_path = {pin['path']: pin for pin in sources}
-    primary = by_path[args['input_path']]
-    ids = axis(primary['path'], primary['sha256'])
-    stages = flow_stages(args)
-    labels, vectors, pins = [], [], []
-    for role, field in stages:
+    primary = args['input_path']
+    columns = {primary: []}
+    labels, pins = [], []
+    for role, field in flow_stages(args):
         path = (args[FLOW_SOURCES[role]] if role in FLOW_SOURCES
                 else args.get('stage_sources', {}).get(role, {}).get('path'))
         if path is None:
             raise ValueError(f'Select an exact file for categorical stage source {role}.')
-        source = by_path[path]
-        available, values = observations(source['path'], source['sha256'], field, include_numeric=True)
-        positions = matching_positions(ids, available, source=role)
+        columns.setdefault(path, []).append(field)
         labels.append(field)
-        vectors.append(values.iloc[positions])
-        pins.append(source)
-    return sankey(ids, labels, vectors, pins, root)
+        pins.append(by_path[path])
+    frames = {}
+    for path, fields in columns.items():
+        with h5py.File(path, 'r') as handle:
+            frame = selected_observations(handle, fields)
+        if path == primary:
+            ids = frame.index
+        else:
+            frame = frame.iloc[matching_positions(ids, frame.index, source='Sankey')]
+        frames[path] = frame
+    vectors = [frames[pin['path']][field] for pin, field in zip(pins, labels)]
+    return sankey(ids, labels, vectors, pins, root, plot=args.get("plot", True))

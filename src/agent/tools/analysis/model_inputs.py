@@ -97,23 +97,46 @@ def compatible_preprocessing(model, resource, *, joint=False):
     if model.get('species') and not species_match(model['species'], resource['species']):
         return (joint and resource['method'] == 'epizoo' and
                 model.get('resources', {}).get('checkpoint', {}).get('sha256') == files['checkpoint']['sha256'])
-    if model.get('assembly') and model['assembly'] != resource['assembly']:
+    from .sequence_reference import assembly_labels_match
+    if model.get('assembly') and not assembly_labels_match((model['assembly'], resource['assembly'])):
         return False
     return matching_preprocessing_files(model, files)
 
 
+def preprocessing_identity(*records):
+    """Read both recorded resource bindings and the flat H5AD declarations."""
+    result = {}
+    for record in records:
+        for role in ('vocabulary', 'frequency', 'filter'):
+            key = role + '_sha256'
+            for pin in (record.get(key), record.get('resources', {}).get(role, {}).get('sha256')):
+                if pin is not None and result.setdefault(key, pin) != pin:
+                    raise ValueError(f'Conflicting preprocessing declarations for {key}')
+    return result
+
+
+def same_scale(prediction, reference):
+    import re
+    left, right = preprocessing_identity(prediction), preprocessing_identity(reference)
+    keys = ['frequency_sha256', 'vocabulary_sha256']
+    if prediction.get('method') == 'epizoo' or 'filter_sha256' in left:
+        keys.append('filter_sha256')
+    for key in keys:
+        if key in left and (not isinstance(left[key], str) or not re.fullmatch('[0-9a-f]{64}', left[key])
+                            or left[key] != right.get(key, left[key])):
+            raise ValueError('Prediction and measured TF-IDF preprocessing differ for ' + key)
+    return all(k in left and k in right for k in keys)
+
+
 def pinned_preprocessing(model):
-    roles = ('vocabulary', 'frequency', 'filter') if model.get('method') == 'epizoo' else ('vocabulary', 'frequency')
-    return all(model.get('resources', {}).get(role, {}).get('sha256') for role in roles)
+    pins = preprocessing_identity(model)
+    return bool(pins.get('vocabulary_sha256') and pins.get('frequency_sha256')
+                and (model.get('method') != 'epizoo' or pins.get('filter_sha256')))
 
 
 def matching_preprocessing_files(model, files):
-    expected = model.get('resources', {})
-    for name in ('vocabulary', 'frequency', 'filter'):
-        for pin in (expected.get(name, {}).get('sha256'), model.get(name+'_sha256')):
-            if pin and pin != files.get(name, {}).get('sha256'):
-                return False
-    return True
+    bindings = preprocessing_identity(dict(resources=files))
+    return all(pin == bindings.get(key) for key, pin in preprocessing_identity(model).items())
 
 
 def installed_classes(resource):

@@ -170,7 +170,7 @@ def test_external_tfidf_provenance_and_range():
     data.obs['cell_sentences'] = ['[4]','[5]','[6]','[7]']
     def prepare():
         provenance = dict(preparation='ordered_native_tfidf')
-        osp._signals(data, None, dict(max_length=2), provenance, bindings)
+        osp._signals(data, None, provenance, bindings)
         return provenance
     assert prepare()['tfidf_frequency_usage'] == 'precomputed_input_frequency_unverified'
     data.uns['frequency_sha256'] = 'freq'

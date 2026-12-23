@@ -15,8 +15,8 @@ class Integration(Model):
     def complete(self, *, prompt, response_schema):
         data = json.loads(prompt)
         if 'turn_schema_version' in data:
-            decision = dict(kind='execute_plan', target=owner.RDI, context='new',
-                            arguments=[dict(tool=owner.RDI, argument='method', literal='EpiAgent', value='epiagent', evidence='EpiAgent')],
+            decision = dict(kind='execute_plan', target=owner.RDI_TRAIN, context='new',
+                            arguments=[dict(tool=owner.RDI_TRAIN, argument='method', literal='EpiAgent', value='epiagent', evidence='EpiAgent')],
                             roles=[dict(tool='concat_cells', port=f'dataset_{i+1}', source=f'source.{i}') for i in range(2)])
             if self.explicit:
                 decision['missing_parameters'] = ['steps','batch_size','learning_rate','warmup_steps']
@@ -25,11 +25,11 @@ class Integration(Model):
             sources = [dict(target=f'dataset_{i}', source=dict(kind='input', input=f'input_{i}_path')) for i in (1, 2)]
             sources.append(dict(target='source_label', source=dict(kind='registered_choice', choice='dataset')))
             steps = [dict(step_id='combine', tool='concat_cells', sources=sources, control_dependencies=[]),
-                     dict(step_id='train', tool=owner.RDI, control_dependencies=[], sources=[
+                     dict(step_id='train', tool=owner.RDI_TRAIN, control_dependencies=[], sources=[
                          dict(target='dataset', source=dict(kind='step_port', step='combine', source_port='dataset'))])]
             return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps)))
         if 'output_selection_schema_version' in data:
-            return json.dumps(dict(outputs=[dict(name='reference', step_id='train', output_key='analysis_path')]))
+            return json.dumps(dict(outputs=[dict(name='reference', step_id='train', output_key='model_path')]))
         return super().complete(prompt=prompt, response_schema=response_schema)
 
 
@@ -125,7 +125,7 @@ def test_effective_model_settings():
     cancer = review(owner.TRAIN, 'epizoo', model_type=owner.cancer.MODEL_TYPE, steps=40)
     assert cancer['warmup_steps'] == 8 and cancer['use_amp'] and cancer['batch_size'] == 4
     assert review(owner.species_models.POSTTRAIN, 'epizoo', steps=1500)['warmup_steps'] == 300
-    assert review(owner.RDI, resume_checkpoint='a'*64)['steps'] is None
+    assert review(owner.RDI_TRAIN, resume_checkpoint='a'*64)['steps'] is None
     resume = review(owner.TRAIN, resume_checkpoint='a'*64, steps=45, extra_steps=5)
     assert resume['extra_steps'] == 5 and 'steps' not in resume and 'learning_rate' not in resume
     assert review(owner.TRAIN, resume_checkpoint='a'*64, warm_start=True, learning_rate=.01)['learning_rate'] == .01
@@ -161,7 +161,7 @@ def test_future_matrix(tmp_path, monkeypatch, signals, declared, expected):
     args = dict(input_path=StepOutputRef('combine', 'matrix_path'))
     if declared:
         args['matrix_semantics'] = declared
-    selected = dict(combine=('concat_cells', combined), train=(owner.RDI, args))
+    selected = dict(combine=('concat_cells', combined), train=(owner.RDI_TRAIN, args))
     def context(step):
         return OperationPreparationContext(registry.get(selected[step][0]), step, registry, selected, {}, {}, [], None, None, {})
     prepared = prepare_operation(combined, context('combine'))
@@ -221,7 +221,7 @@ def test_reselection_after_failed_integration(tmp_path, monkeypatch):
                     self.propose_history = False
                     self.repairs += not self.history
                     return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
-                        dict(step_id='train', tool=owner.RDI, control_dependencies=[], sources=[
+                        dict(step_id='train', tool=owner.RDI_TRAIN, control_dependencies=[], sources=[
                             dict(target='dataset', source=dict(kind='context', handle=saved['handle']))])])))
             return super().complete(prompt=prompt, response_schema=response_schema)
 
@@ -235,7 +235,7 @@ def test_reselection_after_failed_integration(tmp_path, monkeypatch):
     monkeypatch.setattr(_native_process, 'call', lambda operation, args, local: local())
     consumed = []
     def stop(operation, payload, local):
-        assert payload['tool'] == owner.RDI
+        assert payload['tool'] == owner.RDI_TRAIN
         consumed.append(payload['values'])
         raise ValueError('Controlled downstream failure before training')
     monkeypatch.setattr(owner, 'call', stop)
@@ -269,7 +269,7 @@ def test_reselection_after_failed_integration(tmp_path, monkeypatch):
         question = app.submit_turn('session', f'integrate{i}',
             'Continue from the verified concatenation using EpiAgent.' if model.history else '我想用 EpiAgent 整合这两个数据集。',
             expected_generation=0, **source, parameter_overrides=[
-                dict(tool=owner.RDI, argument=k, value=v) for k,v in settings.items()])
+                dict(tool=owner.RDI_TRAIN, argument=k, value=v) for k,v in settings.items()])
         assert question.status == 'clarification', question.to_dict()
         keys = {c['argument'] for c in question.clarification_choices}
         assert 'steps' in keys and ('matrix_semantics' in keys) == (i == 0), keys
@@ -351,7 +351,7 @@ def test_overlapping_batch_annotations_require_a_decision(tmp_path):
         data.write_h5ad(path)
         inputs[f'input_{i}_path'] = str(path)
     args = dict(input_path=StepOutputRef('combine', 'matrix_path'))
-    selected = dict(combine=('concat_cells', inputs), train=(owner.RDI, args))
+    selected = dict(combine=('concat_cells', inputs), train=(owner.RDI_TRAIN, args))
     context = OperationPreparationContext(registry.get('concat_cells'), 'combine', registry,
                                           selected, {}, {}, [], None, None, {})
     explicit = dict(inputs, label='file_id', keys=['x', 'y'])
@@ -363,7 +363,7 @@ def test_overlapping_batch_annotations_require_a_decision(tmp_path):
     assert 'source_label' not in prepare_operation(inputs, context)
     assert prepare_operation(explicit, context) == explicit
     selected['combine'] = ('concat_cells', explicit)
-    train = OperationPreparationContext(registry.get(owner.RDI), 'train', registry,
+    train = OperationPreparationContext(registry.get(owner.RDI_TRAIN), 'train', registry,
                                         selected, {}, {}, [], None, None, {})
     assert owner._prepare_measurement(args, train, dict(args), rdi=True)['batch_label'] == 'study'
     with pytest.raises(ScientificInputRequired):
@@ -443,8 +443,8 @@ def test_subset_to_training_preserves_matrix_evidence(tmp_path, monkeypatch, mea
     turn = app.submit_turn('session', 'subset', 'Select the retained cells and integrate with EpiAgent.',
         expected_generation=0, attachment_ids=[resource.resource_id], parameter_overrides=[
             dict(tool='subset_cells', argument='criteria', value=dict(field_1='keep', in_1_1=True)),
-            dict(tool=owner.RDI, argument='species', value='human'),
-            dict(tool=owner.RDI, argument='assembly', value='hg38')])
+            dict(tool=owner.RDI_TRAIN, argument='species', value='human'),
+            dict(tool=owner.RDI_TRAIN, argument='assembly', value='hg38')])
     assert turn.status == 'clarification' and not executor.plans, turn.to_dict()
     keys = {o['argument'] for o in turn.clarification_choices}
     assert 'steps' in keys and 'matrix_semantics' not in keys

@@ -367,7 +367,8 @@ def test_sorted_manifest_replay_preserves_scenario_controls_and_complete_scoring
 
 
 @pytest.mark.parametrize('comparable', [True, False])
-def test_experimental_contexts_count_both_sides_without_empty_metrics(tmp_path, comparable):
+@pytest.mark.parametrize('plot', [True, False])
+def test_experimental_contexts_count_both_sides_without_empty_metrics(tmp_path, comparable, plot):
     import anndata as ad
     from agent.tools.analysis import knockout_study as study
 
@@ -391,7 +392,7 @@ def test_experimental_contexts_count_both_sides_without_empty_metrics(tmp_path, 
         data.X,
         np.ones(1),
         dict(
-            observed_populations={'promoter': 'drug'},
+            plot=plot, observed_populations={'promoter': 'drug'},
             observed_column='condition',
             context_column='batch',
             max_length=5,
@@ -407,7 +408,15 @@ def test_experimental_contexts_count_both_sides_without_empty_metrics(tmp_path, 
     assert sum(v['reason'] == 'missing_context_label' for v in m['unavailable_contexts']) == 1
     table = pd.read_csv(tmp_path / 'evaluation.tsv.gz', sep='\t')
     assert table.loc[table.status == 'unavailable', 'before'].isna().all()
-    assert (tmp_path / 'distances.png').exists() == comparable
+    assert (tmp_path / 'distances.png').exists() == (plot and comparable)
+    from types import SimpleNamespace
+    from agent.application.result_reading import evaluation_views
+    provenance = dict(comparable_populations=len(m['populations']))
+    record = dict(resources=dict(manifest_identity=dict(provenance=provenance)))
+    step = SimpleNamespace(tool_name=study.EVALUATE, verification=SimpleNamespace(artifact_authority=record))
+    assert ('distances' in evaluation_views(step, {'metrics.json': {}})) == comparable
+    provenance.clear()  # No evidence of labeled population comparisons.
+    assert not evaluation_views(step, {'metrics.json': {}})
     if comparable:
         (row,) = m['populations']
         assert (row['context'], row['before'], row['after'], row['change']) == ('a', 3, 2, -1)
@@ -515,7 +524,7 @@ def test_scientific_panels_plot_saved_values_and_reference_coordinates(tmp_path,
             )
         ]
     )
-    f.distances(ev, [label], tmp_path)
+    plots['distances.png'] = f.distances(ev, [label])
     original, change = plots['distances.png'].axes
     np.testing.assert_array_equal(original.lines[0].get_xdata(), [7.0, 6.75])
     assert change.patches[0].get_width() == -0.25 and change.get_xlim()[0] < 0 < change.get_xlim()[1]

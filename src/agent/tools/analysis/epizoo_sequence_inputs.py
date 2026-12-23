@@ -295,7 +295,7 @@ def training_data(args, scratch, previous=None):
                 embedding_cells = dict(zip(embedded.obs_names[selected].tolist(), assignments.tolist()))
             else:
                 expected = assembly or args.get('assembly')
-                if expected and embedding_context.get('assembly', expected) != expected:
+                if expected and not sequence_reference.assembly_labels_match((embedding_context.get('assembly', expected), expected)):
                     raise ValueError('EpiZoo and count sources disagree on assembly')
                 # A shared barcode alone cannot link two populations. Require a
                 # recorded source or matching group annotations for every selected cell.
@@ -346,7 +346,7 @@ def regions(args, var, source_assembly):
     import pysam
 
     assembly = args.get('assembly') or source_assembly
-    if source_assembly and assembly != source_assembly:
+    if source_assembly and not sequence_reference.assembly_labels_match((assembly, source_assembly)):
         raise ValueError('Selected genome assembly differs from the accessibility source')
     genome, entry = sequence_reference.resolve_genome(assembly, args.get('sequence_species'), args.get('genome_resource'))
     coordinates = {**args, 'coordinate_system': args.get('coordinate_system', 'zero_based_half_open')}

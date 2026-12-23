@@ -11,6 +11,7 @@ from matplotlib.figure import Figure
 import numpy as np
 import pandas as pd
 import pytest
+from agent.tools._file_identity import snapshots
 
 import agent.report.visualization as visualization_module
 from agent.orchestration import ToolRegistry, build_default_tool_registry
@@ -218,7 +219,7 @@ def _overlay_source():
     payload=dict(cell_ids=('a','b','c','d'),coordinates=np.array([[0,0],[1,1],[2,2],[3,3]],dtype=np.float32),
         labels=pd.Series(pd.Categorical([1,'1',None,1],categories=[1,'1','unused'],ordered=True)),
         field='result:condition',correspondence=dict(basis='exact_original_source',n_cells=4,cell_order_sha256='a'*64),
-        sources=[dict(role=role,producing_step_id=step,tool_name=tool,artifact_path='/private/fixture',
+        sources=[dict(role=role,producing_step_id=step,tool_name=tool,artifact_path=__file__,
             integrity=dict(sha256='b'*64)) for role,step,tool in (
             ('coordinates','old-umap','run_snapatac2'),('categories','new-labels','run_snapatac2'))])
     return payload
@@ -228,7 +229,7 @@ def test_explicit_cell_overlay_keeps_typed_categories_and_uses_existing_bundle(t
     payload = _overlay_source()
     monkeypatch.setattr(visualization_module, '_verified_evidence_snapshot',
         lambda *a, **k: pytest.fail('Interaction figure requested fabricated Run evidence.'))
-    result=visualization_module.build_cell_overlay_visualizations(lambda:payload,tmp_path/'output',
+    result=visualization_module.build_cell_overlay_visualizations((visualization_module._cell_plot(payload),),tmp_path/'output',snapshots([__file__]),
         publisher=dict(session_id='session',turn_id='figure-request'))
     assert result['n_figures']==1 and result['figures'][0]['figure_kind']=='umap_categorical'
     manifest=json.loads(Path(result['manifest_path']).read_bytes())
@@ -240,7 +241,7 @@ def test_explicit_cell_overlay_keeps_typed_categories_and_uses_existing_bundle(t
     assert manifest['publisher'] == dict(kind='interaction',session_id='session',turn_id='figure-request')
     assert 'source' not in manifest and not {'run_id','evidence_path','plan_id'} & set(result)
     assert manifest['validation']['explicit_accepted_sources_and_ordered_cells']
-    assert manifest['figures'][0]['plotting_data_sha256'] == visualization_module._cell_overlay_projection(lambda:payload)[0].plotting_data_sha256
+    assert manifest['figures'][0]['plotting_data_sha256'] == visualization_module._cell_plot(payload).plotting_data_sha256
     legacy_id = 'cell-overlay-' + manifest['figures'][0]['plotting_data_sha256'][:16]
     assert manifest['figures'][0]['figure_id'] == legacy_id
     assert Path(result['figures'][0]['figure_path']).name == legacy_id + '.png'
@@ -248,13 +249,17 @@ def test_explicit_cell_overlay_keeps_typed_categories_and_uses_existing_bundle(t
 
 def test_interaction_figure_source_mutation_during_render_leaves_no_published_bundle(tmp_path, monkeypatch):
     payload = _overlay_source()
+    source = tmp_path/'coordinates'
+    source.write_bytes(b'original')
+    for item in payload['sources']:
+        item['artifact_path'] = str(source)
     render = visualization_module._render_figure
     def mutate(projection, path):
         render(projection, path)
-        payload['coordinates'] = payload['coordinates'] + 1
+        source.write_bytes(b'changed')
     monkeypatch.setattr(visualization_module, '_render_figure', mutate)
     with pytest.raises(AnalysisVisualizationError, match='source changed'):
-        visualization_module.build_cell_overlay_visualizations(lambda:payload,tmp_path/'output',
+        visualization_module.build_cell_overlay_visualizations((visualization_module._cell_plot(payload),),tmp_path/'output',snapshots([source]),
             publisher=dict(session_id='session',turn_id='figure-request'))
     assert list((tmp_path/'output').iterdir()) == []
 
@@ -266,7 +271,7 @@ def test_interaction_figure_large_dimensions_fail_before_render_without_dropping
     monkeypatch.setattr(visualization_module, '_render_figure',
         lambda *a, **k: pytest.fail('Oversized projection entered the renderer.'))
     with pytest.raises(AnalysisVisualizationError, match='image dimensions'):
-        visualization_module.build_cell_overlay_visualizations(lambda:payload,tmp_path/'output',
+        visualization_module.build_cell_overlay_visualizations((visualization_module._cell_plot(payload),),tmp_path/'output',snapshots([__file__]),
             publisher=dict(session_id='session',turn_id='figure-request'))
     assert len(payload['labels']) == 3000
 
@@ -665,8 +670,8 @@ def test_categorical_overlay_projects_the_recorded_umap_version():
     payload['coordinates'] = np.tile(payload['coordinates'], (1000, 1))
     payload['cell_ids'] = tuple(map(str, range(len(payload['coordinates']))))
     payload['labels'] = pd.concat([payload['labels']] * 1000, ignore_index=True)
-    old, = visualization_module._cell_overlay_projection(lambda: payload, umap_version=3)
-    new, = visualization_module._cell_overlay_projection(lambda: payload)
+    old = visualization_module._cell_plot(payload, umap_version=3)
+    new = visualization_module._cell_plot(payload)
     assert old.plotting_data_sha256 == new.plotting_data_sha256
     assert 'projection_version' not in old.presentation and new.presentation['projection_version'] == 4
     assert new.presentation['point_size'] < old.presentation['point_size']

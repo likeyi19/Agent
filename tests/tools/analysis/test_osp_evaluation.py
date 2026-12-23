@@ -66,7 +66,7 @@ def test_unpaired_alternate_reference_and_no_model_load(tmp_path, monkeypatch):
         var=pd.DataFrame(index=['z','y','x']), obs=pd.DataFrame(dict(wave=['a','a','b','b','b']),
         index=list('mnopq')))
     metrics = response.evaluate_osp(p,r,dict(reference_label='wave',control_label='a',stimulated_label='b'),
-                                    tmp_path,dict(**identity,source_sha256='2'*64),{})
+                                    tmp_path,dict(**identity,source_sha256='2'*64))
     assert (metrics['predicted_cells'],metrics['truth_cells'],metrics['resting_cells']) == (1,3,2)
     assert metrics['prediction_resting_cells'] == 1
     assert metrics['prediction_source_sha256'] == '1'*64
@@ -77,32 +77,29 @@ def test_unpaired_alternate_reference_and_no_model_load(tmp_path, monkeypatch):
     np.testing.assert_allclose(frame.predicted_change, [-2.5,6.5,-2])
     with pytest.raises(ValueError, match='identities'):
         response.evaluate_osp(p,r,dict(reference_label='wave',control_label='a',stimulated_label='b'),
-                              tmp_path,dict(**identity,source_sha256='1'*64),{})
+                              tmp_path,dict(**identity,source_sha256='1'*64))
 
 
 def test_observed_osp_sampling_uses_prediction_seed(tmp_path, monkeypatch):
     from epiagent import inference
-    from agent.tools.analysis import cell_representation as rep
-
-    path = str(tmp_path/'predicted.h5ad')
-    checkpoint = tmp_path/'model.pth'
-    checkpoint.touch()
-    (tmp_path/'manifest.json').write_text('{}')
-    pin = file_sha256(checkpoint)
-    parent = dict(arguments=dict(trained_model_path='trained', trained_model_sha256='parent'),
-                  provenance=dict(trained_manifest_sha256='parent',checkpoint_sha256=pin))
-    monkeypatch.setattr(rep.OWNERS[rep.OSP_PREDICT].publication, 'selected',
-                        lambda *_: (parent, dict(analysis_path=path, analysis_sha256='prediction')))
-    monkeypatch.setattr(rep.OWNERS[rep.OSP_TRAIN].publication, 'selected',
-                        lambda *_: ({'training':{'architecture':{}}}, dict(model_path=str(checkpoint), model_sha256=pin)))
+    from agent.tools.analysis import response_projection as project, model_inputs
+    from agent.tools.analysis import prediction_evaluation
+    reference = tmp_path/'truth.h5ad'
+    info = dict(device='cpu', batch_size=1, max_length=8, source_sha256='orig', model_resource='id',
+                vocabulary_sha256='v', frequency_sha256='f', seed=17)
+    truth = ad.AnnData(sparse.csr_matrix(np.ones((1,12))), uns=info)
+    truth.obs['cell_sentences'] = [str(list(range(4,16)))]
+    truth.obs['wave'] = ['stim']
+    truth.write_h5ad(reference)
+    monkeypatch.setattr(project, 'library', lambda:None)
+    monkeypatch.setattr(model_inputs, 'prediction_encoder', lambda *a,**k: ('weights', {'architecture':{}}))
+    monkeypatch.setattr(prediction_evaluation, '_prepare_native_reference',
+                        lambda *a,**kw: (truth, {}, {'resource':'v'}))
     monkeypatch.setattr(epiagent_osp, 'load_model', lambda *a, **kw: None)
     monkeypatch.setattr(inference, 'infer_cell_embeddings', lambda m, d, loader: next(iter(loader)).numpy())
-    pred = ad.AnnData(uns=dict(osp_prediction=dict(trained_manifest_sha256='parent', checkpoint_sha256=pin,
-                         device='cpu', batch_size=1, max_length=8, seed=17)))
-    truth = ad.AnnData(sparse.csr_matrix(np.ones((1,12))))
-    truth.obs['cell_sentences'] = [str(list(range(4,16)))]
     np.random.seed(93)
-    tokens, _ = response._observed_embeddings(pred, truth, dict(input_path=path), False, {path:'prediction'})
+    _, _, tokens, _ = project.measured(truth, reference, 'different',
+        dict(reference_label='wave',stimulated_label='stim', seed=123), dict(provenance=info), {}, False)
     expected = np.random.RandomState(17).choice(range(4,16), 6, replace=False)
     np.testing.assert_array_equal(tokens[0], [1, *sorted(expected), 2])
 
@@ -130,3 +127,50 @@ def test_exact_source_contrast_and_ot_preparation(tmp_path, budget):
         spec.preparation_owner(dict(args,reference_label='other'),context)
     assert {r.argument:r.choices for r in exc.value.requirements} == {
         'control_label':('g','h'), 'stimulated_label':('g','h')}
+
+
+def test_uploaded_osp_signals_without_model_or_history(tmp_path, monkeypatch):
+    import json
+    from agent.tools.analysis import sequence_prediction
+    from pathlib import Path
+
+    identity = dict(frequency_sha256='a'*64, vocabulary_sha256='b'*64)
+    fixed = ad.AnnData(np.array([[.5,.1,.9],[.6,.2,.8]]), obs=pd.DataFrame(index=['c','d']),
+        uns=dict(matrix_semantics=epiagent_osp.MEASUREMENT, assembly='hg38', osp_prediction=identity))
+    truth = ad.AnnData(sparse.csr_matrix([[.1,.2,.3],[.3,.4,.2],[.4,.1,.8],[.7,.2,.6]]),
+        obs=pd.DataFrame(dict(condition=['r','r','s','s']), index=list('abcd')),
+        uns=dict(identity,assembly='hg38',matrix_semantics='native_tfidf'))
+    fixed.write_h5ad(tmp_path/'fixed.h5ad')
+    truth.write_h5ad(tmp_path/'truth.h5ad')
+    monkeypatch.setattr(sequence_prediction,'library',lambda: pytest.fail('model lookup'))
+    monkeypatch.setattr(response, 'rank_measured_features', lambda r,t: (np.arange(3),np.array([2.,1.,-1.])))
+    result = evaluation._execute(dict(input_path=str(tmp_path/'fixed.h5ad'),reference_path=str(tmp_path/'truth.h5ad'),
+        evaluation='perturbation_response',reference_label='condition',control_label='r',stimulated_label='s',
+        output_dir=str(tmp_path/'scores')),None)
+    scores = json.loads(Path(result['metrics_path']).read_text())
+    assert scores['response_model'] == 'OSP' and scores['truth_cells'] == 2
+    assert not scores.get('trained_manifest_sha256') and not scores.get('prediction_source_sha256')
+    assert not (tmp_path/'scores/osp-states.png').exists()
+    from agent.tools.analysis import response_projection
+    fits = []
+    def fit(x, seed):
+        fits.append(seed)
+        return x, 3
+    monkeypatch.setattr(response_projection, 'state_projection', fit)
+    fixed.obsm['X_epiagent_osp'] = np.eye(2)
+    fixed.obsm['X_epiagent_resting'] = -np.eye(2)
+    fixed.write_h5ad(tmp_path/'paired.h5ad')
+    for name, settings in [('all', {}), ('static', dict(plot_umap=False)), ('plain', dict(plot=False))]:
+        root = tmp_path/name
+        actual = evaluation._execute(dict(input_path=str(tmp_path/'paired.h5ad'),reference_path=str(tmp_path/'truth.h5ad'),
+            evaluation='perturbation_response',reference_label='condition',control_label='r',stimulated_label='s',
+            output_dir=str(root), umap_seed=19, **settings), None)
+        assert actual['metrics_sha256'] == result['metrics_sha256']
+        assert (root/'osp-fitting.png').exists() == (name != 'plain')
+        assert (root/'state.png').exists() == (root/'condition.png').exists() == (name == 'all')
+    reused = tmp_path/'reused'
+    evaluation._execute(dict(input_path=str(tmp_path/'paired.h5ad'),reference_path=str(tmp_path/'truth.h5ad'),
+        evaluation='perturbation_response',reference_label='condition',control_label='r',stimulated_label='s',
+        output_dir=str(reused), coordinates_path=str(tmp_path/'all/states.h5ad')),None)
+    assert (reused/'state.png').is_file() and not (reused/'states.h5ad').exists()
+    assert fits == [19]

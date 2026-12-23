@@ -136,10 +136,10 @@ def test_legacy_misindex_is_normalized_only_at_provider_boundary():
     assert historical.start == grounded.start - 1
 
 
-def test_normalized_species_choice_and_unicode_exact_string():
+def test_normalized_model_choice_and_unicode_exact_string():
     registry = build_default_tool_registry()
     for text, literal, tool, argument, extra, expected in [
-        ('These are human cells.', 'human', 'epizoo_embed_cells', 'species', {'value': 'human'}, 'human'),
+        ('Use EpiAgent.', 'EpiAgent', 'infer_reference_embeddings', 'method', {'value': 'epiagent'}, 'epiagent'),
         ('Use column “细胞 类型”.', '细胞 类型', 'evaluate_cell_clustering', 'label_key', {}, '细胞 类型'),
     ]:
         declaration, = parse_decision(wire(literal, text, tool=tool, argument=argument, **extra), utterance=text).arguments
@@ -155,23 +155,26 @@ def test_mixed_wire_or_forged_fields_are_not_repaired():
 
 
 def test_categorical_parameter_correction_uses_same_exact_evidence_boundary():
-    raw = json.loads(wire('human', 'These are human cells.', tool='epizoo_embed_cells',
-                          argument='species', value='human'))
+    raw = json.loads(wire('EpiAgent', 'Use EpiAgent.', tool='infer_reference_embeddings',
+                          argument='method', value='epiagent'))
     raw['decision'].pop('target')
     raw['decision'].update(kind='answer_parameters', pending='@parameters')
-    decision = parse_decision(json.dumps(raw), utterance='These are human cells.')
-    specification = build_default_tool_registry().get('epizoo_embed_cells').required_arguments['species']
-    assert admit_scientific_argument(decision.arguments[0], 'These are human cells.', specification) == 'human'
+    decision = parse_decision(json.dumps(raw), utterance='Use EpiAgent.')
+    specification = build_default_tool_registry().get('infer_reference_embeddings').required_arguments['method']
+    assert admit_scientific_argument(decision.arguments[0], 'Use EpiAgent.', specification) == 'epiagent'
 
 
 @pytest.mark.parametrize('tool,name,text,subject,value', [
     ('project_response_umap', 'include_measured', '加入实测结果', '实测结果', True),
     ('project_response_umap', 'include_measured', '不要加入实测结果', '实测结果', False),
-    ('evaluate_cell_predictions', 'visualize_states', '使用 UMAP 展示三组细胞', 'UMAP', True),
+    ('compare_cross_species_cells', 'project', '使用 UMAP 展示三组细胞', 'UMAP', True),
     ('posttrain_epizoo_model', 'recompute_df', '重新计算文档频率', '文档频率', True),
     ('predict_regulatory_sequences', 'use_amp', '不要使用自动混合精度', '自动混合精度', False),
     ('predict_cell_types', 'filter_rare', 'filter rare predictions', 'rare predictions', True),
     ('train_regulatory_sequence_model', 'shuffle', 'without shuffling samples', 'shuffling samples', False),
+    ('train_regulatory_sequence_model', 'shuffle', 'shuffle samples', 'shuffle samples', True),
+    ('infer_reference_embeddings', 'zero_shot', '用预训练模型也计算一版', '用预训练模型也计算一版', True),
+    ('infer_reference_embeddings', 'zero_shot', 'skip the pretrained baseline', 'pretrained baseline', False),
 ])
 def test_boolean_directives_bind_and_replay(tool, name, text, subject, value):
     from dataclasses import asdict
@@ -191,7 +194,6 @@ def test_boolean_directives_bind_and_replay(tool, name, text, subject, value):
 
 @pytest.mark.parametrize('change,reason', [
     (dict(subject='sample'), 'ungrounded_operand'),
-    (dict(subject='shuffle samples'), 'ungrounded_operand'),
     (dict(subject='other'), 'ungrounded_operand'),
     (dict(value=False), 'ungrounded_operand'),
     (dict(value=1), 'invalid_decision'),
@@ -233,3 +235,33 @@ def test_boolean_literal_and_source_scope_preserve_authority():
         _source_field_roles(registry, (), d.arguments)
     with pytest.raises(IntentError, match='ambiguous_parameter'):
         parse_decision(raw, utterance=text + ', ' + text)
+
+
+@pytest.mark.parametrize('name,phrase,selected,expected', [
+    ('metrics', 'ARI', ['nmi'], 'ari'),
+    ('metrics', 'kBET, iLISI and ARI', ['kBET', 'iLISI', 'ari'], ['kBET', 'iLISI', 'ari']),
+    ('representations', '预训练模型', ['zero_shot'], 'zero_shot'),
+    ('representations', 'both embeddings', ['zero_shot', 'integrated'], ['zero_shot', 'integrated']),
+    ('representations', 'PCA', ['integrated'], 'pca'),
+])
+def test_evaluation_selection_replays_exact_scoped_declaration(name, phrase, selected, expected):
+    from dataclasses import asdict
+    from agent.application.turn_decisions import _scientific_arguments
+    from agent.tools.analysis.integration_evaluation import TOOL
+    tool = build_default_tool_registry().get(TOOL)
+    spec = (tool.required_arguments | tool.optional_arguments)[name]
+    raw = wire(phrase, phrase, tool=TOOL, argument=name, value=selected)
+    decision = parse_decision(raw, utterance=phrase)
+    declaration, = _scientific_arguments([asdict(d) for d in decision.arguments])
+    assert admit_scientific_argument(declaration, phrase, spec) == expected
+
+
+@pytest.mark.parametrize('intent', ['ambiguous', 'conflicting'])
+def test_unresolved_pretrained_comparison_is_not_a_boolean(intent):
+    from agent.tools.analysis.cell_representation import RDI_INFER
+    text = 'maybe include the baseline'
+    raw = wire(text, text, tool=RDI_INFER, argument='zero_shot', subject='baseline', intent=intent, value=True)
+    with pytest.raises(IntentError, match='ambiguous_parameter'):
+        declaration, = parse_decision(raw, utterance=text).arguments
+        spec = build_default_tool_registry().get(RDI_INFER).optional_arguments['zero_shot']
+        admit_scientific_argument(declaration, text, spec)

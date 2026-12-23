@@ -164,6 +164,22 @@ def test_bundle_prediction_without_mandatory_renderer(tmp_path, monkeypatch):
         patch.setattr(seq, '_plot_prediction', lambda *a: pytest.fail('unexpected drawing'))
         plain = predict('plain')
     np.testing.assert_array_equal(plain, predict('drawn', plot=True))
+    parent = tmp_path/'plain/manifest.json'
+    row, = json.loads((parent.parent/'sequence-records.json').read_text())
+    observed = tmp_path/'observed.tsv'
+    observed.write_text('sequence_id\tsequence_sha256\tcondition\tmeasurement\tvalue\tprovenance\n'
+        + ''.join(f"{row['sequence_id']}\t{row['sequence_sha256']}\t{g}\tcounts\t1\tmatched\n" for g in groups))
+    reports = []
+    monkeypatch.setattr(seq, '_predict', lambda *a: pytest.fail('repeated prediction'))
+    for name, settings in [('default', {}), ('numbers', dict(plot=False))]:
+        root = tmp_path/name
+        result = seq.shared.execute_evaluation(dict(prediction_manifest_path=str(parent),
+            prediction_manifest_sha256=file_sha256(parent), observations_path=str(observed),
+            observations_sha256=file_sha256(observed), output_dir=str(root), **settings))
+        reports.append((result['metrics_sha256'], file_sha256(root/'matched-accessibility.tsv')))
+        manifest, _ = seq.shared.load(result['manifest_path'], result['manifest_sha256'])
+        assert bool(figure_roles(manifest)) == (root/'evaluation.png').exists() == (name == 'default')
+    assert reports[0] == reports[1]
     with pytest.raises(ValueError, match='model settings'):
         settings = tmp_path/'mismatch'
         settings.write_text(json.dumps(dict(groups=groups[::-1])))
@@ -396,3 +412,21 @@ def test_portable_species_preparation_without_genome(tmp_path, monkeypatch):
         config.write_text(json.dumps({**record, key: value}))
         with pytest.raises(ScientificDiagnostic, match='species|assembly'):
             prepare_registered(rep.EMBED, dict(job, **attached(config, 'model_config')))
+
+
+def test_track_metrics_and_figure_use_the_same_matches(tmp_path):
+    np.savez(tmp_path/'genomic-track.npz', chrom='chr1', positions=np.arange(4),
+             scores=np.arange(4)[:,None], groups=['A'])
+    truth = tmp_path/'observed.tsv'
+    truth.write_text('chrom\tposition\tcondition\tmeasurement\tassembly\tvalue\n'
+                     + ''.join(f'chr1\t{i}\tA\tcounts\thg38\t{i}\n' for i in (3,1,0)))
+    parent = dict(provenance=dict(reference=dict(assembly='hg38')))
+    results = []
+    for name, options in [('view',{}), ('plain',dict(plot=False))]:
+        root = tmp_path/name
+        root.mkdir()
+        metrics = seq._evaluate_track(options, root, tmp_path, parent, dict(measurement='counts'), truth, False)
+        assert metrics['metrics'][0]['pcc'] == pytest.approx(1)
+        assert (root/'evaluation.png').exists() == (name == 'view')
+        results.append([file_sha256(root/f) for f in ('matched-accessibility.tsv','epizoo-metrics.json')])
+    assert results[0] == results[1]

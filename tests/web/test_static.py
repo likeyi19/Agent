@@ -808,6 +808,8 @@ def test_scientific_execution_progress_displays_only_measured_percentage(status,
 
 @pytest.mark.parametrize('tool,phase,label', [
     ('impute_accessibility', 'signal_reconstruction', '可及性信号重建'),
+    ('infer_reference_embeddings', 'pretrained_embeddings', '计算预训练模型嵌入'),
+    ('infer_reference_embeddings', 'integrated_embeddings', '计算整合嵌入'),
     ('predict_cell_types', 'classification_inference', None),
     ('predict_osp_response', 'resting_embeddings', '提取静息或对照细胞表征'),
     ('predict_pt_response', 'conditional_response', '预测条件响应'),

@@ -382,8 +382,8 @@ _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
        for tool, owner in ccre_evolution.OWNERS.items()},
     **{tool: _ToolProjection(frozenset(owner.RESULT_FIELDS), representation.FACT_FIELDS, owner.CONTRACT, (
         _ArtifactProjection('manifest_path', owner.KIND+'_manifest', ('native_completion','artifact_integrity'), digest_field='manifest_sha256'),
-        *(_ArtifactProjection(prefix+'_path', owner.KIND if tool != representation.RDI else owner.KIND+'_'+prefix,
-            ('exact_source_identity',), digest_field=prefix+'_sha256') for prefix in owner.publication.outputs)))
+        *(_ArtifactProjection(prefix+'_path', owner.KIND if len(owner.OUTPUTS) == 1 else owner.KIND+'_'+prefix,
+            ('exact_source_identity',), digest_field=prefix+'_sha256') for prefix in owner.OUTPUTS)))
        for tool,owner in representation.OWNERS.items()},
     integration_evaluation.TOOL: _ToolProjection(frozenset(integration_evaluation.RESULT_FIELDS), ('n_cells',),
         integration_evaluation.CONTRACT, (
@@ -764,6 +764,9 @@ _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
 
 def tool_projection(tool_name, result):
     projection = _TOOL_PROJECTIONS.get(tool_name)
+    if tool_name == representation.RDI_TRAIN and 'analysis_path' not in result:
+        manifest, model, _ = projection.artifacts
+        return replace(projection, artifacts=(manifest, replace(model, kind=representation.OWNERS[tool_name].KIND)))
     if tool_name == 'inspect_scATAC' and projection is not None:
         return replace(projection, fact_fields=(*projection.fact_fields, *(field for field in
             ('structures', 'obs_metadata', 'var_metadata', 'obs_relationships') if field in result)))
@@ -927,6 +930,21 @@ def _project_artifacts(
             }
         )
     return artifacts
+
+
+def reference_models(manifest):
+    record = manifest['reference']
+    if not record.get('checkpoint_sha256'):
+        return []
+    source = ('retained reference' if record.get('reused_reference_sha256') else
+              'uploaded checkpoint' if record.get('model_source') == 'external' else 'trained model publication')
+    roles = [dict(representation='X_epiagent_rdi', model='EpiAgent_BC', source=source)]
+    if baseline := record.get('zero_shot_source'):
+        source = {'matching':'reused matching embedding', 'retained':'retained baseline'}.get(
+            baseline, 'installed pretrained checkpoint')
+        model = 'initial encoder' if baseline == 'matching' and not record.get('zero_shot_sha256') else 'EpiAgent'
+        roles.append(dict(representation='X_epiagent_zero_shot', model=model, source=source))
+    return roles
 
 
 def _checkpoint_training_state(training):
@@ -1109,6 +1127,12 @@ def _project_evidence(
             field: _plain_json(step_result.result[field], f"{step.step_id}.{field}")
             for field in projection.fact_fields
         }
+        if step.tool_name == "evaluate_cell_clustering":
+            if not step_result.resolved_arguments.get("plot", True):
+                facts["plot"] = False
+            if "layout_path" in step_result.result:
+                projection = replace(projection, artifacts=(*projection.artifacts,
+                    _ArtifactProjection("layout_path", "clustering_layout", ("verified_layout",), "layout_sha256")))
         if step.tool_name in ccre_evolution.OWNERS:
             facts.update(_plain_json(ccre_evolution.facts(step.tool_name, step_result.result)))
         if step.tool_name == integration_evaluation.TOOL:
@@ -1141,10 +1165,11 @@ def _project_evidence(
                                                  for d,row in info['directions'].items()}
             if manifest.get('representation_evidence_version') == 1:
                 arguments = manifest['arguments']
-                assembly = manifest['provenance']['assembly'] if step.tool_name in representation.ko.TOOLS else arguments['assembly']
+                assembly = manifest['provenance']['assembly'] if step.tool_name in representation.ko.TOOLS else arguments.get('assembly', manifest['provenance'].get('assembly'))
                 facts.update(assembly=assembly, preparation=manifest['provenance']['preparation'])
                 if step.tool_name == representation.RDI and manifest['profile'] == representation.OWNERS[representation.RDI].publication.profile:
-                    facts.update(embedding_dim=512, representations=['X_epiagent_zero_shot', 'X_epiagent_rdi'],
+                    initial = 'X_epiagent_initial' if manifest['training'].get('matching', {}).get('embedding') and 'checkpoint' not in manifest['training']['resources'] else 'X_epiagent_zero_shot'
+                    facts.update(embedding_dim=manifest['training']['architecture'].get('embedding_dim', 512), representations=[initial, 'X_epiagent_rdi'],
                                  batch_label=manifest['training']['batch_label'], label_column=manifest['training']['label_column'])
                 elif step.tool_name == representation.RDI:
                     from agent.tools.analysis.sequence_prediction import read
@@ -1160,6 +1185,9 @@ def _project_evidence(
                     facts.update(model_state=_checkpoint_training_state(training),
                                  requested_iterations=training.get('requested_iterations', arguments.get('steps')))
                     facts.update({k: training[k] for k in ('executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates') if k in training})
+                    if step.tool_name == representation.RDI_TRAIN and 'analysis_path' in step_result.result:
+                        facts.update(matching=training['matching'], representations=[training['matching']['embedding']],
+                                     batch_label=training['batch_label'])
                     if step.tool_name == representation.PT_TRAIN:
                         facts['graph_gene_count'] = len(training['graph']['genes'])
                         if 'training_cells' in training:
@@ -1195,6 +1223,8 @@ def _project_evidence(
                                  'measurement', 'reference_type_relationship', 'evaluation_scope', 'representation',
                                  'parent_optimizer_updates', 'query_population', 'query_resting_label', 'query_stimulated_label',
                                  'resting_label', 'stimulated_label', 'evaluation', 'held_out_type') if k in manifest['provenance']})
+                elif step.tool_name == representation.QDM and arguments.get('query_task', 'map') != 'map':
+                    facts.update(embedding_dim=manifest['provenance']['embedding_dim'], representations=['X_epiagent_qdm'])
                 elif step.tool_name == representation.QDM:
                     from agent.tools.analysis.sequence_prediction import read
                     pin = next(row for row in manifest['files'] if Path(row['path']).name == 'metrics.json')
@@ -1204,6 +1234,7 @@ def _project_evidence(
                 elif step.tool_name == representation.RDI_INFER:
                     reference = manifest['reference']
                     facts.update({k:reference[k] for k in ('batch_label','label_column','embedding_dim')})
+                    facts['representation_models'] = reference_models(manifest)
                     facts['representations'] = ['X_epiagent_rdi']
                     if 'zero_shot_source' in reference:
                         facts['representations'].append('X_epiagent_zero_shot')

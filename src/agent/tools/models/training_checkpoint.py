@@ -394,7 +394,7 @@ class CheckpointDownload:
         self.stream.close()
 
 
-def prepare_parent(tool, arguments, context):
+def prepare_parent(tool, arguments, context, *, vocab=None):
     """Resolve a typed continuation via the existing preparation question."""
     from agent.orchestration.prior_outputs import training_attempts
     from agent.schemas.orchestration import _serialize
@@ -438,7 +438,9 @@ def prepare_parent(tool, arguments, context):
         invalid('Select a saved checkpoint in this session.')
     inherit = context.tool.selected_scientific_contract(args).selection['inherited_parameters']
     inherit = set(inherit) - MODEL_ARGUMENTS - CHECKPOINT_CONTROLS
-    fixed = inherit & {'training_genes'} if warm else inherit - {'log_steps', 'save_steps', 'device'}
+    fixed = set() if warm else inherit - {'log_steps', 'save_steps', 'device', 'training_genes'}
+    # PT supervision is an unordered selection. Model and decoder axes are ordered.
+    selected = None
     candidates = {}
     for attempt, previous, _ in training_attempts(tool, with_arguments=True):
         if (previous.get('method') != 'epiagent' or (not warm and str(source.path) != previous.get('input_path'))
@@ -448,6 +450,16 @@ def prepare_parent(tool, arguments, context):
         if any(_serialize(args[k]) != previous[k] for k in fixed & args.keys() & previous.keys()
                if previous[k] is not None):
             continue
+        if (tool == PT_TRAIN and args.get('training_genes') is not None and previous.get('training_genes') is not None
+                and _serialize(args['training_genes']) != previous['training_genes']):
+            from agent.tools.analysis.perturbation_panel import supervision_genes
+            try:
+                if selected is None:
+                    selected = supervision_genes(args['training_genes'], vocab)
+                if supervision_genes(previous['training_genes'], vocab) != selected:
+                    continue
+            except ValueError as exc:
+                invalid(str(exc))
         for pointer, record in available([attempt], selector or 'latest', requested):
             if (str(source.path) == previous.get('input_path') and
                     record.get('source_sha256', None if tool == PT_TRAIN else source.sha256) != source.sha256):
@@ -492,11 +504,13 @@ def prepare_parent(tool, arguments, context):
         inherit -= training_review(context.tool, dict(previous, warm_start=True)).keys() - {'device'}
     for key in inherit & previous.keys():
         args.setdefault(key, previous[key])
-    if tool == PT_TRAIN and previous.get('training_genes') is None:
-        if args.get('training_genes') is not None:
-            invalid('This checkpoint used implicit all-gene supervision. Omit the positive list to continue it.')
-        args.pop('training_genes', None)
-        args['supervision'] = 'all'
+    if tool == PT_TRAIN:
+        # Keep the original representation in the signed training contract.
+        if previous.get('training_genes') is None:
+            args.pop('training_genes', None)
+            args['supervision'] = 'all'
+        else:
+            args['training_genes'] = previous['training_genes']
     completed, horizon = record['step'], record['horizon']
     args['checkpoint_step'] = completed
     if not warm:

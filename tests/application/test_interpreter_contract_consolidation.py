@@ -364,6 +364,7 @@ def test_joint_embedding_columns_and_numeric_budget_offer_their_registered_forms
     budget = dict(tool='posttrain_epizoo_model', argument='steps', native_function=None,
                   literal='4', evidence='4 iterations')
     assert accepts(forms, dict(field, native_function=None), schema)
-    assert not accepts(forms, dict(field, source='source.0', mode='offered', value='field_0_0'), schema)
+    assert accepts(forms, dict(field, source='source.0', mode='offered', value='field_0_0'), schema)
+    assert not accepts(forms, dict(field, source='source.0', mode='offered', value='field_1_0'), schema)
     assert accepts(forms, budget, schema)
     assert not accepts(forms, dict(budget, value='both'), schema)

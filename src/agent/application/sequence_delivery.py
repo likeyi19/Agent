@@ -54,7 +54,7 @@ FILES = {
     'motif-matches.tsv': ('Native match statistics, TF names and aligned coordinates', 'text/tab-separated-values; charset=utf-8'),
     'tomtom-report.zip': ('Native Tomtom report, reference matrices and alignment assets', 'application/zip'),
     'annotation-figures.zip': ('Attribution and motif annotation figures', 'application/zip'),
-    'evaluation.png': ('Accessibility density and PCC distributions', 'image/png'),
+    'evaluation.png': ('Regulatory prediction evaluation', 'image/png'),
 }
 
 PROJECTED_ROLES = frozenset({
@@ -219,11 +219,10 @@ def metadata_bytes(value):
 
 def figure_roles(manifest):
     figure = {
-        owner.KIND: ('scores.png','dnase_score_heatmap'),
+        owner.KIND: ('scores.png','dnase_score_heatmap') if manifest['result'].get('n_figures', 1) else None,
         sequence_optimization.KIND: ('design.png','sequence_optimization_trajectory'),
         sequence_generation.KIND: ('composition.png','sequence_generation_composition'),
         epizoo.TRAIN_KIND: ('training.png', 'epizoo_sequence_training'),
-        epizoo.EVAL_KIND: ('evaluation.png', 'epizoo_sequence_evaluation'),
     }.get(manifest['kind'])
     return [figure] if figure else [(name, manifest['kind']) for name in
         owner.sequence_figure_names(manifest['kind'], manifest['result'])]

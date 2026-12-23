@@ -184,7 +184,8 @@ class OperationPreparationContext:
             conflicts = set(accepted.get('conflicts', ()))
             if len(species_claims) > 1 and any(not species_match(species_claims[0], claim) for claim in species_claims[1:]):
                 conflicts.add('species')
-            if len(assembly_claims) > 1:
+            from agent.tools.analysis.sequence_reference import assembly_labels_match
+            if not assembly_labels_match(assembly_claims):
                 conflicts.add('assembly')
             return dict(values, conflicts=conflicts)
         if not observe or values.get('assembly') is not None:

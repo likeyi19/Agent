@@ -10,6 +10,7 @@ import logging
 import re
 
 from agent.schemas.orchestration import _JsonModel, _serialize, freeze_json_mapping
+from agent.orchestration.scientific_inputs import ScientificInputRequired
 from .turn_decisions import IntentError, _object, _shape
 from .session_state import SessionConflictError
 from .turn_context import stored_step, result_groups as _result_groups, result_descriptions
@@ -357,7 +358,9 @@ def public(captured, state, registry, *, sessions, utterance, execution_inputs=N
                 entry['original_specimen_request'] = quote
         result['result_groups'].append(entry)
         from .dialogue_evidence import DetailRequest, detail_sections
-        if canonical['tool'] == 'map_query_data' and canonical['evidence_status'] == 'available':
+        if canonical['tool'] == 'map_query_data' and any(
+                f.field == 'mapping_metrics' and f.status == 'available' and f.value.get('transfer_status') == 'performed'
+                for f in views[canonical['handle']].facts):
             entry['prediction_detail'] = 'qdm_predictions'
         if canonical['tool'] in SEQUENCE_DETAILS and canonical['evidence_status'] == 'available':
             entry['sequence_detail'] = SEQUENCE_DETAILS[canonical['tool']]
@@ -521,6 +524,16 @@ def admit(sessions, interaction, question, *, allow_unavailable=False):
         result['subject'] = subject
         return result
 
+    if question.target.output.startswith('source.'):
+        drawing = question.visualization or {}
+        if (drawing.get('kind') not in ('coordinate_plot', 'evaluation_plot')
+                or drawing.get('coordinates', drawing.get('source')) != question.target.output
+                or any((question.comparison, question.target.subject, question.detail, question.export))):
+            raise IntentError('invalid_reference')
+        from .dialogue_execution import _research_intent
+        return dict(kind='answer', intent='scientific', dialogue_version=1, target=None, comparison=None,
+            previous_subject=None, focus=interaction.utterance, predecessor=captured['predecessor'],
+            **_research_intent(interaction, question))
     target = resolve(question.target, 'target')
     comparison = None if question.comparison is None else resolve(question.comparison, 'comparison')
     detail = question.detail
@@ -687,7 +700,11 @@ def context(sessions, session_id, admitted, *, evidence_targets=None, historical
     for index, (target, view) in enumerate(zip(targets, views)):
         claim_limit = len(claims) + MAX_CLAIMS_PER_TARGET
         revision = next(r for r in state.revisions if r.revision_id == target['revision_id'])
-        label = f'version {state.revisions.index(revision)+1}, {target["output_name"]}'
+        from .result_summary import reference_title
+        from agent.locales import message
+        title = reference_title(view.source.tool_name, {f.field:f.value for f in view.facts if f.status == 'available'})
+        name = message('en', title) if title else target['output_name']
+        label = f'version {state.revisions.index(revision)+1}, {name}'
         labels.append(dict(handle=f't{index}', label=label, subject=target['subject'], is_active=view.is_active,
                            tool=view.source.tool_name,
                            coverage=[dict(field=f.field,status=f.status,value=_serialize(f.value)) for f in view.coverage]))
@@ -1240,8 +1257,14 @@ def generate(model, question, focus, public, claims, *, diagnostic=None, convers
     from .responses import CONVERSATION_LANGUAGE
     if diagnostic is not None:
         diagnostic['evidence'] = public
+    # Summary choices already identify the verified target. Keep the original
+    # output alias only for resolving the chosen IDs back to saved references.
+    evidence = public
+    if candidates := public.get('summary_candidates'):
+        evidence = dict(public, summary_candidates=[{k:v for k,v in row.items() if k != 'output'}
+                                                   for row in candidates])
     payload = dict(dialogue_schema_version=4, question=question, focus=focus, conversation=conversation,
-                   conversation_language=language, evidence=public,
+                   conversation_language=language, evidence=evidence,
                    instructions=(*ANSWER_INSTRUCTIONS, CONVERSATION_LANGUAGE))
     schema = response_schema(public, claims)
     raw = _language_complete(model, json.dumps(payload, ensure_ascii=False), schema)
@@ -1265,6 +1288,8 @@ def _compose_presentation(sessions, session_id, interaction, model):
         return (), (), {}
     try:
         return sessions.compose_visualization(session_id, interaction)
+    except ScientificInputRequired:
+        raise
     except (ValueError, TypeError, KeyError, RuntimeError, OSError, StopIteration):
         logging.getLogger(__name__).warning('Requested scientific presentation unavailable; accepted results preserved.')
         from .result_reading import coordinate_plot_request
@@ -1347,12 +1372,30 @@ def answer(sessions, session_id, interaction, model, *, evidence_targets=None, q
     plot_delivery = {}
     if evidence_targets is None and any(interaction.admitted.get(k) is not None
                                       for k in ('visualization', 'visualization_continuation')):
-        artifacts, _, plot_delivery = _compose_presentation(sessions, session_id, interaction, model)
+        try:
+            artifacts, _, plot_delivery = _compose_presentation(sessions, session_id, interaction, model)
+        except ScientificInputRequired as exc:
+            from .turn_decisions import Clarify
+            roles = tuple(item.port for item in exc.requirements)
+            return TurnOutcome('clarify', 'clarification', Clarify('missing_input_roles', roles, True), text=str(exc))
         if plot_delivery.get('options'):
             from .visualization_selection import question_outcome
             return question_outcome(sessions, interaction, plot_delivery)
         if not plot_delivery and (interaction.admitted.get('visualization') or {}).get('kind') == 'coordinate_plot':
             plot_delivery = dict(visualization='unavailable')
+        if interaction.admitted.get('target') is None:
+            # A registered layout has no Run facts to explain or cite.
+            from agent.locales import message
+            rows = plot_delivery.get('plots', ())
+            delivered = sum(row['status'] == 'delivered' for row in rows)
+            title = message(interaction.language, 'figure.figures')
+            unavailable = message(interaction.language, 'evidence.unavailable')
+            text = f'{title} · {delivered}/{len(rows)}' if rows else title
+            missing = [str(row['index'] + 1) for row in rows if row['status'] != 'delivered']
+            if missing or not artifacts:
+                text += ' · ' + unavailable + ' ' + ', '.join(missing)
+            return TurnOutcome('answer', 'answered' if artifacts else 'unavailable',
+                               text=text, artifacts=artifacts, language=interaction.language)
         if plot_delivery:
             plot_delivery['requested'] = ['visualization']
     from dataclasses import replace
@@ -1590,10 +1633,11 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None, presentati
             native_delivery = tuple(f for f in figures if f['metadata']['kind'] not in ('umap_coordinates', 'umap_leiden'))
         elif (drawing and drawing.get('kind') == 'coordinate_plot' and drawing['coordinates'] == 'new'
               and presentation is None and any('coloring' in f['metadata'] for f in figures)):
-            from .result_reading import _selected_output
+            from .result_reading import _selected_outputs
             from .visualization_selection import native_coordinate_plots
-            coordinate = _selected_output(sessions, state, interaction, 'visualization_coordinates')
-            native_delivery, plot_delivery = native_coordinate_plots(figures, drawing, coordinate)
+            coordinates = _selected_outputs(sessions, state, interaction, 'visualization_coordinates')
+            if len(coordinates) == 1:
+                native_delivery, plot_delivery = native_coordinate_plots(figures, drawing, coordinates[0])
         relationships = _figure_relationships(state, figures, native_delivery)
     except (ValueError, TypeError, KeyError, RuntimeError, OSError, StopIteration):
         limitations.append('Accepted figure identity is unavailable.')

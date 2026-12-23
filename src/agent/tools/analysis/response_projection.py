@@ -11,36 +11,19 @@ from agent.tools.data.authority_context import current
 from .sequence_prediction import library, write
 
 
-def state_projection(vectors, states, cell_ids, seed):
+def state_projection(x, seed):
     import umap
-    x = np.vstack(vectors)
-    result = dict(states=states, cell_ids=cell_ids, random_state=seed, method='Joint UMAP')
-    if len(x) < 3 or len(np.unique(x, axis=0)) < 2:
-        result.update(method='Unavailable', reason='Joint UMAP needs at least three rows and two distinct embeddings')
-        return result
+    if len(x) < 3 or not np.any(x != x[0]):
+        raise ValueError('Joint UMAP needs at least three rows and two distinct embeddings')
     neighbors = min(15, len(x) - 1)
     projection = umap.UMAP(n_neighbors=neighbors, init='random', random_state=seed, n_jobs=1)
-    try:
-        coords = projection.fit_transform(x)
-        if not np.isfinite(coords).all():
-            raise ValueError('Nonfinite UMAP coordinates')
-    except (ValueError, FloatingPointError, np.linalg.LinAlgError) as exc:
-        result.update(method='Unavailable', reason=str(exc))
-    else:
-        result.update(coordinates=coords, n_neighbors=neighbors)
-    return result
+    return projection.fit_transform(x), neighbors
 
 
 def populations(prediction, observed=None):
-    pt = prediction.uns.get('matrix_semantics') == 'pt_predicted_tfidf'
-    if not pt and prediction.uns.get('matrix_semantics') != 'osp_predicted_tfidf':
-        raise ValueError('Select published OSP or PT predictions')
-    info = prediction.uns['pt_prediction' if pt else 'osp_prediction']
-    source = info['source_sha256']
-    ids = prediction.obs.query_cell_id.to_numpy() if pt else prediction.obs_names.to_numpy()
-    genes = prediction.obs.target_gene.to_numpy() if pt else np.full(len(ids), info['query_stimulated_label'])
-    if not len(ids) or not pd.MultiIndex.from_arrays([ids,genes]).is_unique or pd.isna(ids).any() or pd.isna(genes).any():
-        raise ValueError('Expected distinct source cell and condition pairs')
+    from agent.tools.models.response_summary import response_rows
+    pt, info, ids, genes = response_rows(prediction)
+    source = info.get('source_sha256', 'prediction')
     controls = np.asarray(prediction.obsm['X_epiagent_control' if pt else 'X_epiagent_resting'])
     predicted = np.asarray(prediction.obsm['X_epiagent_pt' if pt else 'X_epiagent_osp'])
     unique = ids
@@ -48,8 +31,10 @@ def populations(prediction, observed=None):
         codes, unique = pd.factorize(ids, sort=False)
         first = np.flatnonzero(~pd.Index(ids).duplicated())
         shared = controls[first]
-        if not np.array_equal(controls, shared[codes]):
-            raise ValueError('Inconsistent shared controls')
+        for start in range(0, len(ids), len(first)):
+            block = slice(start, start + len(first))
+            if not np.array_equal(controls[block], shared[codes[block]]):
+                raise ValueError('Inconsistent shared controls')
         controls = shared
     groups = [('Input', unique, info.get('control_label' if pt else 'query_resting_label', 'Control'),
                controls, source), ('Prediction', ids, genes, predicted, source)]
@@ -68,26 +53,34 @@ def populations(prediction, observed=None):
 
 
 def measured(pred, path, checksum, args, parent, pins, pt):
-    from .prediction_evaluation import _prepare_native_reference
+    import h5py
+    from .prediction_evaluation import _prepare_native_reference, _signals
     from .perturbation_panel import identities, vocabulary, hgnc_resource
     from agent.tools.models import epiagent, epiagent_osp, epiagent_pt
     from agent.tools.models.epiagent_rdi import prepare_sentences
     from agent.tools.data.model_ccre_matrix import _vocabulary
-    from . import cell_representation as rep
-    info = parent['provenance']
-    catalog = library()
     from .model_inputs import prediction_encoder
-    checkpoint, training = prediction_encoder(parent,pins,pt=pt)
-    reference = ad.read_h5ad(path, backed='r')
-    try:
+    info = parent['provenance']
+    with h5py.File(path) as handle:
+        reference = _signals(handle)
         original = checksum == info['source_sha256']
+        if original and not pt and 'observed_stimulated_embeddings' in pred.uns:
+            field = args.get('reference_label') or info.get('condition_column')
+            label = args.get('stimulated_label') or info['query_stimulated_label']
+            labels = reference.obs[field]
+            ids = reference.obs_names[labels.eq(label).fillna(False)]
+            layout = pred.uns['osp_state_projection']
+            stored = np.asarray(layout['cell_ids'])[np.asarray(layout['states']) == 'Observed stimulated']
+            if len(ids) and np.array_equal(stored, ids):
+                return ids, label, pred.uns['observed_stimulated_embeddings'], checksum
         options = dict(args)
         if original:
             options.setdefault('reference_assembly', info['assembly'])
             options.setdefault('reference_matrix_semantics', info.get('input_measurement'))
+        catalog = library()
         data, _, extra = _prepare_native_reference(pred, reference, options, checksum, catalog, pt=pt)
         pins.update(extra)
-        if not extra:
+        if pt and not extra:
             vocab = catalog.get(info['model_resource'])['resource']['files']['vocabulary']
             checked_file(vocab['path'], info['vocabulary_sha256'])
             pins[vocab['path']] = info['vocabulary_sha256']
@@ -95,8 +88,7 @@ def measured(pred, path, checksum, args, parent, pins, pt):
                 raise ValueError('Measured states require the full ordered native cCRE axis')
         if (not pt and not data.var_names.equals(pred.var_names)
                 or data.uns.get('preprocessing', 'epiagent.preprocessing.global_TFIDF') != 'epiagent.preprocessing.global_TFIDF'
-                or data.uns.get('model_resource',info['model_resource']) != info['model_resource'] or
-                not data.obs_names.is_unique or any(data.uns.get(k) != info[k]
+                or not data.obs_names.is_unique or any(data.uns.get(k) != info[k]
                 for k in ('frequency_sha256','vocabulary_sha256'))):
             raise ValueError('Measured states require the full ordered native cCRE axis and matching preprocessing')
         field = args.get('reference_label') or (original and info.get('condition_column'))
@@ -117,18 +109,18 @@ def measured(pred, path, checksum, args, parent, pins, pt):
         rows = np.flatnonzero(labels.notna())
         if not len(rows):
             raise ValueError('No matching measured outcomes')
-        selected = data[rows]
-        selected = selected.to_memory() if selected.isbacked else selected.copy()
-    finally:
-        reference.file.close()
+        obs = data.obs.iloc[rows]
+        selected = ad.AnnData(data.X[rows, :], obs=obs[['cell_sentences']] if 'cell_sentences' in obs else obs[[]])
     _, sentences = prepare_sentences(selected, None, dict(preparation='ordered_native_tfidf'))
+    checkpoint, training = prediction_encoder(parent,pins,pt=pt)
     device = info['device']
     model = (epiagent_pt.load_model(Path(checkpoint), training['graph'], training['decoder_features'],
                                     device, from_backbone=False, config=training.get('architecture')) if pt else
              epiagent_osp.load_model(checkpoint, training['architecture'], device, from_backbone=False))
+    np.random.seed(int(info['seed']))
     vectors = epiagent.embed(model, sentences, device=device, batch_size=info['batch_size'],
         max_length=info['max_length'], is_random=True, phase='stimulated_embeddings')
-    return selected.obs_names, labels.iloc[rows].to_numpy(), vectors.astype('f4'), checksum
+    return selected.obs_names, labels.iloc[rows].to_numpy(), vectors.astype('f4', copy=False), checksum
 
 
 # The drawing and delivery paths share the same field-to-artifact declaration.
@@ -161,47 +153,89 @@ def measured_reference(args):
     return reference
 
 
+def read_embeddings(handle, pred, pt):
+    from anndata.io import read_elem
+    from .peak_h5ad import inspect
+    slots = ('pt', 'control') if pt else ('osp', 'resting')
+    keys = ['obsm/X_epiagent_' + name for name in slots]
+    inspect(handle, require_matrix=False, metadata_paths=keys, storage_only=True)
+    for key in keys:
+        pred.obsm[key.split('/')[1]] = read_elem(handle[key])
+
+
+def project(frame, vectors, root, seed, info, checksum, *, evaluation=False):
+    from importlib.metadata import version
+    vectors = np.vstack(vectors)
+    xy, neighbors = state_projection(vectors, seed)
+    metadata = dict(seed=seed, state_counts=frame.state.value_counts().to_dict(),
+        plotted_rows=len(frame), missing_coordinates=0, n_neighbors=neighbors, method='Joint UMAP', umap_version=version('umap-learn'),
+        prediction_sha256=checksum, init='random',
+        repeated_coordinates=len(frame)-len(np.unique(xy,axis=0)), draw_order='seeded permutation')
+    if info.get('checkpoint_sha256'):
+        metadata['checkpoint_sha256'] = info['checkpoint_sha256']
+    from .figure_fonts import optional_plot
+    slots = {'X_umap':xy}
+    if not evaluation:
+        slots['X_epiagent'] = vectors
+    ad.AnnData(obs=frame, obsm=slots, uns={'projection':metadata}).write_h5ad(root/'states.h5ad')
+    with optional_plot(root):
+        draw(frame, xy, root, seed)
+    return metadata
+
+
+def evaluation_layout(handle, prediction, pt, checksum, args, root):
+    import h5py
+    from anndata.io import read_elem
+    from .categorical import layout_values, selected_observations
+    from .peak_h5ad import inspect
+    if path := args.get('coordinates_path'):
+        with h5py.File(path) as source:
+            key = 'uns/projection/prediction_sha256'
+            inspect(source, require_matrix=False, metadata_paths=(key,))
+            if read_elem(source[key]) != checksum:
+                raise ValueError('Response coordinates belong to a different prediction.')
+            frame = selected_observations(source, ('condition', 'state'))
+            xy = layout_values(source, 'X_umap', len(frame))
+            draw(frame, xy, root, args.get('umap_seed', 0))
+    elif 'obsm/X_epiagent_' + ('pt' if pt else 'osp') in handle:
+        read_embeddings(handle, prediction, pt)
+        info = prediction.uns.get('pt_prediction' if pt else 'osp_prediction', {})
+        project(*populations(prediction), root, args.get('umap_seed', 0), info, checksum, evaluation=True)
+
+
 def execute(args, identity):
     from . import cell_representation as rep
-    from importlib.metadata import version
     start = time.monotonic()
     root = Path(args['output_dir'])
     root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()):
         raise ValueError('Select an empty projection directory')
     path = Path(args['input_path'])
-    source = path.with_name('manifest.json')
     reference = measured_reference(args)
-    before = snapshots([path, source, *([reference] if reference else [])])
+    source = path.with_name('manifest.json')
+    before = snapshots([path, *([reference, source] if reference else [])])
     sources = file_pins(before)
     pins = {item['path']:item['sha256'] for item in sources}
-    pred = ad.read_h5ad(path, backed='r')
-    try:
+    import h5py
+    from .prediction_evaluation import _signals
+    with h5py.File(path) as handle:
+        pred = _signals(handle)
         pt = pred.uns.get('matrix_semantics') == 'pt_predicted_tfidf'
-        publication = rep.OWNERS[rep.PT_PREDICT if pt else rep.OSP_PREDICT].publication
-        manifest, pin = publication.load(source, pins[str(source)])
-        accepted = publication.result(manifest, source, pin)
-        if accepted['analysis_path'] != str(path) or accepted['analysis_sha256'] != pins[str(path)]:
-            raise ValueError('Select the exact published prediction')
-        info = manifest['provenance']
-        seed = args.get('seed', info['seed'])
+        info = pred.uns.get('pt_prediction' if pt else 'osp_prediction', {})
+        read_embeddings(handle, pred, pt)
         observed = None
         if reference:
-            np.random.seed(seed)
+            publication = rep.OWNERS[rep.PT_PREDICT if pt else rep.OSP_PREDICT].publication
+            manifest, pin = publication.load(source, pins[str(source)])
+            accepted = publication.result(manifest, source, pin)
+            if accepted['analysis_path'] != str(path) or accepted['analysis_sha256'] != pins[str(path)]:
+                raise ValueError('Select the exact published prediction')
+            info = manifest['provenance']
             observed = measured(pred, reference, pins[str(reference)], args, manifest, pins, pt)
+        seed = int(args.get('seed', 0))
         frame, vectors = populations(pred, observed)
-    finally:
-        pred.file.close()
-    fit = state_projection(vectors, frame.state.tolist(), frame.source_cell.tolist(), seed)
-    if 'coordinates' not in fit:
-        raise ValueError(fit['reason'])
-    xy = fit['coordinates']
-    draw(frame, xy, root, seed)
-    metadata = dict(seed=seed, state_counts=frame.state.value_counts().to_dict(),
-        plotted_rows=len(frame), missing_coordinates=0, n_neighbors=fit['n_neighbors'], method=fit['method'], umap_version=version('umap-learn'),
-        checkpoint_sha256=info['checkpoint_sha256'], prediction_sha256=pins[str(path)], init='random',
-        repeated_coordinates=len(frame)-len(np.unique(xy,axis=0)), draw_order='seeded permutation')
-    ad.AnnData(obs=frame, obsm={'X_umap':xy}, uns={'projection':metadata}).write_h5ad(root/'states.h5ad')
+    del pred
+    metadata = project(frame, vectors, root, seed, info, pins[str(path)])
     owner = rep.OWNERS[rep.PROJECT]
     sources = sorted([*sources, *file_pins(set(pins) - before.keys())], key=lambda row: row['path'])
     if any(pins[row['path']] != row['sha256'] for row in sources):

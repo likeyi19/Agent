@@ -122,7 +122,8 @@ class TrainingInputs:
             tfidf.obs['cell_sentences'] = sentences
             source.update(saved['signals'])
         else:
-            tfidf, sentences = _signals(data, frequency, options, source, bindings)
+            tfidf, sentences = _signals(data, frequency, source, bindings)
+            tfidf.obs = data.obs.assign(cell_sentences=sentences)
         # A verified representation already accounts for initialization and
         # stochastic draws. A continuation can restore the training model directly.
         state = options.get('_checkpoint')

@@ -44,8 +44,8 @@ def test_only_selected_batch_metric(tmp_path, monkeypatch):
     monkeypatch.setattr(ev, '_reference_leiden', lambda *args: pytest.fail('unexpected clustering'))
     monkeypatch.setattr(ev, '_pca', lambda *args: pytest.fail('unexpected PCA'))
     for metric in ('iLISI', 'kBET'):
-        args = dict(input_path=path, output_dir=str(tmp_path/metric), metrics=metric)
-        context = SimpleNamespace(tool=build_default_tool_registry().get(ev.TOOL))
+        args = dict(input_path=path, output_dir=str(tmp_path/metric), metrics=metric, plot=False)
+        context = SimpleNamespace(tool=build_default_tool_registry().get(ev.TOOL), properties=lambda *_: {'reference_batch':'sample'})
         if metric == 'kBET':
             with pytest.raises(ScientificInputRequired) as missing:
                 ev.prepare_operation(args, context)
@@ -123,10 +123,9 @@ def test_registry_composes_analysis_and_evaluation():
         Input('reference_label', 'reference_label'), Choice('prediction_method', method))) for method in ('L2', 'cosine')]
     context = SimpleNamespace(tool=registry.get(prediction_evaluation.TOOL), existing=lambda _: None,
                               planned=lambda _: registry.get(owner.QDM).selected_scientific_contract({}).outputs['dataset'])
-    with pytest.raises(ScientificInputRequired) as missing:
-        prediction_evaluation.prepare_operation(dict(evaluation='classification',
-            input_path=StepOutputRef('query', 'analysis_path')), context)
-    assert {r.argument for r in missing.value.requirements} == {'reference_label', 'prediction_label'}
+    assert 'prediction_fields' not in context.planned(None)
+    assert 'prediction_label' not in prediction_evaluation.prepare_operation(dict(
+        evaluation='classification', input_path=StepOutputRef('query','analysis_path')), context)
     plan = compile_steps([rdi, query, *evaluations])
     assert 'reference_label' not in plan.steps[1].arguments
     for step in plan.steps[2:]:
@@ -148,7 +147,7 @@ def test_durable_evaluation_and_delivery(tmp_path, monkeypatch, fail, download_h
     registry = build_default_tool_registry()
     store = FileRunStore(tmp_path/'store')
     steps = [PlanStep('first', ev.TOOL, dict(input_path=path, output_dir=str(tmp_path/'first'),
-                                            metrics='ARI', label_key='cell_type'))]
+                                            metrics='ARI', label_key='cell_type', plot=False))]
     if fail:
         steps.append(PlanStep('second', ev.TOOL, dict(input_path=StepOutputRef('first', 'analysis_path'),
             output_dir=str(tmp_path/'second'), metrics='NMI', label_key='missing'), ('first',)))
@@ -183,4 +182,85 @@ def test_durable_evaluation_and_delivery(tmp_path, monkeypatch, fail, download_h
         delivered = ad.read_h5ad(download_h5ad(ev.TOOL, publication['analysis_path'],
                                               publication['analysis_sha256'], 'comparison.h5ad'))
         assert delivered.obs_names.equals(ad.read_h5ad(path).obs_names)
-        assert 'X_epiagent_rdi_leiden' in delivered.obs and 'X_epiagent_rdi' in delivered.obsm
+        assert 'X_epiagent_rdi_leiden' in delivered.obs and not delivered.obsm
+        from agent.application.result_reading import evaluation_plots
+        from agent.orchestration.prior_outputs import accepted_step_digest
+        sessions = SimpleNamespace(_application=SimpleNamespace(run_store=store, registry=registry))
+        selected = dict(run_id=run.run_id, step_id=step.step_id, accepted_step_sha256=accepted_step_digest(step))
+        (panel,), reads = evaluation_plots(sessions, selected, ['rdi-metrics'])
+        assert tuple(reads) == (publication['metrics_path'],)
+        assert panel.data.value.axes[0].patches[0].get_height() == metrics['ari']
+
+
+def test_scores_from_plain_embedding_and_existing_graph(tmp_path, monkeypatch):
+    import scanpy as sc
+    data = ad.read_h5ad(reference(tmp_path))
+    del data.uns['epiagent_rdi'], data.obs['sample']
+    data.obsm['fixed'] = data.obsm.pop(ev.KEYS['integrated']).astype('float32')
+    sc.pp.neighbors(data, use_rep='fixed', n_neighbors=15, key_added='shared')
+    path = tmp_path/'fixed.h5ad'
+    data.write_h5ad(path)
+    args = dict(input_path=str(path), label_key='cell_type', metrics='ARI', use_rep='fixed', plot=False)
+    expected = ev._execute(dict(args, output_dir=str(tmp_path/'compute')), None)
+    del data.obsm['fixed']
+    data.write_h5ad(path)
+    monkeypatch.setattr(sc.pp, 'neighbors', lambda *a,**kw: pytest.fail('rebuilt the graph'))
+    result = ev._execute(dict(args, neighbors_key='shared', output_dir=str(tmp_path/'reuse')), None)
+    def scores(result):
+        return json.loads(Path(result['metrics_path']).read_text())['representations']['fixed']
+    assert scores(expected) == {k:v for k,v in scores(result).items() if k != 'neighbors_key'}
+    assert not ad.read_h5ad(result['analysis_path']).obsm
+    assert not list(tmp_path.rglob('*.png'))
+    with pytest.raises(ValueError, match='Select one or more'):
+        ev._execute(dict(args, metrics='umap', output_dir=str(tmp_path/'invalid')), None)
+
+
+def test_metric_and_layout_controls_share_fits(tmp_path, monkeypatch):
+    import scanpy as sc
+    data = ad.read_h5ad(reference(tmp_path))
+    key = ev.KEYS['integrated']
+    data.obsm[ev.KEYS['initial']] = data.obsm[key][:, :10]
+    data.obsm[key + '_umap'] = data.obsm[key][:, :2]
+    path = tmp_path/'selected.h5ad'
+    data.write_h5ad(path)
+    fits, graphs = [], []
+    fit, graph = sc.tl.umap, sc.pp.neighbors
+
+    def record_fit(view, **kw):
+        fits.append(kw['random_state'])
+        fit(view, **kw)
+
+    def record_graph(view, **kw):
+        graphs.append(kw['use_rep'])
+        graph(view, **kw)
+
+    monkeypatch.setattr(sc.tl, 'umap', record_fit)
+    monkeypatch.setattr(sc.pp, 'neighbors', record_graph)
+    scores = []
+    for name, settings in [('default', {}), ('bars', dict(plot_umap=False)), ('plain', dict(plot=False))]:
+        root = tmp_path/name
+        result = ev._execute(dict(input_path=str(path), output_dir=str(root), metrics='ARI,NMI',
+            label_key='cell_type', representations='integrated,initial', umap_seed=16, **settings), None)
+        scores.append(result['metrics_sha256'])
+        assert (root/'rdi-metrics.png').exists() == (name != 'plain')
+        assert (root/'rdi-batch.png').exists() == (root/'rdi-cell-types.png').exists() == (name == 'default')
+        comparison = ad.read_h5ad(result['analysis_path'])
+        if name == 'default':
+            assert len(comparison.obsm) == 2
+            np.testing.assert_array_equal(data.obsm[key + '_umap'], comparison.obsm[key + '_umap'])
+        else:
+            assert not comparison.obsm
+    assert len(set(scores)) == 1 and fits == [16] and graphs == [key, ev.KEYS['initial']] * 3
+
+
+def test_no_metric_view_when_the_only_score_is_unavailable(tmp_path):
+    from agent.application.result_reading import evaluation_views
+    source = ad.read_h5ad(reference(tmp_path))[:20].copy()
+    path = tmp_path/'small.h5ad'
+    source.write_h5ad(path)
+    result = ev._execute(dict(input_path=str(path), output_dir=str(tmp_path/'scores'),
+                              metrics='iLISI', plot=False), None)
+    manifest = json.loads(Path(result['manifest_path']).read_text())
+    record = dict(files=manifest['files'], resources=dict(manifest_identity=manifest))
+    step = SimpleNamespace(tool_name=ev.TOOL, verification=SimpleNamespace(artifact_authority=record))
+    assert not evaluation_views(step)

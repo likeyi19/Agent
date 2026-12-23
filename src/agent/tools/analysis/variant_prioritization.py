@@ -209,7 +209,7 @@ class Analysis:
         if any(root.iterdir()):
             raise ValueError('Downstream mutation analysis requires an empty result directory.')
         if options['plot_source_path']:
-            return self.replot(root, args, options, identity, start, render)
+            return self.replot(root, args, options, identity, start)
         if not options['scores_path'] or not options['scores_sha256']:
             raise ValueError('Select an accepted mutation scoring publication with its checksum.')
         if options['population_scope'] == 'selected' and not options['populations']:
@@ -234,8 +234,8 @@ class Analysis:
         pins = file_pins(sources)
         if any(pin['sha256'] != sources[pin['path']] for pin in pins):
             raise ValueError('An accepted scoring artifact or selected resource changed.')
-        result, provenance = _analyze(root, options, sets, annotation, census)
-        render(root, options['figure_limit'])
+        result, provenance, rows, pairs = _analyze(root, options, sets, annotation, census)
+        render(root, options['figure_limit'], result['summary'], rows, pairs)
         unchanged(before)
         return self.publish(root, args, identity, start, pins, result, provenance)
 
@@ -250,7 +250,8 @@ class Analysis:
             current().register_execution(self.KIND, root, identity)
         return self.publication.verify_publication(path, expected_sha256=sha)
 
-    def replot(self, root, args, options, identity, start, render):
+    def replot(self, root, args, options, identity, start):
+        from .variant_prioritization_figures import render
         path, sha = options['plot_source_path'], options['plot_source_sha256']
         previous, _ = self.publication.load(path, sha)
         science_args = set(args) - {'output_dir', *PLOT_PARAMETERS, *PLOT_SOURCE}
@@ -265,13 +266,27 @@ class Analysis:
             raise ValueError('An accepted downstream science artifact changed.')
         for pin in files:
             shutil.copyfile(pin['path'], root/Path(pin['path']).name)
-        render(root, options['figure_limit'])
+        rows = list(_table_rows(root/'prioritization.tsv.gz'))
+        for row in rows:
+            row['directional_loa'] = float(row['directional_loa'])
+            row['threshold'] = float(row['threshold'])
+            row['high_impact'] = row['high_impact'] == 'True'
+            row['is_tier1'] = row['is_tier1'] == 'True' if row['is_tier1'] else None
+        comparison = root/'mutation-comparison.tsv.gz'
+        pairs = _table_rows(comparison) if comparison.exists() else None
+        render(root, options['figure_limit'], previous['result']['summary'], rows, pairs)
         unchanged(before)
         return self.publish(root, args, identity, start, pins, previous['result'],
                             dict(previous['provenance'], figure_source_sha256=sha, figure_limit=options['figure_limit']))
 
 
 OWNERS = {fn.__name__: Analysis(fn) for fn in (analyze_variant_prioritization, analyze_driver_gene_enrichment)}
+
+
+def _table_rows(path):
+    # IDs and population labels are exact text, even when they look numeric.
+    with gzip.open(path, 'rt', encoding='utf-8', newline='') as stream:
+        yield from csv.DictReader(stream, delimiter='\t')
 
 
 def _read_scores(label, path, sha, sources):
@@ -293,13 +308,13 @@ def _read_scores(label, path, sha, sources):
         populations = {str(g.attrs['label']): digest(cells[g['cell_indices'][:]].tolist())
                        for g in source.get('populations', {}).values()}
     rows = []
-    with gzip.open(files['variant-effects.tsv.gz']['path'], 'rt', encoding='utf-8', newline='') as source:
-        for row in csv.DictReader(source, delimiter='\t'):
-            record = evidence[int(row['match']) - 1]
-            if (record['ccre'] != row['ccre'] or record['input_index'] != int(row['input_index'])
-                    or row['population'] not in populations):
-                raise ValueError('Accepted score and mutation evidence identities disagree.')
-            rows.append(dict(row, directional_loa=float(row['directional_loa']), record=record))
+    for row in _table_rows(files['variant-effects.tsv.gz']['path']):
+        record = evidence[int(row['match']) - 1]
+        if (record['ccre'] != row['ccre'] or record['input_index'] != int(row['input_index'])
+                or row['population'] not in populations):
+            raise ValueError('Accepted score and mutation evidence identities disagree.')
+        row.update(directional_loa=float(row['directional_loa']), record=record)
+        rows.append(row)
     unchanged(before)
     variant_path = value['arguments'].get('variant_path')
     variant_identity = next((pin['sha256'] for pin in value['sources'] if pin['path'] == variant_path), None)
@@ -569,8 +584,9 @@ def _analyze(root, options, sets, annotation, census):
                       nearest_gene_method='PyRanges 0.1.4 nearest; raw GTF gene starts; strand ignored' if annotation else None,
                       figure_limit=options['figure_limit'], mutation_cancers=options['mutation_cancers'],
                       stratify_mutation_cancer=options['stratify_mutation_cancer'])
-    return dict(status='success' if all_rows else 'no_evaluated_variants', n_evaluated=len(all_rows),
-                n_high_impact=sum(row['high_impact'] for row in all_rows), n_tests=len(tests), summary=summary), provenance
+    result = dict(status='success' if all_rows else 'no_evaluated_variants', n_evaluated=len(all_rows),
+                  n_high_impact=sum(row['high_impact'] for row in all_rows), n_tests=len(tests), summary=summary)
+    return result, provenance, all_rows, mutation_comparison if len(sets) > 1 else None
 
 
 def execute(tool, values, execution_identity=None):

@@ -513,7 +513,7 @@ _TOOL_TITLES: Mapping[str, str] = {
     representation.PT_PREDICT: "Predicted genetic perturbation responses",
     representation.OSP_TRAIN: "OSP stimulation model",
     representation.OSP_PREDICT: "Predicted stimulated TF-IDF",
-    representation.QDM: "Query mapped to the integrated RDI reference",
+    representation.QDM: "Query embeddings and mapping",
     representation.RDI_TRAIN: "Fine-tuned EpiAgent batch correction model",
     representation.RDI_INFER: "Integrated reference embeddings",
     representation.RDI: "Integrated reference and RDI model",
@@ -604,6 +604,9 @@ _FIELD_LABELS: Mapping[str, str] = {
     "folds": "Released folds",
     "model_release": "Model release",
     "normalization": "Sequence normalization and padding",
+    "model_source": "Model source",
+    "representations": "Embeddings",
+    "representation_models": "Embedding models",
     "model_state": "Model training state",
     "transfer_assessment": "Native mapping assessment and transfer decision",
     "parent_model_manifest_sha256": "Initialized parent model manifest",
@@ -967,8 +970,10 @@ def report_fact_fields(tool_name, raw_facts):
                   *_EPI_SEQUENCE_FACTS, *(key for key in _EPI_TRACK_FACTS if key in raw_facts), 'limitations')
     if tool_name == 'evaluate_regulatory_predictions' and 'evaluation_level' in raw_facts:
         fields = (*fields, 'evaluation_level')
+    if tool_name == dna_variants.TOOL and 'model_source' in raw_facts:
+        fields += ('model_source',)
     if tool_name in representation.OWNERS:
-        fields = (*fields, *(k for k in ('assembly', 'preparation', 'model_source', 'model_state', 'checkpoint_optimizer_updates', 'embedding_dim',
+        fields = (*fields, *(k for k in ('assembly', 'preparation', 'model_source', 'representation_models', 'model_state', 'checkpoint_optimizer_updates', 'embedding_dim',
                                          'requested_iterations', 'executed_iterations', 'optimizer_updates', 'amp_skipped_updates', 'classifier_optimizer_updates', 'classifier_amp_skipped_updates', 'integration_metrics', 'batch_label', 'label_column', 'mapping_metrics','model_species','transfer_results','representations', 'study_metrics', 'strategy','n_features','n_classes','mapped_features','mapped_fraction','unique_reference_features','lifted_targets','selected_overlap_bp_median','vocabulary_origin','df_source','df_corpus_cells','token_selection','cells_without_informative_tokens') if k in raw_facts))
         fields += tuple(key for key in ('model_type', 'cancer_column', 'cancer_label', 'cancer_label_mapping',
                                         'cancer_label_counts', 'parent_model_sha256') if key in raw_facts)
@@ -1509,7 +1514,7 @@ def _render_summary(
         "prepare_scATAC_fragments": "FASTQ preprocessing succeeded; canonical fragments were produced and independently verified",
         "inspect_scATAC": "Dataset inspection completed",
         "evaluate_reference_integration": "Requested reference comparisons published",
-        "evaluate_cell_predictions": "Fixed predictions evaluated against the selected reference",
+        "evaluate_cell_predictions": "Selected fixed prediction analysis completed",
         representation.ko.SIMULATE: "Paired CLS displacement and actual target deletions saved",
         representation.ko.REFERENCE: "Synthetic state coordinates and matched source cells saved",
         representation.ko.SHIFT: "Paired state scores and reference neighbors saved",
@@ -1519,7 +1524,7 @@ def _render_summary(
         representation.PROJECT: "Measured and predicted cell states projected together in a shared UMAP",
         representation.OSP_TRAIN: "Stimulation model and reference matches saved",
         representation.OSP_PREDICT: "Predicted stimulated TF-IDF saved",
-        representation.QDM: "Ordered query mapping and neighbor evidence saved",
+        representation.QDM: "Query analysis saved",
         representation.RDI_TRAIN: "Fine-tuned EpiAgent batch correction model",
         representation.RDI_INFER: "Integrated reference embeddings",
         representation.RDI: "Integrated reference and batch-correction model saved",

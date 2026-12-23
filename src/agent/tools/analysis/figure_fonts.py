@@ -1,4 +1,4 @@
-"""Font fallback shared by scientific figure exporters and native workers."""
+"""Shared scientific figure export, optional rendering and font fallback."""
 
 from contextlib import contextmanager
 
@@ -16,6 +16,26 @@ def matplotlib_fallback():
 
 
 @contextmanager
+def optional_plot(root=None):
+    """Keep completed tables and upstream results if a renderer fails."""
+    from agent.schemas.verification_authority import AuthorityError
+    from agent.tools._cancellation import ToolWorkCancelled
+    import logging
+
+    before = set(root.iterdir()) if root else set()
+    try:
+        yield
+    except (AuthorityError, ToolWorkCancelled):
+        raise
+    except Exception as exc:
+        if root:
+            for path in set(root.iterdir()) - before:
+                if path.suffix in ('.png', '.svg', '.h5ad'):
+                    path.unlink()
+        logging.getLogger(__name__).warning('Optional visualization unavailable (%s)', type(exc).__name__)
+
+
+@contextmanager
 def matplotlib_fonts():
     """Set fallback before a native plot performs its own layout or save."""
     from matplotlib import rc_context, rcParams
@@ -25,7 +45,7 @@ def matplotlib_fonts():
         yield
 
 
-def save_figure(figure, *args, **kwargs):
+def _prepare_fonts(figure):
     """Keep each artist's primary font and add fallback before export layout."""
     from matplotlib.text import Text
 
@@ -35,7 +55,17 @@ def save_figure(figure, *args, **kwargs):
             families = artist.get_fontfamily()
             if family not in families and artist.get_fontproperties().get_file() is None:
                 artist.set_fontfamily([*families, family])
+
+
+def save_figure(figure, *args, **kwargs):
+    _prepare_fonts(figure)
     return figure.savefig(*args, **kwargs)
+
+
+def save_pair(figure, destination, *, dpi, pdf_dpi=None, **style):
+    _prepare_fonts(figure)
+    figure.savefig(destination.with_suffix('.png'), dpi=dpi, bbox_inches='tight', **style)
+    figure.savefig(destination.with_suffix('.pdf'), dpi=pdf_dpi, bbox_inches='tight', **style)
 
 
 # Keep the original browser families first, including its generic fallback.

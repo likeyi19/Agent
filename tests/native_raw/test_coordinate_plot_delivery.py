@@ -5,6 +5,7 @@ from pathlib import Path
 import anndata as ad
 import numpy as np
 import pandas as pd
+import pytest
 
 from agent.application import InteractiveAgentApplication
 from agent.orchestration import PlanningModelProfile
@@ -288,6 +289,21 @@ def test_cross_revision_recolor_panel_partial_and_exact_answer(tmp_path, monkeyp
     assert state.generation == 2 and len(state.turns) == 2
     assert app.revision('plots', first.revision_id).summary
 
+    from agent.report import visualization
+    def fail_render(*args):
+        raise ValueError('Renderer unavailable')
+    with monkeypatch.context() as patch:
+        patch.setattr(visualization, '_render_figure', fail_render)
+        unavailable = app.submit_turn('plots', 'failure', 'Single', expected_generation=2)
+        assert not app.presentation_artifact_handles('plots', 'failure')
+        assert unavailable.run_id is None and model.evidence[-1]['delivery']['visualization'] == 'unavailable'
+    artifact, = [a for a in app.scientific_artifact_handles('plots', second.revision_id)
+                 if a.filename.endswith('.h5ad')]
+    with app.prepare_scientific_artifact('plots', second.revision_id, artifact.handle) as download:
+        saved = tmp_path/'saved.h5ad'
+        saved.write_bytes(b''.join(download.iter_chunks()))
+    assert saved.read_bytes() == original
+
     # The same accepted coordinate reader and renderer also handle native t-SNE.
     tsne = app.submit_turn('plots', 'compute_tsne', 'Compute t-SNE coordinates only.', expected_generation=2)
     assert tsne.status == 'succeeded', tsne.to_dict()
@@ -297,3 +313,286 @@ def test_cross_revision_recolor_panel_partial_and_exact_answer(tmp_path, monkeyp
     assert plotted.status == 'answered', plotted.to_dict()
     figure, = app.presentation_artifact_handles('plots', 'plot_tsne')
     assert figure.figure['kind'] == 'tsne_coordinates'
+
+
+def uploaded_layouts(tmp_path, monkeypatch):
+    model = PlotModel()
+    app = InteractiveAgentApplication(tmp_path/'workspace', approved_source_roots=(tmp_path,),
+        model_profiles=(PlanningModelProfile('plots', 'scripted', model.model_id),), default_profile_id='plots',
+        planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted': lambda _: model}))
+    app.create_session('plots')
+    path = tmp_path/'supplied.h5ad'
+    xy = np.arange(8, dtype=np.float32).reshape(4, 2)
+    obs = pd.DataFrame(dict(cell_type=pd.Categorical(['A', 'B', None, 'A'], categories=['B', 'A']),
+        score=[2., np.nan, 4., 8.], batch=['a','b','c','d'], unrelated=[9]*4), index=['x','x','y','z'])
+    ad.AnnData(obs=obs, obsm=dict(X_umap=xy, X_tsne=-xy)).write_h5ad(path)
+    record = app.resources.register('supplied',path,input_type='h5ad',label='Supplied',session_id='plots',attribution='test')
+    binding = app.resources.compose_group([record.resource_id], attachment_candidates=True)
+
+    def complete(*, prompt, response_schema):
+        request = json.loads(prompt)
+        slots = request['dialogue']['coordinate_slots']
+        assert set(slots) == {'source.0:X_umap', 'source.0:X_tsne'}
+        assert set(response_schema['$defs']['existing_layout']['enum']) == set(slots)
+        slot = 'source.0:' + request['utterance']
+        drawing = model.drawing(slot, ('source:cell_type',), ('source:score',), layout='panels')
+        if slot.endswith('tsne'):
+            drawing = model.drawing(slot, ('source:batch','source:cell_type'))
+        return json.dumps(dict(turn_schema_version=1, language='en', decision=dict(kind='answer_scientific',
+            target=dict(output=slot, subject=None), comparison=None, focus='question', visualization=drawing)))
+    monkeypatch.setattr(model, 'complete', complete)
+    return app, path, record, binding, xy, obs
+
+
+def test_source_changed_after_read_prevents_publication(tmp_path, monkeypatch):
+    from agent.report import visualization
+
+    app, path, record, binding, _, _ = uploaded_layouts(tmp_path, monkeypatch)
+    project = visualization._coordinate_plot_projections
+
+    def change_after_read(layout, plots):
+        projections = project(layout, plots)
+        with path.open('ab') as stream:
+            stream.write(b'changed')
+        return projections
+
+    monkeypatch.setattr(visualization, '_coordinate_plot_projections', change_after_read)
+    turn = app.submit_turn('plots', 'first', 'X_umap', expected_generation=0, registered_input=binding,
+                           attachment_ids=[record.resource_id])
+    assert path.read_bytes().endswith(b'changed')
+    assert not list(tmp_path.rglob(visualization.ANALYSIS_VISUALIZATION_BUNDLE_DIRNAME))
+    assert not turn.response.artifacts
+
+
+def test_uploaded_layouts_without_analysis_or_unique_names(tmp_path, monkeypatch):
+    from agent.report import visualization
+    from agent.tools.analysis import categorical
+    from agent.tools._file_identity import file_sha256
+    import hashlib
+
+    app, path, record, binding, xy, obs = uploaded_layouts(tmp_path, monkeypatch)
+    rendered, columns = [], []
+    render, read = visualization._render_figure, categorical.selected_observations
+    def draw(projection, path):
+        rendered.append(projection.data)
+        render(projection, path)
+    def selected(handle, fields, **kwargs):
+        columns.append(tuple(fields))
+        return read(handle, fields, **kwargs)
+    monkeypatch.setattr(visualization, '_render_figure', draw)
+    monkeypatch.setattr(categorical, 'selected_observations', selected)
+    turn = app.submit_turn('plots', 'first', 'X_umap', expected_generation=0, registered_input=binding,
+                           attachment_ids=[record.resource_id])
+    assert turn.status == 'answered', turn.to_dict()
+    first, second = rendered[0].value
+    assert first.data.coordinates is second.data.coordinates
+    np.testing.assert_array_equal(first.data.coordinates, xy)
+    assert first.data.category_labels[:2] == ('B', 'A')
+    np.testing.assert_array_equal(second.data.continuous_values, obs.score)
+    assert columns == [(), ('cell_type', 'score')]
+    figure, = app.presentation_artifact_handles('plots', 'first')
+    assert figure.figure['coordinates']['sha256'] == file_sha256(path)
+    assert figure.figure['correspondence']['basis'] == 'same_registered_artifact'
+    assert not figure.figure['step_ids']
+    content = app.presentation_artifact_content('plots','first',figure.handle)
+    assert content.data.startswith(b'\x89PNG') and hashlib.sha256(content.data).hexdigest() == figure.sha256
+    turn = app.submit_turn('plots', 'second', 'X_tsne', expected_generation=0)
+    assert turn.status == 'clarification', turn.to_dict()
+    choice = turn.clarification_choices[0]
+    answer = app.submit_turn('plots', 'chosen', '', expected_generation=0,
+        clarification_choice=dict(question_turn_id='second', handle=choice['handle']))
+    assert answer.status == 'answered', answer.to_dict()
+    np.testing.assert_array_equal(rendered[-1].coordinates, -xy)
+    assert not app._application.sessions.load('plots').turns
+    assert not app.reopen_session('plots').revisions
+
+
+def test_two_selected_layouts_share_each_fit_across_colorings(tmp_path, monkeypatch):
+    app, model, source = application(tmp_path, monkeypatch, same_run=True)
+    complete = model.complete
+
+    def two_layouts(*, prompt, response_schema):
+        request = json.loads(prompt)
+        reply = json.loads(complete(prompt=prompt, response_schema=response_schema))
+        if 'semantic_prompt_version' in request:
+            steps = reply['decision']['steps']
+            steps.append(dict(step_id='tsne', tool='run_scanpy', control_dependencies=[], sources=[
+                steps[-1]['sources'][0],
+                dict(target='function_name', source=dict(kind='registered_choice', choice='tl.tsne')),
+                dict(target='use_rep', source=dict(kind='registered_choice', choice='X_pca'))]))
+        if 'output_selection_schema_version' in request:
+            reply['outputs'] = [dict(name=step, step_id=step, output_key='matrix_path',
+                                     use=['visualization_coordinates']) for step in ('umap', 'tsne')]
+        return json.dumps(reply)
+
+    monkeypatch.setattr(model, 'complete', two_layouts)
+    turn = app.submit_turn('plots', 'both', 'Build a graph, cluster and plot UMAP and t-SNE by grouping and cell type.',
+                           expected_generation=0, execution_inputs={'input_path':str(source)})
+    assert turn.status == 'succeeded', turn.to_dict()
+    delivery = model.evidence[-1]['delivery']
+    assert len(app.presentation_artifact_handles('plots', 'both')) == 4, delivery
+    assert [p['status'] for p in delivery['plots']] == ['delivered'] * 4
+    assert delivery['coordinates']['names'] == ['umap', 'tsne']
+
+
+@pytest.mark.parametrize('plot, reordered_cells', [(False, None), (True, None), (True, 90), (True, 65)])
+def test_evaluation_tables_and_coordinates_across_turns(tmp_path, monkeypatch, plot, reordered_cells):
+    from agent.tools.analysis import prediction_evaluation, annotation_evaluation
+    app, model, path = application(tmp_path, monkeypatch)
+    data = ad.read_h5ad(path)
+    data.obsm['X_umap'] = data.obsm['X_pca'][:, :2]
+    data.write_h5ad(path)
+    predictions, inputs, expected = path, {}, data
+    if reordered_cells:
+        predictions = tmp_path/'predictions.h5ad'
+        expected = data[::-1][:reordered_cells].copy()
+        expected.write_h5ad(predictions)
+        inputs['coordinates_path'] = str(path)
+    monkeypatch.setattr(prediction_evaluation, 'call', lambda tool, args, local: local())
+    tool = prediction_evaluation.TOOL
+    original = model.complete
+
+    def complete(*, prompt, response_schema):
+        request = json.loads(prompt)
+        if 'turn_schema_version' in request:
+            if request['utterance'].startswith('Evaluate'):
+                decision = dict(kind='execute_plan', target=tool, delivery=['explanation'])
+            else:
+                result, = request['dialogue']['result_groups']
+                handle = result['handle']
+                assert {'confusion', 'per-class'} <= set(result['evaluation_views'])
+                if request['utterance'].startswith('Recolor'):
+                    slot, = result['cell_capabilities']['coordinate_slots']
+                    fields = ([('source:celltype',), ('source:celltype_alt',)]
+                              if request['utterance'] == 'Recolor source' else [('result:Prediction',)])
+                    drawing = model.drawing(handle + ':' + slot, *fields)
+                else:
+                    drawing = dict(kind='evaluation_plot', source=handle, views=['confusion','per-class'])
+                decision = dict(kind='answer_scientific', target=dict(output=handle, subject=None),
+                                comparison=None, focus='question', visualization=drawing)
+            return json.dumps(dict(turn_schema_version=1, decision=decision))
+        if 'output_selection_schema_version' in request:
+            return json.dumps(dict(outputs=[dict(name='scores', step_id='score', output_key='manifest_path')]))
+        if 'dialogue_schema_version' in request:
+            return original(prompt=prompt, response_schema=response_schema)
+        sources = [dict(target=k, source=dict(kind='input', input=v)) for k,v in
+                   [('predictions','input_path'), ('reference_label','reference_label'), ('prediction_label','prediction_label')]]
+        if reordered_cells:
+            sources.append(dict(target='coordinates', source=dict(kind='input', input='coordinates_path')))
+        sources.append(dict(target='plot',source=dict(kind='input', input='plot')))
+        sources.append(dict(target='evaluation',source=dict(kind='registered_choice',choice='classification')))
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+            dict(step_id='score', tool=tool, control_dependencies=[], sources=sources)])))
+
+    monkeypatch.setattr(model, 'complete', complete)
+    first = app.submit_turn('plots', 'first', 'Evaluate classification', expected_generation=0,
+        execution_inputs=dict(input_path=str(predictions), reference_label='celltype_fine',
+                              prediction_label='celltype_alt', plot=plot, **inputs))
+    assert first.status == 'succeeded', first.to_dict()
+
+    def forbidden(*a, **kw):
+        pytest.fail('No upstream work during presentation')
+    monkeypatch.setattr(annotation_evaluation, 'evaluate_frames', forbidden)
+    monkeypatch.setattr(prediction_evaluation, '_execute', forbidden)
+    import scanpy as sc
+    monkeypatch.setattr(sc.tl, 'umap', forbidden)
+    step, = app._application.run_store.load(first.run_id).steps
+    folder = Path(step.result['metrics_path']).parent
+    assert (folder/'confusion.png').exists() == plot
+    assert (folder/'layout.h5ad').exists() == plot
+    if plot:
+        from agent.tools.analysis import categorical
+        reads = []
+        read = categorical.selected_observations
+        def capture(handle, fields, **kwargs):
+            if Path(handle.filename) == path:
+                reads.append(list(fields))
+            return read(handle, fields, **kwargs)
+        monkeypatch.setattr(categorical, 'selected_observations', capture)
+        from agent.report import visualization
+        project = visualization._coordinate_plot_projections
+        def check(layout, plots):
+            for panel in plots:
+                if panel['field'].startswith('source:'):
+                    field = panel['field'].split(':')[1]
+                    np.testing.assert_array_equal(panel['coordinates'], expected.obsm['X_umap'])
+                    pd.testing.assert_series_equal(panel['labels'], expected.obs[field], check_categorical=False)
+            return project(layout, plots)
+        monkeypatch.setattr(visualization, '_coordinate_plot_projections', check)
+        turn = app.submit_turn('plots', 'source', 'Recolor source', expected_generation=1)
+        assert len(app.presentation_artifact_handles('plots', 'source')) == 2, turn.to_dict()
+        assert reads == [['celltype', 'celltype_alt']]
+        data.obs['celltype'] = 'changed'
+        data.write_h5ad(path)
+        app.submit_turn('plots', 'changed', 'Recolor source', expected_generation=1)
+        assert not app.presentation_artifact_handles('plots', 'changed')
+        assert reads == [['celltype', 'celltype_alt']]
+    path.unlink()
+    for request, count in [('Plot', 2)] + ([('Recolor', 1)] if plot else []):
+        turn = app.submit_turn('plots', request, request, expected_generation=1)
+        assert turn.run_id is None and turn.status == 'answered', turn.to_dict()
+        assert len(app.presentation_artifact_handles('plots', request)) == count, turn.to_dict()
+    assert len(app.reopen_session('plots').revisions) == 1
+
+
+BINARY_CONFUSION = 'reference,A,B\nA,1,0\nB,0,0\n'
+
+
+@pytest.mark.parametrize('table, views, expected, units', [
+    ('label\tsupport\tprecision\trecall\tf1\n001\t5\t1\t1\t1\nNA\t2\t1\t1\t1\n', ['per-class'], 1, None),
+    ('reference \\ prediction\t001\tNA\n001\t3\t1\nNA\t0\t0\n', ['confusion','confusion-reference-normalized'], 2, None),
+    ('reference,A,B\nA,0.75,0.25\nB,0,0\n', ['confusion-reference-normalized'], 1, None),
+    ('reference,A,B\nA,0.75,0.25\nB,0,0\n', ['confusion'], 0, None),
+    (',A,B\nA,3,1\nB,0,0\n', ['confusion-reference-normalized'], 0, None),
+    ('ccre_id,pearson_r\nA,0.5\nB,NA\n', ['cell-corr'], 0, None),
+    ('ccre_id,pearson_r\nA,0.5\nB,NA\n', ['feature-corr'], 1, None),
+    ('label,precision,recall,f1\nA,1,1,1\n', ['confusion-reference-normalized'], 0, None),
+    (BINARY_CONFUSION, ['confusion'], 0, None),
+    ('reference,A,B\nA,1.0,0.0\nB,0.0,1.0\n', ['confusion'], 0, None),
+    (BINARY_CONFUSION, ['confusion-reference-normalized'], 1, None),
+    (BINARY_CONFUSION, ['confusion', 'confusion-reference-normalized'], 2, 'counts'),
+    (BINARY_CONFUSION, ['confusion'], 0, 'fractions'),
+    (BINARY_CONFUSION, ['confusion-reference-normalized'], 1, 'fractions'),
+])
+def test_supplied_evaluation_table_without_scientific_run(tmp_path, monkeypatch, table, views, expected, units):
+    model = PlotModel()
+    app = InteractiveAgentApplication(tmp_path/'workspace', approved_source_roots=(tmp_path,),
+        model_profiles=(PlanningModelProfile('plots', 'scripted', model.model_id),), default_profile_id='plots',
+        planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted': lambda _: model}))
+    app.create_session('plots')
+    path = tmp_path/'provided.tsv'
+    path.write_text(table)
+    record = app.resources.register('stats', path, input_type='attachment', label='Per class', session_id='plots',
+                                    attribution='test')
+    binding = app.resources.compose_group([record.resource_id], attachment_candidates=True)
+
+    from agent.tools.models import scientific_figures
+    read = scientific_figures.read_plot_table
+    reads = []
+    def read_once(*args, **kwargs):
+        reads.append(args[0])
+        return read(*args, **kwargs)
+    monkeypatch.setattr(scientific_figures, 'read_plot_table', read_once)
+    draw = scientific_figures.confusion
+    def check(values, actual, inferred, *, normalized, **kwargs):
+        row = [1, 0] if table == BINARY_CONFUSION else [.75, .25] if normalized else [3, 1]
+        np.testing.assert_array_equal(values, [row, [0, 0]])
+        assert list(actual) == list(inferred)
+        return draw(values, actual, inferred, normalized=normalized, **kwargs)
+    monkeypatch.setattr(scientific_figures, 'confusion', check)
+
+    request = 'Draw ' + ', '.join(views)
+    if units:
+        request += f'. The supplied values are {units}.'
+
+    def complete(self, *, prompt, response_schema):
+        drawing = dict(kind='evaluation_plot', source='source.0', views=views)
+        if units:
+            drawing['confusion_input'] = dict(value=units, evidence=f'The supplied values are {units}.')
+        return json.dumps(dict(turn_schema_version=1, decision=dict(kind='answer_scientific',
+            target=dict(output='source.0', subject=None), comparison=None, focus='question', visualization=drawing)))
+    monkeypatch.setattr(PlotModel, 'complete', complete)
+    result = app.submit_turn('plots', 'table', request, expected_generation=0, registered_input=binding)
+    assert result.run_id is None and len(reads) == 1
+    assert result.status == ('answered' if expected else 'clarification'), result.to_dict()
+    assert len(app.presentation_artifact_handles('plots', 'table')) == expected

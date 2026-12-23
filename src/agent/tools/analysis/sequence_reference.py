@@ -14,13 +14,19 @@ def genome_species_names(identity):
     return names
 
 
+def genome_choices(entries, assembly, species=None, resource=None):
+    """Resolve an exact selection first. Use qualified aliases for compatibility."""
+    candidates = [e for e in entries if e['kind'] == 'genome'
+                  and (resource is None or resource in (e['id'], e['label']))
+                  and (species is None or species in genome_species_names(e['resource']['species']))]
+    exact = [e for e in candidates if e['resource']['assembly'] == assembly]
+    return exact or [e for e in candidates if assembly_labels_match((e['resource']['assembly'], assembly), entries)]
+
+
 def matching_genome_entries(entries, assembly, species=None, resource=None):
-    """The same exact assembly/species matching for preparation and execution."""
-    matches=[e for e in entries if e['kind']=='genome' and e['resource']['assembly']==assembly
-             and (resource is None or resource in (e['id'], e['label']))]
-    if len(matches)!=1:raise ValueError('An explicit assembly with a unique qualified matching genome is required')
-    names=genome_species_names(matches[0]['resource']['species'])
-    if species is not None and species not in names:raise ValueError('Declared species differs from the qualified reference genome')
+    matches = genome_choices(entries, assembly, species, resource)
+    if len(matches) != 1:
+        raise ValueError('An explicit assembly with a unique qualified matching genome is required')
     return matches[0]
 
 
@@ -73,11 +79,8 @@ def resolve_motif_resources(args, peaks, stage):
             raise ValueError('A task FASTA requires its species taxonomy_id to select appropriate motifs')
         genome_identity = dict(assembly=assembly,taxonomy_id=args['taxonomy_id'],fasta_sha256=pin['sha256'],fai_sha256=file_pins([str(local)+'.fai'])[0]['sha256'],source='task FASTA')
     else:
-        candidates = [e for e in lib.entries() if e['kind']=='genome' and e['resource']['assembly']==assembly
-            and (not args.get('genome_resource') or args['genome_resource'] in (e['id'],e['label']))]
-        if len(candidates)!=1:
-            raise ValueError('Choose an unambiguous matching genome or supply a task FASTA; no contig renaming is inferred')
-        entry=candidates[0]; genome=lib.check(entry); sources.extend(entry['files'])
+        entry = matching_genome_entries(lib.entries(), assembly, resource=args.get('genome_resource'))
+        genome=lib.check(entry); sources.extend(entry['files'])
         fasta_path=genome['genome']['fasta']['path']
         genome_identity=dict(assembly=assembly,taxonomy_id=genome['species']['taxonomy_id'],
             resource_id=entry['id'],fasta_sha256=genome['genome']['fasta']['sha256'],fai_sha256=genome['genome']['fai']['sha256'])
@@ -107,11 +110,13 @@ def qualified_genome_entries():
         return ()
 
 
-def assembly_labels_match(labels, entries):
+def assembly_labels_match(labels, entries=None):
     """Only exact qualified FASTA/FAI identity can establish label equivalence."""
     labels = set(labels)
     if len(labels) <= 1:
         return True
+    if entries is None:
+        entries = qualified_genome_entries()
     identities = {}
     from agent.schemas.verification_authority import digest
     for entry in entries:
@@ -135,7 +140,7 @@ def assembly_labels_match(labels, entries):
     return any(labels <= names for names in identities.values())
 
 
-def reconcile_assembly(observations, declared=None, *, entries=()):
+def reconcile_assembly(observations, declared=None, *, entries=None):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic
     rows = observations['observations']
     labels = {v for row in rows for v in row['values']}
@@ -162,11 +167,7 @@ def metadata_declarations(handle, slot, args):
                 effective[key] = value.replace('-', '_') if key == 'coordinate_system' else value
     observed = _assembly(handle, None)
     # Catalog metadata supplies only qualified identity equivalence, never a default.
-    labels = {v for row in observed['observations'] for v in row['values']}
-    if args.get('assembly') is not None:
-        labels.add(args['assembly'])
-    entries = qualified_genome_entries() if len(labels) > 1 else ()
-    assembly = reconcile_assembly(observed, args.get('assembly'), entries=entries)
+    assembly = reconcile_assembly(observed, args.get('assembly'))
     if assembly is not None:
         effective['assembly'] = assembly
     return effective
@@ -234,10 +235,7 @@ def _assembly(handle, sha256):
 def check_declarations(path, args):
     """Corroborate standard source metadata; never substitute it silently."""
     observed = assembly_observations(path, None)
-    labels = {v for row in observed['observations'] for v in row['values']}
-    if args.get('assembly') is not None:
-        labels.add(args['assembly'])
-    reconcile_assembly(observed, args.get('assembly'), entries=qualified_genome_entries() if len(labels) > 1 else ())
+    reconcile_assembly(observed, args.get('assembly'))
     with h5py.File(path, 'r') as handle:
         check_metadata(handle, args)
 

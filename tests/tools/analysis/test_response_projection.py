@@ -52,22 +52,13 @@ def test_osp_two_states_require_both_slots():
 
 def test_real_joint_fit_and_publication(tmp_path,monkeypatch):
     from agent.tools.analysis import cell_representation as owner
-    from agent.tools.analysis.sequence_prediction import write
-    from agent.tools._file_identity import file_closure
     from agent.tools.analysis.cell_result import describe
     folder=tmp_path/'input'
     folder.mkdir()
     pred=prediction()
     path=folder/'predicted.h5ad'
+    pred.uns['pt_prediction'].update(seed=1, checkpoint_sha256='c'*64)
     pred.write_h5ad(path)
-    pub=owner.OWNERS[owner.PT_PREDICT].publication
-    record=dict(contract=pub.contract,profile=pub.profile,arguments=dict(output_dir=str(folder)),result={},
-                provenance=dict(seed=1,checkpoint_sha256='c'*64,state_projection='Not requested'),native_completion='succeeded')
-    for name in pub.files(record):
-        if name!=path.name:
-            (folder/name).touch()
-    record.update(files=file_closure(folder.iterdir()), sources=[])
-    write(folder/'manifest.json',record)
     args=dict(input_path=str(path),output_dir=str(tmp_path/'layout'))
     with pytest.raises(ValueError, match='must agree'):
         projection.execute(dict(args, include_measured=True, output_dir=str(tmp_path/'missing')), 'test')
@@ -83,7 +74,7 @@ def test_real_joint_fit_and_publication(tmp_path,monkeypatch):
     # published file, identity, overlay reader and generic panel renderer.
     from types import SimpleNamespace as NS
     from agent.application import result_reading as read
-    from agent.report.visualization import build_cell_overlay_visualizations
+    from agent.report.visualization import build_cell_overlay_visualizations, _coordinate_plot_projections
     from agent.orchestration.prior_outputs import accepted_step_digest
     import umap
     monkeypatch.setattr(umap.UMAP, 'fit', lambda *a,**kw:pytest.fail('refit on recolor'))
@@ -96,20 +87,27 @@ def test_real_joint_fit_and_publication(tmp_path,monkeypatch):
     sessions=NS(_application=NS(run_store=object()))
     drawing=dict(coordinates='g1',colorings=[dict(labels='coordinates',fields=['result:'+key])
                                              for key in ('condition','state')])
-    def panels():
-        _,plots,status=read.coordinate_plot_inputs(sessions,'s',(None,None,None,drawing,{}))
-        assert [row['status'] for row in status]==['ready','ready']
-        for plot in plots:
-            np.testing.assert_array_equal(plot['coordinates'],data.obsm['X_umap'])
-            assert plot['sources'][0]['integrity']['sha256']==result['analysis_sha256']
-        return 'panels',plots
-    bundle=build_cell_overlay_visualizations(panels,tmp_path/'recolored',
-        publisher=dict(session_id='s',turn_id='recolor'),kind='coordinate_plot')
+    _,plots,status=read.coordinate_plot_inputs(sessions,'s',(None,None,None,drawing,{}))
+    assert [row['status'] for row in status]==['ready','ready']
+    for plot in plots:
+        np.testing.assert_array_equal(plot['coordinates'],data.obsm['X_umap'])
+        assert plot['sources'][0]['integrity']['sha256']==result['analysis_sha256']
+    panels = _coordinate_plot_projections('panels', plots)
+    before = {path: stamp for plot in plots for path, stamp in plot['before'].items()}
+    bundle=build_cell_overlay_visualizations(panels,tmp_path/'recolored',before,
+        publisher=dict(session_id='s',turn_id='recolor'))
     assert bundle['n_figures']==1
-    with path.open('ab') as handle:
-        handle.write(b'changed')
-    with pytest.raises(ValueError,match='exact published'):
+    assert not path.with_name('manifest.json').exists()
+    np.testing.assert_array_equal(data.obsm['X_epiagent'],np.vstack(projection.populations(pred)[1]))
+    from agent.schemas.verification_authority import AuthorityError
+    def mutate(*args):
+        with path.open('ab') as handle:
+            handle.write(b'changed')
+    monkeypatch.setattr(projection, 'state_projection', lambda x, seed: (data.obsm['X_umap'], 5))
+    monkeypatch.setattr(projection, 'draw', mutate)
+    with pytest.raises(AuthorityError, match='changed'):
         projection.execute(dict(args,output_dir=str(tmp_path/'changed')),'test')
+    assert not (tmp_path/'changed/manifest.json').exists()
 
 
 def test_tiny_pt_predictions_then_optional_measured_state(tmp_path,monkeypatch):
@@ -192,15 +190,27 @@ def test_tiny_pt_predictions_then_optional_measured_state(tmp_path,monkeypatch):
     pred=ad.read_h5ad(root/'predicted.h5ad')
     assert list(pred.var_names)==list(data.var_names[indices]) and pred.shape==(6,3)
     assert 'X_umap' not in pred.obsm and not (root/'pt-states.png').exists()
-    changes = pd.read_csv(root/'changes.tsv.gz', sep='\t')
+    assert set(p.name for p in root.iterdir()) == {'manifest.json','predicted.h5ad'}
+    from agent.tools.analysis import prediction_evaluation as ev
+    summary = tmp_path/'summary'
+    ev._execute(dict(input_path=str(root/'predicted.h5ad'),reference_path=str(ref),
+                     evaluation='response_summary',output_dir=str(summary)), None)
+    changes = pd.read_csv(summary/'changes.tsv.gz', sep='\t')
     assert changes.target_gene.tolist() == ['B'] * 3 + ['A'] * 3
     np.testing.assert_allclose(changes.predicted_mean, pred.X.reshape(2, 3, 3).mean(axis=1, dtype='f8').ravel())
-    assert (root/'response-overview.png').exists()
+    assert (summary/'response-overview.png').exists()
+    assert len(pd.read_csv(summary/'change-summary.tsv', sep='\t')) == 2
+    pred[[0,1,2,5,3,4]].write_h5ad(tmp_path/'reordered.h5ad')
+    quiet = tmp_path/'quiet'
+    ev._execute(dict(input_path=str(tmp_path/'reordered.h5ad'),reference_path=str(ref),
+                     evaluation='response_summary',output_dir=str(quiet),plot=False), None)
+    pd.testing.assert_frame_equal(changes, pd.read_csv(quiet/'changes.tsv.gz',sep='\t'))
+    assert not list(quiet.glob('*.png'))
     import umap
     fits=[]
     original_fit=umap.UMAP.fit_transform
     def fit(model, x, *a, **kw):
-        assert (model.n_neighbors, model.init, model.random_state, model.n_jobs) == (len(x)-1, 'random', 0 if len(x)==11 else 4, 1)
+        assert (model.n_neighbors, model.init, model.random_state, model.n_jobs) == (len(x)-1, 'random', 0, 1)
         fits.append(x.copy())
         return original_fit(model,x,*a,**kw)
     monkeypatch.setattr(umap.UMAP,'fit_transform',fit)
@@ -215,7 +225,7 @@ def test_tiny_pt_predictions_then_optional_measured_state(tmp_path,monkeypatch):
     np.random.seed(93)
     result=projection.execute(dict(input_path=str(root/'predicted.h5ad'),reference_path=str(ref),
                               include_measured=True, seed=0, output_dir=str(tmp_path/'joint')), 'test')
-    rng = np.random.RandomState(0)
+    rng = np.random.RandomState(4)
     assert sampled == [sorted(rng.choice(range(4,16), 6, replace=False)) for _ in range(2)]
     assert [len(x) for x in fits]==[9,11]
     np.testing.assert_array_equal(fits[0],fits[1][:9])
@@ -230,7 +240,11 @@ def test_tiny_pt_predictions_then_optional_measured_state(tmp_path,monkeypatch):
     status=dict(info)
     assert pt.predict(unverified,folder/'model.pth',None,limited,args,status,files,saved,bed)==6
     assert status['baseline_unavailable']=='missing_external_tfidf_frequency'
-    assert not (limited/'changes.tsv.gz').exists() and (limited/'pt-signal.png').exists()
+    assert set(p.name for p in limited.iterdir()) == {'predicted.h5ad'}
+    signal = tmp_path/'signal-only'
+    ev._execute(dict(input_path=str(limited/'predicted.h5ad'), evaluation='response_summary',
+                     output_dir=str(signal)), None)
+    assert (signal/'pt-signal.png').exists() and not (signal/'changes.tsv.gz').exists()
     publish(rep.PT_PREDICT,limited,args,provenance=status)
     np.testing.assert_allclose(ad.read_h5ad(limited/'predicted.h5ad').X,pred.X)
     data.uns['frequency_sha256']='b'*64

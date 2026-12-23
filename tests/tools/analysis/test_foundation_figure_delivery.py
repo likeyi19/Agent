@@ -66,9 +66,13 @@ def test_pinned_figures_include_only_real_members_and_keep_revision(tmp_path, mo
 def test_classifier_and_independent_aligned_confusion(monkeypatch, tmp_path):
     figures = {}
     monkeypatch.setattr(plots,'save',lambda fig,root,name: figures.update({name:fig}))
-    data = SimpleNamespace(obs=pd.DataFrame({'x_predicted_cell_type':['A','B','A'],
+    import anndata as ad
+    data = ad.AnnData(obs=pd.DataFrame({'x_predicted_cell_type':['A','B','A'],
         'x_filtered_cell_type':['A','A','A']}), obsm={'x_class_probabilities':np.array([[.9,.1],[.4,.6],[.75,.25]])})
-    plots.classification(data,'x',tmp_path)
+    data.write_h5ad(tmp_path/'input.h5ad')
+    plots.probability(tmp_path/'input.h5ad',None,tmp_path)
+    figures['composition.png'] = plots.composition(pd.DataFrame({'Original':[2,1],'Rare-filtered':[3,0]}, index=['A','B']),
+                      'Predicted cell types')
     original, filtered = figures['composition.png'].axes[0].containers
     np.testing.assert_array_equal([p.get_width() for p in original],[1,2])
     np.testing.assert_array_equal([p.get_width() for p in filtered],[0,3])
@@ -76,7 +80,7 @@ def test_classifier_and_independent_aligned_confusion(monkeypatch, tmp_path):
     histogram = figures['probability.png'].axes[0].patches
     np.testing.assert_array_equal([p.get_height() for p in histogram],np.histogram([.9,.6,.75],np.linspace(0,1,41))[0])
     assert 'classification-umap.png' not in figures
-    plots.confusion(['A','B','B'],['A','A','B'],tmp_path)
+    figures['confusion.png'] = plots.confusion(np.array([[1,0],[1,1]]), ['A','B'], ['A','B'])
     np.testing.assert_array_equal(figures['confusion.png'].axes[0].images[0].get_array(),[[1,0],[1,1]])
 
 
@@ -85,29 +89,31 @@ def test_imputation_counts_delivered_order_zeros_and_signed_values(monkeypatch,t
     monkeypatch.setattr(plots,'save',lambda fig,root,name: figures.update({name:fig}))
     data = SimpleNamespace(X=csr_matrix([[99,0,2],[98,4,0]]))
     output = np.array([[-2,1],[0,-1]])
-    plots.imputation(data,[2,1],output,tmp_path)
+    plots.imputation(data.X[:, [2,1]], output, tmp_path)
     measured, decoded = [p.get_data() for p in figures['signal-distributions.png'].axes[0].patches]
     np.testing.assert_equal(measured.edges,decoded.edges)
     np.testing.assert_equal(measured.values,np.histogram([2,0,0,4],measured.edges)[0])
     np.testing.assert_equal(decoded.values,np.histogram(output,measured.edges)[0])
     arrays = {'cell_corr':np.array([-.75,np.nan]),'feature_corr':np.array([.2,.8])}
-    plots.correlations(arrays,tmp_path)
-    axes = figures['correlations.png'].axes
-    assert len(axes)==2 and '1 valid · 1 undefined' in axes[0].get_title()
+    from agent.tools.analysis.prediction_evaluation import CORRELATION_TITLES
     arrays['cell_type_corr']=np.array([1.])
-    plots.correlations(arrays,tmp_path)
-    assert len(figures['correlations.png'].axes)==3
+    figures.update({key.replace('_','-')+'.png': plots.correlation(x, CORRELATION_TITLES[key]) for key, x in arrays.items()})
+    for key, values in arrays.items():
+        stem = key.replace('_', '-')
+        ax, = figures[stem+'.png'].axes
+        valid = np.isfinite(values).sum()
+        assert ax.get_title() == f'{CORRELATION_TITLES[key]}\n{valid} valid · {len(values)-valid} undefined'
+        assert ax.get_ylim() == (-1.02, 1.02)
+    assert figures['cell-corr.png'].axes[0].collections[0].get_offsets()[0,1] == -.75
 
 
 def test_osp_truth_controls_independent_figures(monkeypatch,tmp_path):
     figures = {}
     monkeypatch.setattr(osp_figure,'save',lambda fig,root,name: figures.update({name:fig}))
     predicted, resting = np.array([-.5,.1]), np.array([.2,.1])
-    projection = dict(coordinates=np.array([[0.,1.],[1.,0.]]),states=['Resting','Predicted'])
-    osp_figure.draw_prediction(tmp_path, predicted, resting)
+    figures['osp-signal.png'] = osp_figure.prediction_figure(predicted, False)
+    figures['osp-change.png'] = osp_figure.prediction_figure(predicted-resting, True)
     assert set(figures) == {'osp-change.png', 'osp-signal.png'}
-    osp_figure.draw_states(tmp_path, projection)
-    assert set(figures)=={'osp-states.png','osp-change.png','osp-signal.png'}
     change = figures['osp-change.png'].axes[0]
     zero, = change.lines
     np.testing.assert_array_equal(zero.get_xdata(), [0, 0])
@@ -117,10 +123,11 @@ def test_osp_truth_controls_independent_figures(monkeypatch,tmp_path):
     features = pd.DataFrame(dict(feature_index=[1],top1000=[True],observed_change=[.4],predicted_change=[0.]))
     scores = dict(r2_all=None, r2_top1000=.1, change_r2_all=.2, change_r2_top1000=None,
                   direction_accuracy={'1': dict(up=0., down=None, combined=0.)})
-    osp_figure.draw_evaluation(tmp_path, predicted, resting, np.array([.7, .5]), features, scores)
+    means = pd.DataFrame(dict(predicted_mean=predicted, resting_mean=resting, observed_mean=[.7, .5]))
+    osp_figure.draw_evaluation(tmp_path, scores, means, features)
     assert len(figures['osp-change-fitting.png'].axes) == 2
     assert len(figures['osp-direction.png'].axes[0].lines) == 2
-    assert len(figures)==6 and len(figures['osp-fitting.png'].axes)==2
+    assert len(figures)==5 and len(figures['osp-fitting.png'].axes)==2
 
 
 def test_training_attempt_and_terminal_state(tmp_path,monkeypatch):

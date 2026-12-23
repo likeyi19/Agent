@@ -18,12 +18,44 @@ intact. A combined Run can still fail overall. The usual failed-step rules
 allow reuse of verified inputs consumed by the failed step. For independent
 accepted Revisions, submit analysis and evaluation as separate requests.
 
+### Train or infer independently
+
+Use a merged reference or combine selected files with `concat_cells`. Identify
+the batch field on the merged population. `train_rdi_model` prepares native
+TF-IDF and cell sentences, embeds the initial cells, runs OT and GMM matching
+and trains EpiAgent_BC. Keep the model parameters, classifier, training record
+and any saved checkpoints. `matching.tsv` records cell lineage. `matching.h5ad`
+is the training result’s dataset. It holds the ordered sentences, cell
+annotations, batch values and `X_epiagent_initial`. Select that dataset in
+a later request to analyze, score or plot those vectors directly. Newly
+computed TF-IDF is in X. For precomputed TF-IDF the original holds X.
+The initial encoder can itself be a fine-tuned model.
+
+Use `infer_reference_embeddings` with that model or with compatible parameters
+and an ordered batch mapping. An observation column gives batch membership.
+The model mapping assigns the embedding indices. A previously trained model can
+be used without the matching files. When available for this exact source and
+measurement, matching preparation supplies the inputs to inference.
+
+The conditioned result is `X_epiagent_rdi`. Request `zero_shot` for a pretrained
+comparison, including on a reference already holding the conditioned vectors.
+Conditioned inference alone preserves an existing comparison without
+certifying its model or sampling settings.
+Keep the original training model selected to reuse its linked initial vectors
+when weights, encoder and sampling agree. With a different initial encoder
+the comparison needs the installed pretrained weights. For independent
+extraction on the saved matching file use `extract_cell_embeddings` with
+EpiAgent and native TF-IDF. It can reuse the initial representation for that
+model or reuse its sentences for another compatible encoder.
+
 ### Evaluating a saved reference
 
-Select the integrated H5AD from `integrate_reference_data` for
-`evaluate_reference_integration`. Choose one or more `metrics` and optionally
+Use `evaluate_reference_integration` on an H5AD with the selected
+representations. Choose one or more `metrics` and optionally
 `representations` as lists or comma-separated values. The default representation
-is `integrated`. Also available are `zero_shot` and `pca`. For example, ask
+is `integrated`. Also available are `initial`, `zero_shot` and `pca`. Use `use_rep` to
+name an exact obsm slot instead. For batch metrics select `batch_label` if
+the batch field was not recorded. For example, ask
 “Compare integrated and zero_shot using iLISI” or “Integrate by study, then
 report ARI against cell_type at resolution 0.8 and plot UMAP.”
 
@@ -32,25 +64,52 @@ report ARI against cell_type at resolution 0.8 and plot UMAP.”
 | `nmi`, `ari`, `ami`, `homogeneity` | Leiden partition and complete biological annotations selected by `label_key`. NMI and AMI use arithmetic averaging. |
 | `kBET` | Native scaled scIB batch mixing within complete `label_key` strata. |
 | `iLISI` | Native scaled scIB graph LISI with recorded batches, k0 90 and no subsampling. No annotation required. |
-| `umap` | Independently fitted Scanpy layouts colored by batch and optionally by `label_key`. Axes differ across panels. |
 
 Clustering uses fixed `resolution` (default 1.0) or an independently specified
 `target_cluster_count`. The latter searches 0.05 through 8.0 by 0.05 with
 0.001 steps across crossings. Neither the count nor the resolution comes from
 evaluation labels. Graphs use up to 15 neighbors for embeddings and 10 for PCA,
-capped at the number of cells minus one. The seed defaults to the recorded RDI seed.
+capped at the number of cells minus one. The seed defaults to the recorded RDI seed or zero. An explicit
+`neighbors_key` selects an existing Scanpy graph for Leiden on one representation.
 The PCA baseline uses up to 50 components on up to 50,000 cCREs ranked by
 summed native TF-IDF. Batch metrics use scIB embedding mode with its own graphs.
 Unavailable scores carry reasons and have no numerical interpretation.
 
 `metrics.json` records settings and scores. `comparison.h5ad` contains the
-selected embeddings, batch, selected annotation and any requested partitions
-and layouts. Select that comparison to reuse a computed PCA. The original
-reference retains the full observations and measurement matrix. Ordinary PCA,
-neighbors, UMAP and Leiden remain available through native analysis. Use
+cell axis, selected annotations, newly computed PCA and derived partitions
+as applicable. Reuse the original for existing embeddings. Use
 `evaluate_cell_clustering` for an existing fixed partition.
 
-### Evaluating mapped queries
+For ordinary analysis and plotting, choose a representation and use Scanpy
+neighbors and UMAP or select an existing layout. Branch from the same
+reference for multiple representations. Each layout can be colored by several
+categorical or numerical fields. Recoloring uses the selected coordinates
+directly. Scores and plots can each be requested independently.
+
+### Mapping and evaluating queries
+
+Use `map_query_data` with a linked integrated reference or a separate
+`reference_path` and model. The `infer` value of `query_task` produces
+unconditioned query embeddings alone. The default `map` can also use
+precomputed vectors. The reference and query slots are `X_epiagent_rdi`
+and `X_epiagent_qdm`. Their respective `uns.epiagent_rdi` and
+`uns.epiagent_qdm` metadata identify the same model and ordered vocabulary
+by SHA-256. Query inference records `batch_ids_supplied=false` under
+`inference`. Preserve the effective encoder settings and TF-IDF identities.
+
+Explicit query settings take precedence over the selected reference’s
+annotation and inference settings. Remaining defaults come from the model
+or the native operation. Remap a saved query with a compatible reference,
+another annotation or a different neighbor count. The new result replaces
+the earlier QDM votes and retains the original query annotations.
+
+Select `transfer_labels=false` for neighbors alone. The mapping retains
+query annotations and supplies ranked reference neighbors for squared L2
+and cosine similarity. To make a shared layout, choose `query_task=joint`
+on the saved query and its reference. The joint dataset carries the source,
+original cell ID and available reference labels and query votes. Fit one
+layout on `X_epiagent_qdm` for all requested colorings. Use the original
+mapped query alone for prediction counts and accuracy.
 
 `map_query_data` uses only reference annotations for voting. A mapping without
 usable reference annotations still provides embeddings and both neighbor lists.

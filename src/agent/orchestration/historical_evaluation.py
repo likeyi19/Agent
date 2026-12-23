@@ -42,9 +42,17 @@ def declaration_registry(current=None):
             semantic_planning=replace(prediction.semantic_planning, consumer_ports=(
                 *prediction.semantic_planning.consumer_ports,
                 _semantic_argument_port('ot_max_iterations', required=False))))
+    if current.contains('transfer_cross_species_cell_labels'):
+        transfer = current.get('transfer_cross_species_cell_labels')
+        historical[transfer.name] = replace(transfer, **replay_only,
+            optional_arguments=dict(transfer.optional_arguments, label_correspondence=_argument(
+                (dict,), scientific_parameter=True, conversational_json_object=True)),
+            semantic_planning=replace(transfer.semantic_planning, consumer_ports=(
+                *transfer.semantic_planning.consumer_ports, _semantic_argument_port('label_correspondence', required=False))))
     if current.contains('evaluate_cell_predictions'):
         evaluation = current.get('evaluate_cell_predictions')
         figures = {
+            'visualize_states': _argument((bool,), scientific_parameter=True),
             'classification_figure': _argument((str,), scientific_parameter=True, conversational_choice=True,
                                                choices=('composition', 'sankey', 'umap')),
             'classification_figures': _argument((str, list, tuple), scientific_parameter=True,
@@ -84,9 +92,10 @@ def recorded_registry(registry, step):
     """Select the declaration reader only for a retired input on an accepted step."""
     args = step.arguments
     if (step.tool_name == 'map_query_data' and 'query_truth_label' in args
+            or step.tool_name == 'transfer_cross_species_cell_labels' and 'label_correspondence' in args
             or step.tool_name == 'predict_osp_response' and 'ot_max_iterations' in args
             or step.tool_name == 'evaluate_cell_predictions' and
-            ('classification_figure' in args or 'classification_figures' in args)
+            ('visualize_states' in args or 'classification_figure' in args or 'classification_figures' in args)
             or step.tool_name == 'summarize_cell_observations' and args.get('figure') == 'sankey'):
         return declaration_registry(registry)
     return registry

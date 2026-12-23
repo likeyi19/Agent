@@ -27,6 +27,15 @@ def test_prepare_genome_ignores_other_installed_resource_kinds(monkeypatch):
     assert epizoo_sequence.prepare_genome(arguments, SimpleNamespace(), 'mouse') == arguments
 
 
+def test_exact_genome_choice_and_qualified_alternate():
+    entries = [dict(kind='genome', id=k, label=k, resource=dict(assembly=k, species={'taxonomy_id': 9606},
+        genome=dict(fasta={'sha256': 'a'*64}, fai={'sha256': 'b'*64}))) for k in ('hg38', 'GRCh38')]
+    assert sequence_reference.genome_choices(entries, 'hg38') == entries[:1]
+    assert sequence_reference.genome_choices(entries, 'hg38', resource='GRCh38') == entries[1:]
+    entries[1]['resource']['genome']['fai']['sha256'] = 'c'*64
+    assert not sequence_reference.genome_choices(entries, 'hg38', resource='GRCh38')
+
+
 def test_training_binds_native_species_for_the_selected_representation(monkeypatch):
     entry = dict(kind='representation_model', label='Mouse EpiZoo', id='mouse-model',
                  resource=dict(method='epizoo', species='mouse', assembly='mm10'))

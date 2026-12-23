@@ -95,7 +95,9 @@ class AnalysisSessions:
         without a committed response are conflicts, never recovery candidates.
         """
         from .result_reading import visualization_inputs, cell_overlay, qc_plot, marker_activity_overlay
-        from agent.report.visualization import build_cell_overlay_visualizations
+        from agent.report.visualization import (build_cell_overlay_visualizations, _cell_plot,
+            _qc_projection, _coordinate_plot_projections)
+        from agent.report.annotation_visualization import marker_activity_projection
         current = next((i for i in self.load(session_id).interactions
                         if i.turn_id == interaction.turn_id), None)
         if (current is None or current.presentation is not None
@@ -114,25 +116,33 @@ class AnalysisSessions:
             if not plots or layout == 'panels' and len(plots) != len(outcomes):
                 from .visualization_selection import match_published_plots
                 return (), (), match_published_plots(status, ())
-            kind = 'coordinate_plot'
-
-            def read_sources():
-                return layout, coordinate_plot_inputs(self, session_id, request)[1]
+            before = {path: stamp for plot in plots for path, stamp in plot['before'].items()}
+            projections = _coordinate_plot_projections(layout, plots)
         else:
             inputs = visualization_inputs(self, session_id, interaction)
             if inputs is None:
                 return (), (), status
-            readers = {1: ('qc', qc_plot), 2: ('marker_activity_umap', marker_activity_overlay),
-                       3: ('cell_overlay', cell_overlay)}
-            kind, read = readers[len(inputs)]
-
-            def read_sources():
-                return read(self, *inputs)
+            if isinstance(inputs, dict):
+                from .result_reading import evaluation_plots
+                projections, before = evaluation_plots(self, **inputs)
+            elif len(inputs) == 1:
+                from agent.tools._file_identity import snapshots
+                qc = qc_plot(self, *inputs)
+                before = snapshots(s['artifact_path'] for s in qc['sources'])
+                projections = _qc_projection(qc)
+            elif len(inputs) == 2:
+                markers = marker_activity_overlay(self, *inputs)
+                before = markers['before']
+                projections = marker_activity_projection(markers)
+            else:
+                overlay = cell_overlay(self, *inputs)
+                before = overlay['before']
+                projections = (_cell_plot(overlay),)
 
         root = self._application._workspace.interaction_presentation_root(
             session_id, interaction.turn_id, create=True)
-        result = build_cell_overlay_visualizations(read_sources, root,
-            publisher=dict(session_id=session_id, turn_id=interaction.turn_id), kind=kind)
+        result = build_cell_overlay_visualizations(projections, root, before,
+            publisher=dict(session_id=session_id, turn_id=interaction.turn_id))
         pins = []
         for figure in result['figures']:
             pin = dict(manifest_sha256=result['manifest_sha256'],
@@ -869,7 +879,8 @@ class AnalysisSessions:
                         current['cell_capabilities']['coordinates'] = None
                         current['cell_capabilities'].pop('coordinate_method', None)
                         current['cell_capabilities'].pop('coordinates_inherited', None)
-                    for key in ('coordinate_initialization', 'neighbor_graphs', 'produced_slots', 'retained_slots', 'obs_fields'):
+                    for key in ('coordinate_initialization', 'neighbor_graphs', 'produced_slots', 'retained_slots', 'obs_fields',
+                                'representations', 'batch_label', 'has_tfidf_slot'):
                         if key not in earlier.get('cell_capabilities', {}):
                             current.get('cell_capabilities', {}).pop(key, None)
                 if live != descriptions:

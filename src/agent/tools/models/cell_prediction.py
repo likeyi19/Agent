@@ -1,6 +1,5 @@
 """Prepare supervised labels and publish ordered native classifier and decoder returns."""
 
-from pathlib import Path
 import anndata as ad
 import h5py
 import numpy as np
@@ -212,5 +211,3 @@ def reconstruct(path, source, model, data, sentences, provenance, *, mode, top_n
                     ds.attrs.update({'encoding-type':'array','encoding-version':'0.2.0'})
                 h[key][start:end] = value
         phase('saving_result')
-        from .scientific_figures import imputation
-        imputation(data,indices,h['X'],Path(path).parent)

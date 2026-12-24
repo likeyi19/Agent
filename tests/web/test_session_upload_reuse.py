@@ -25,13 +25,21 @@ def reuse_model(monkeypatch):
         p = json.loads(prompt)
         if 'turn_schema_version' in p:
             seen.append(p)
-            if p['utterance'].startswith('Reuse'):
-                sources = p['dialogue']['selected_sources']
-                assert p['dialogue']['session_source_candidates'] is True
-                assert all(set(s) == {'source', 'position', 'label', 'input_type'} for s in sources)
-                selected = sources[-1 if 'last' in p['utterance'] else 1 if 'second' in p['utterance'] else 0]['source']
+            if p['utterance'].startswith(('Reuse', 'Use the earlier matrix.', 'Inspect my matrix again.')):
+                sources = p['dialogue']['session_files']
+                matrices = [row for row in sources if row['input_type'] == 'h5ad']
+                if len(matrices) > 1 and 'second' in p['utterance']:
+                    matrices = [row for row in matrices if row['label'] == 'second.h5ad']
                 return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan',
-                    target='inspect_scATAC', roles=[dict(tool='inspect_scATAC', port='dataset', source=selected)])))
+                    target='inspect_scATAC', candidates=['inspect_scATAC'], input_results=[],
+                    input_files=[row['source'] for row in matrices])))
+        if 'semantic_prompt_version' in p:
+            files = p.get('research_context', {}).get('task', {}).get('selected_sources', [])
+            if len(files) == 1:
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
+                    products=[dict(name='inspection',step_id='inspect',product='n_cells',use=[])],steps=[
+                    dict(step_id='inspect', tool='inspect_scATAC', control_dependencies=[], sources=[
+                        dict(target='dataset',source=dict(kind='input',input=files[0]['source']))])])))
         return original(self, prompt=prompt, response_schema=response_schema)
 
     monkeypatch.setattr(ScriptedModel, 'complete', complete)
@@ -92,14 +100,14 @@ def test_multiple_sources_require_exact_model_selection_and_explicit_inputs_win(
     result, _ = send(client, 'reuse', 'Reuse the second file and inspect it.', 2)
     assert result['status'] == 'succeeded', result
     state = backend.service._application.sessions.load('session')
-    assert [m['resource_id'] for m in state.interactions[-1].submission['available_input']['members']] == ids
-    assert state.interactions[-1].admitted['roles'][0]['source'] == 'source.1'
+    assert {s['label'] for s in reuse_model[-1]['dialogue']['session_files']} == {'first.h5ad', 'second.h5ad'}
+    assert [m['resource_id'] for m in state.interactions[-1].admitted['registered_input']['members']] == ids[1:]
     run = backend.service._application.run_store.load(result['run_id'])
     assert run.steps[0].resolved_arguments['path'] == uploads.resources.load(ids[1]).source_path
     # Another Session receives none of these private candidates.
     profile, inputs, offered, state, duplicate = backend.service._checked_submission(
         'other', 'check', 'Inspect my file.', expected_generation=0)
-    assert 'available_input' not in offered
+    assert not uploads.resources.session_records('other')
 
 
 def test_selected_prior_source_mutation_fails_before_science(chat, reuse_model):
@@ -121,11 +129,12 @@ def test_candidate_bound_never_silently_truncates_history(chat, reuse_model):
     send(client, 'second', 'Inspect this file.', 1, resource_id=rid, attachment_ids=[notes[15]])
     _, _, offered, _, _ = backend.service._checked_submission(
         'session', 'next', 'Which file?', expected_generation=2)
-    assert offered['available_input_overflow'] is True and 'available_input' not in offered
+    assert not {'available_input', 'available_input_overflow', 'scientific_source_inventory'} & offered.keys()
     assert len(backend.science_calls) == 2
+    assert len(backend.service.resources.session_records('session')) == 17
 
 
-def test_large_session_resource_inventory_discovers_and_binds_early_and_late_uploads(chat, tmp_path):
+def test_large_session_resource_inventory_discovers_and_binds_early_and_late_uploads(chat, tmp_path, reuse_model):
     client, backend, uploads = chat
     smaller = tmp_path / 'one-cell.h5ad'
     ad.read_h5ad(backend.source)[:1].write_h5ad(smaller)
@@ -150,9 +159,10 @@ def test_large_session_resource_inventory_discovers_and_binds_early_and_late_upl
         assert result['status'] == 'succeeded', result
         state = backend.service._application.sessions.load('session')
         current = state.interactions[-1]
-        inventory = current.submission['scientific_source_inventory']
-        assert {row['resource_id'] for row in inventory} == set(ids)
-        assert current.submission['available_input_overflow'] is True
+        assert 'scientific_source_inventory' not in current.submission
+        shown = reuse_model[-1]['dialogue']
+        assert len(shown['session_files']) == 400
+        assert len(shown['selected_sources']) == 1
         step = backend.service._application.run_store.load(result['run_id']).steps[0]
         assert step.resolved_arguments['path'] == uploads.resources.load(rid).source_path
         assert step.result['n_cells'] == cells
@@ -188,7 +198,8 @@ def test_all_sixteen_offered_candidate_positions_are_selectable(chat, reuse_mode
     result, _ = send(client, 'reuse', 'Reuse the last file and inspect it.', 1)
     assert result['status'] == 'succeeded', result
     current = backend.service._application.sessions.load('session').interactions[-1]
-    assert current.admitted['roles'][0]['source'] == 'source.15'
+    assert len(reuse_model[-1]['dialogue']['session_files']) == 16
+    assert current.admitted['registered_input']['members'][0]['resource_id'] == rid
     run = backend.service._application.run_store.load(result['run_id'])
     assert run.steps[0].resolved_arguments['path'] == uploads.resources.load(rid).source_path
 
@@ -202,7 +213,8 @@ def test_new_attachment_keeps_historical_source_and_retry_offer(chat, reuse_mode
     assert result['status'] == 'succeeded', result
     prompt = reuse_model[-1]['dialogue']
     assert prompt['current_turn_sources'] == ['source.0']
-    assert [s['label'] for s in prompt['selected_sources']] == ['reference.tsv', 'matrix.h5ad']
+    assert [s['label'] for s in prompt['selected_sources']] == ['reference.tsv']
+    assert [s['label'] for s in prompt['session_files']] == ['matrix.h5ad']
     state = backend.service._application.sessions.load('session')
     assert [m['resource_id'] for m in state.interactions[-1].submission['registered_input']['members']] == [note]
     before = len(backend.models)
@@ -223,25 +235,12 @@ def test_overflow_preserves_current_files_without_selecting_historical_subset(ch
     send(client, 'second', 'Inspect.', 1, resource_id=rid, attachment_ids=[notes[15]])
     _, _, offered, _, _ = backend.service._checked_submission(
         'session', 'next', 'Use this attachment.', expected_generation=2, attachment_ids=[notes[0]])
-    assert offered['available_input_overflow'] is True and 'available_input' not in offered
+    assert not {'available_input', 'available_input_overflow', 'scientific_source_inventory'} & offered.keys()
     assert [m['resource_id'] for m in offered['registered_input']['members']] == [notes[0]]
 
 
-def test_mixed_candidate_clarification_keeps_captured_handles(chat, monkeypatch):
+def test_mixed_candidate_clarification_keeps_captured_handles(chat, reuse_model):
     client, backend, uploads = chat
-    original = ScriptedModel.complete
-    prompts = []
-    def complete(self, *, prompt, response_schema):
-        value = json.loads(prompt)
-        if 'turn_schema_version' in value and value['utterance'] in ('Clarify my source.', 'Use the earlier matrix.'):
-            prompts.append(value)
-            decision = (dict(kind='request_roles', target='inspect_scATAC',
-                required_roles=[dict(tool='inspect_scATAC', port='dataset')], roles=[])
-                if value['utterance'] == 'Clarify my source.' else dict(kind='answer_roles',
-                pending='@roles', roles=[dict(tool='inspect_scATAC', port='dataset', source='source.1')]))
-            return json.dumps(dict(turn_schema_version=1, decision=decision))
-        return original(self, prompt=prompt, response_schema=response_schema)
-    monkeypatch.setattr(ScriptedModel, 'complete', complete)
     rid = upload(client, 'matrix.h5ad', backend.source.read_bytes(), kind='h5ad').json()['resource_id']
     send(client, 'first', 'Inspect.', 0, resource_id=rid, attachment_ids=[rid])
     note = upload(client, 'reference.tsv', b'companion', token='reference').json()['resource_id']
@@ -250,7 +249,9 @@ def test_mixed_candidate_clarification_keeps_captured_handles(chat, monkeypatch)
     later = upload(client, 'later.txt', b'later companion', token='later').json()['resource_id']
     result, body = send(client, 'answer', 'Use the earlier matrix.', 1, attachment_ids=[later])
     assert result['status'] == 'succeeded', result
-    assert [s['label'] for s in prompts[-1]['dialogue']['selected_sources']] == ['reference.tsv', 'matrix.h5ad', 'later.txt']
+    prompt = reuse_model[-1]['dialogue']
+    assert [s['label'] for s in prompt['selected_sources']] == ['later.txt']
+    assert {s['label'] for s in prompt['session_files']} == {'reference.tsv', 'matrix.h5ad'}
     step = backend.service._application.run_store.load(result['run_id']).steps[0]
     assert step.resolved_arguments['path'] == uploads.resources.load(rid).source_path
     assert client.post('/api/v1/sessions/session/turns', json=body).status_code == 202

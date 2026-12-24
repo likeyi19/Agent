@@ -132,7 +132,7 @@ class WitnessModel(Model):
             assert port in value['products'][step['tool']]['choices']
             product = dict(name='Result', step_id=step['step_id'], product=port, use=[])
             return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=self.candidate,
-                                                                   products=[product], retain=[])))
+                                                                   products=[product])))
         return super().complete(prompt=prompt,response_schema=response_schema)
 
 

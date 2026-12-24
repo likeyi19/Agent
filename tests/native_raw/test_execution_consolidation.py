@@ -83,7 +83,7 @@ class Model:
         if self.retain_neighbors:
             products.append(dict(name='neighbor_matrix', step_id='neighbors', product='dataset', use=[]))
         return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps,
-            **(dict(products=products, retain=[]) if 'products' in value else {}))))
+            **(dict(products=products) if 'products' in value else {}))))
 
 
 @pytest.mark.parametrize('package', ['scanpy', 'episcanpy', 'snapatac2'])
@@ -335,7 +335,8 @@ def _scanpy_runtime(monkeypatch):
         monkeypatch.setenv('AGENT_' + package + '_PYTHON', str(runtime))
 
 
-def test_failed_run_partition_members_feed_a_later_analysis(tmp_path, monkeypatch):
+@pytest.mark.parametrize('cancel', [False, True])
+def test_failed_run_partition_members_feed_a_later_analysis(tmp_path, monkeypatch, cancel):
     from dataclasses import replace
     from agent.application import OutputSelection
     from agent.application.result_reading import dependency, handoff
@@ -363,14 +364,26 @@ def test_failed_run_partition_members_feed_a_later_analysis(tmp_path, monkeypatc
     with monkeypatch.context() as patch:
         def fail(*args, **kwargs):
             raise ValueError('Controlled independent failure')
+        if cancel:
+            update = service.runtime._update_state
+            def cancel_after_split(*args, **kwargs):
+                saved = update(*args, **kwargs)
+                if saved.steps and saved.steps[0].status is StepStatus.SUCCEEDED and saved.lifecycle_status.value == 'RUNNING':
+                    service.cancel(saved.run_id)
+                return saved
+            patch.setattr(service.runtime, '_update_state', cancel_after_split)
         patch.setattr(SCANPY, 'native', fail)
         state = service.sessions.run('session', 'partition', AgentRequest('groups', 'Split and analyze', {}),
             [OutputSelection('Subsets', 'split', 'manifest_path'), OutputSelection('PCA', 'other', 'matrix_path')],
             expected_generation=0, prepared_plan=AgentPlan('p', 'groups', 'fixture', (split, unrelated)))
-    assert state.turn('partition').status == 'failed' and not state.revisions
+    assert state.turn('partition').status == ('cancelled' if cancel else 'failed')
+    assert state.results == (state.turn('partition'),)
     run = store.load('groups:run')
-    assert run.steps[0].verification.passed and run.steps[1].status is StepStatus.FAILED
-    products = service.sessions.recoverable_outputs(state, 'partition')
+    assert run.steps[0].verification.passed and run.steps[1].status is not StepStatus.SUCCEEDED
+    assert run.lifecycle_status.value == ('CANCELLED' if cancel else 'FAILED')
+    from agent.orchestration.prior_outputs import bindings_for_outputs
+    products = [b for _, bindings in bindings_for_outputs(state.turn('partition').outputs, store, service.registry)
+                for b in bindings]
     assert [b.source_port for b in products] == ['partition', 'dataset_1', 'dataset_2']
     _, first, second = products
     assert first.manifest_sha256 == second.manifest_sha256
@@ -387,14 +400,27 @@ def test_failed_run_partition_members_feed_a_later_analysis(tmp_path, monkeypatc
     assert state.turn('continue').status == 'activated', store.load('analysis:run').errors
     assert dependency(store, 'analysis:run', 'pca', 'input_path') == ('groups:run', 'split')
     assert handoff(store, 'analysis:run', 'pca')['file']['path'] == store.load('analysis:run').steps[0].result['matrix_path']
-    result, = revision_results(service.sessions, state, state.revisions[0])
+    result, = revision_results(service.sessions, state, state.results[-1])
     assert result['tool'] == 'run_scanpy'
     assert ad.read_h5ad(store.load('analysis:run').steps[0].result['matrix_path']).obs_names.tolist() == list('def')
     assert store.load('groups:run').lifecycle_status == run.lifecycle_status
 
     with pytest.raises(AuthorityError):
         validated_output(second, store=store, registry=service.registry, output_key='dataset_1_path')
+    reader = InteractiveAgentApplication(tmp_path/'workspace', model_profiles=(), default_profile_id=None)
+    rid = state.turn('partition').revision_id
+    assert reader.revision('session', rid).revision_id == rid
+    evidence = reader.evidence('session', rid, 'Subsets')
+    assert evidence.status == 'available', evidence
+    assert evidence.source.step_pointer == '/steps/0'
+    assert reader.evidence('session', rid, 'PCA').status == 'unavailable'
     member = Path(run.steps[0].result['dataset_2_path'])
+    handles = reader.scientific_artifact_handles('session', rid)
+    item = next(a for a in handles if a.filename == member.name)
+    with reader.prepare_scientific_artifact('session', rid, item.handle) as downloaded:
+        saved = tmp_path/'reopened.h5ad'
+        saved.write_bytes(b''.join(downloaded.iter_chunks()))
+    assert ad.read_h5ad(saved).obs_names.tolist() == list('def')
     member.write_bytes(b'changed')
     with prior_output_store(store):
         with pytest.raises(ValueError):

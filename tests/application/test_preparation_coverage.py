@@ -81,7 +81,7 @@ def test_accepted_only_requirement_uses_exact_registry_channel():
     sessions = SimpleNamespace(_application=SimpleNamespace(registry=ctx.registry, run_store=None))
     items = (ActiveContextItem('ctx.0', first), ActiveContextItem('ctx.1', second))
     interaction = SimpleNamespace(submission={})
-    view = ScientificContext(sessions, interaction, items, {'context':'current'}, (), {}, {})
+    view = ScientificContext(sessions, interaction, items, {'context':'current'}, (), {})
     context = replace(ctx, admitted={'scientific_context': view})
     arguments = dict(selection_method='differential_accessibility')
     one = replace(context, admitted={'scientific_context':replace(view, items=items[:1])})

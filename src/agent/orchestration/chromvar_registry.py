@@ -52,7 +52,7 @@ def tool_spec():
             for k in owner.RESULT_FIELDS if k.endswith(('_path','_sha256'))}),
         durable_hooks=DurableToolHooks(owner.execute,owner.recover),exception_classifier=classify,recovery_policy_version=owner.POLICY,
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND,producer_ports=('motifs','scores'),describe=owner.describe,
-            publication_record=owner.publication_record,reuse_result=owner.reuse_result,proof_metadata=owner.proof_metadata,independent_active_publications=True),
+            publication_record=owner.publication_record,reuse_result=owner.reuse_result,proof_metadata=owner.proof_metadata),
         planning=_tool_planning(PlanningToolRole.OPERATION,'Examine TF-associated motif accessibility across cells and optional supplied groups using native chromVAR and motifmatchr.',
             'Consumes ordinary dense/CSR/CSC H5AD raw peak counts, including insertion/cut-site counts, fragment counts and declared binary accessibility. No EpiZoo, feature adoption, upstream pipeline, biological replicate or clustering prerequisite.',
             'Requires exact genomic coordinates/convention, assembly-matched genome and taxon-appropriate JASPAR CORE motifs. Use installed resources or a task FASTA. Ask only for missing scientific declarations. Native zero-total peak filtering retains original mappings; zero-total cells retain undefined values.',

@@ -162,14 +162,14 @@ def test_ordinary_clarification_upload_precise_command_and_replay(tmp_path,inval
             if 'semantic_prompt_version' in data:
                 if unrelated:
                     assert data['user_request']=='开始一个无关的新任务：为另一个查询文件转移标签，我稍后上传参考和查询文件。'
-                    return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+                    return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
                     products=[dict(name='transfer',step_id='transfer',product='annotation',use=[])],steps=[dict(
                         step_id='transfer',tool='transfer_cell_labels',sources=[],control_dependencies=[])])))
                 remembered=data['research_context']['task']['ordinary_clarification']
                 assert remembered[0]['utterance']==original.utterance
                 assert remembered[0]['question']==first.response.text
                 assert 'ordinary_clarification' in ' '.join(data['instructions'])
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
                     products=[dict(name='inspect',step_id='inspect',product='dataset',use=[])],steps=[dict(step_id='inspect',tool='inspect_scATAC',control_dependencies=[],sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))])])))
             return outcome.complete(prompt=prompt,response_schema=response_schema)
     r=build_default_tool_registry();executor=WithholdScience(r);model=Model()
@@ -327,14 +327,14 @@ def test_global_enum_budget_across_many_offered_sets(registry):
     assert not accepts(schema['$defs']['target'],dict(output='g128',subject=None),schema)
 
 
-def test_unrelated_libraries_stay_out_of_intent_projection_and_schema(registry):
+def test_resource_handles_do_not_depend_on_keyword_matching(registry):
     public=context(registry)
     d=public['dialogue']
     d['sequence_models']=[dict(family='model-family',conditions=['condition-a','condition-b'])]
     d['epizoo_resources']=[dict(handle='resource.alpha',label='Alpha resource')]
     projected=_interpretation_public(public,'Explore the uploaded matrix.')['dialogue']
-    assert projected['sequence_models']==[] and projected['epizoo_resources']==[]
-    assert 'resource.alpha' not in json.dumps(decision_schema(public,utterance='Explore the uploaded matrix.'))
+    assert projected['sequence_models']==d['sequence_models'] and projected['epizoo_resources']==d['epizoo_resources']
+    assert decision_schema(public,utterance='Explore the uploaded matrix.') == decision_schema(public,utterance='Use resource.alpha.')
     named=_interpretation_public(public,'Use model-family for condition-a; use resource.alpha.')['dialogue']
     assert named['sequence_models']==d['sequence_models'] and named['epizoo_resources']==d['epizoo_resources']
     d['pending_prerequisite']=dict(handle='@roles',field='epizoo',tool='epizoo_embed_cells')

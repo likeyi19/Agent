@@ -52,7 +52,7 @@ def test_revision_projection_navigation_and_exact_parent_metadata(app, monkeypat
     assert nav.status == 'navigated' and nav.response is None and nav.error is None and nav.utterance == ''
     assert facade.activate_revision('session', 'return-earlier', earlier, expected_generation=2) == switched
     assert app.sessions.load('session').revisions == facade._application.sessions.load('session').revisions
-    assert len(app.sessions.load('session').navigation) == 3
+    assert app.sessions.load('session').generation == 3
 
 
 @pytest.mark.parametrize('kind', ['stale', 'unknown_revision', 'turn_conflict', 'invalid_generation'])
@@ -97,7 +97,7 @@ def test_historical_answer_exposes_actual_target_separately_from_captured_base(a
     models = []
     def factory(profile):
         response = dict(support='insufficient_evidence', paragraphs=[dict(text='No supported claim is included in this response.', kind='limitation', citations=[], comparisons=[])]) if no_claims else None
-        model = ScientificModel(question('r1'), ['n_cells'], response=response)
+        model = ScientificModel(question('r0'), ['n_cells'], response=response)
         model.model_id = profile.model_id
         models.append(model)
         return model

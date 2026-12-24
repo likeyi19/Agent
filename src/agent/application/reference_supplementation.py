@@ -117,20 +117,16 @@ def input_set(record):
         h5ad_companion=True)
 
 
-def _records(resources):
-    # Existing registration catalog only; no parallel reference database.
-    rows = {}
-    for root in resources._approved:
-        for record in resources.list_records(source_root=root):
-            if record.input_type in ('regulatory_reference', 'genome_reference', 'scientific_reference'):
-                rows[record.resource_id] = record
-    return tuple(rows.values())
+def _records(resources, session_id):
+    return (r for r in resources.session_records(session_id)
+            if r.input_type in ('regulatory_reference', 'genome_reference', 'scientific_reference')
+            and any(Path(r.source_path).is_relative_to(root) for root in resources._approved))
 
 
 def choices(resources, session_id, required, *, origin_turn_id=None):
     rows = [r for r in resources.library.entries() if r['kind'] == 'genome'
             and {k: r['resource'][k] for k in ('species', 'assembly')} == {k: _serialize(required[k]) for k in ('species', 'assembly')}] if resources.library else []
-    for record in _records(resources):
+    for record in _records(resources, session_id):
         if record.input_type == 'scientific_reference':
             continue
         q = record.reference_qualification

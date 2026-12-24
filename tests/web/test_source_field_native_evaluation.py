@@ -128,7 +128,7 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
             sources = [dict(target=port, source=dict(kind='input', input=argument))
                        for port, argument in (('analysis', 'analysis_path'), ('ground_truth_dataset', 'reference_h5ad_path'),
                                               ('cluster_key', 'cluster_key'))]
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
                 products=[dict(name='evaluation',step_id='score',product='clustering_evaluation',use=[])], steps=[
                 dict(step_id='score', tool='evaluate_cell_clustering', sources=sources, control_dependencies=[])])))
 

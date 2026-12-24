@@ -72,15 +72,7 @@ def capture_execute_display(application, name):
     state = application.sessions.load('session')
     turn = state.turn(name)
     relations = {} if turn.base_revision_id is None else {'current': turn.base_revision_id}
-    base = next((r for r in state.revisions if r.revision_id == turn.base_revision_id), None)
-    if base is not None and base.parent_revision_id is not None:
-        relations['parent'] = base.parent_revision_id
-    previous = next((n.from_revision_id for n in reversed(state.navigation[:turn.base_generation])
-                     if n.to_revision_id != n.from_revision_id), None)
-    if previous is not None:
-        relations['previous_active'] = previous
-    snapshot = dict(relations=relations, bases={r.revision_id: dict(revision_id=r.revision_id,
-        outputs=[asdict(o) for o in r.outputs]) for r in state.revisions if r.revision_id in relations.values()})
+    snapshot = dict(relations=relations)
     interaction = Interaction(name, 'Run the declared analysis.', turn.base_revision_id,
         turn.base_generation, snapshot, status='submitted',
         admitted=dict(kind='execute', request_id=turn.request_id),
@@ -152,11 +144,9 @@ def matrix_accepted(application, monkeypatch, *, name='initial', tool='build_scA
         state = application.sessions.load('session')
         old = next(r for r in state.revisions if r.revision_id == revision)
         output = replace(old.outputs[0], output_key=output_key)
-        updated_revision = replace(old, outputs=(output,))
-        turns = tuple(replace(t, selections=(replace(t.selections[0], output_key=output_key),))
-                      if t.turn_id == name else t for t in state.turns)
-        updated = replace(state, turns=turns,
-            revisions=tuple(updated_revision if r.revision_id == revision else r for r in state.revisions))
+        updated = replace(state, turns=tuple(
+            replace(t, outputs=(output,), selections=(replace(t.selections[0], output_key=output_key),))
+            if t.turn_id == name else t for t in state.turns))
         application.sessions._store._write(updated)
     capture_execute_display(application, name)
     return revision, matrix, manifest
@@ -217,24 +207,14 @@ def test_historical_turns_reopen_and_navigation_preserve_exact_handles(app, monk
         restarted._scientific_artifact('session', newer, historical.handle)
 
 
-def test_retained_matrix_uses_actual_originating_run_and_is_not_a_new_chat_file(app, monkeypatch):
-    first, matrix, _ = matrix_accepted(app, monkeypatch)
+def test_matrix_remains_at_its_origin_and_is_not_a_new_chat_file(app, monkeypatch):
+    first, matrix, _ = matrix_accepted(app, monkeypatch, tool='adopt_scATAC_cell_by_ccre', contract=external)
     later, _, _ = accepted(app, 'inspect_scATAC', name='later')
-    state = app.sessions.load('session')
-    source = next(r for r in state.revisions if r.revision_id == first).outputs[0]
-    retained = source
-    current = next(r for r in state.revisions if r.revision_id == later)
-    updated = replace(state, revisions=tuple(replace(r,
-        outputs=(replace(r.outputs[0], name='inspection'), retained))
-        if r.revision_id == later else r for r in state.revisions),
-        turns=tuple(replace(t, retained_outputs=(retained,),
-            selections=(replace(t.selections[0], name='inspection'),))
-            if t.turn_id == 'later' else t for t in state.turns))
-    app.sessions._store._write(updated)
     capture_execute_display(app, 'later')
     facade = read_only_boundary(forbid_work(app, monkeypatch))
-    retained_handle, = facade.scientific_artifact_handles('session', current.revision_id)
-    resolved = facade._scientific_artifact('session', later, retained_handle.handle)
+    assert not facade.scientific_artifact_handles('session', later)
+    handle, = facade.scientific_artifact_handles('session', first)
+    resolved = facade._scientific_artifact('session', first, handle.handle)
     assert resolved.path == matrix and resolved.managed_root == matrix.parents[2]
     displayed = facade.turn('session', 'later')
     assert displayed.status == 'succeeded' and displayed.response.kind == 'execute'
@@ -381,8 +361,7 @@ def test_matrix_summary_cooutputs_preserve_existing_file_handles(app, monkeypatc
     turn = state.turn('initial')
     selection = replace(turn.selections[0], name='cell_count', output_key='n_cells')
     app.sessions._store._write(replace(state,
-        revisions=(replace(accepted_revision, outputs=accepted_revision.outputs + (summary,)),),
-        turns=(replace(turn, selections=turn.selections + (selection,)),)))
+        turns=(replace(turn, selections=turn.selections + (selection,), outputs=turn.outputs + (summary,)),)))
     assert facade.scientific_artifact_handles('session', revision) == original
     assert facade.scientific_artifacts_for_turn('session', 'initial') == original
 
@@ -398,8 +377,7 @@ def test_accepted_matrix_download_description_reads_metadata_only(app, monkeypat
     turn = state.turn('initial')
     selection = replace(turn.selections[0], name=output.name, output_key=output.output_key)
     app.sessions._store._write(replace(state,
-        revisions=(replace(revision, outputs=revision.outputs + (output,)),),
-        turns=(replace(turn, selections=turn.selections + (selection,)),)))
+        turns=(replace(turn, selections=turn.selections + (selection,), outputs=turn.outputs + (output,)),)))
     original_open = Path.open
     def metadata_only(path, *args, **kwargs):
         assert path != matrix, 'Describing a download must not read its payload.'

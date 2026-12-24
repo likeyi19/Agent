@@ -127,7 +127,7 @@ class G1Model(Model):
                    sources=[dict(target='dataset',source=dict(kind='step_port',step='tiles',source_port='dataset'))],control_dependencies=[])]
             assert 'n_cells' in value['products']['inspect_scATAC']['choices']
             products = [dict(name='Cell count', step_id=steps[-1]['step_id'], product='n_cells', use=[])]
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps, products=products, retain=[])))
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps, products=products)))
         return super().complete(prompt=prompt,response_schema=response_schema)
 
 

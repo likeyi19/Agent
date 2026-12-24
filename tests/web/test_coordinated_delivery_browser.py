@@ -134,7 +134,7 @@ def test_firefox_artifact_label_stays_with_its_message(tmp_path, monkeypatch, fi
         assert completed.active_revision_id != first.revision_id
         assert reference() == expected
         firefox.screenshot(tmp_path / 'artifact-completed.png')
-        # The next analysis consumes Current Focus without an explicit selection.
+        # The next analysis uses the model's result selection without a UI choice.
         firefox.type('#utterance', 'Scale the current matrix again with Scanpy.')
         firefox.click('#submit-turn')
         eventually(lambda: len(calls) == 3 and script("return !document.querySelector('#submit-turn').disabled"))
@@ -194,7 +194,7 @@ def test_firefox_accepted_figure_and_response_arrive_together(tmp_path, monkeypa
                     dict(target='dataset', source=source),
                     dict(target='function_name', source=dict(kind='registered_choice', choice=function)),
                 ]))
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
                 products=[dict(name='embedding',step_id='umap',product='dataset',use=[])], steps=steps)))
 
     profile = PlanningModelProfile('fixture', 'scripted', Model.model_id)

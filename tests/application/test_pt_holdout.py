@@ -53,7 +53,7 @@ class Proposal(Replay):
                 subset, = [op for op in steps if op['tool'] == SUBSET]
                 assert 'dataset' in value['products'][SUBSET]['choices']
                 products.append(dict(name='Requested cells', step_id=subset['step_id'], product='dataset', use=[]))
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[], products=products, steps=steps)))
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', products=products, steps=steps)))
         return super().complete(prompt=prompt, response_schema=response_schema)
 
 

@@ -83,8 +83,7 @@ def pending_plan(previous, interactions, registry, context=None):
     return dict(operations=[dict(step_id=s.step_id, tool=s.tool_name,
         choices=list(scientific_products(registry.get(s.tool_name))),
         sources=[operand(registry.get(s.tool_name), source) for source in s.sources], control_dependencies=s.control_dependencies)
-        for s in candidate.steps], products=[asdict(p) for p in candidate.products],
-        retain=candidate.retain)
+        for s in candidate.steps], products=[asdict(p) for p in candidate.products])
 
 
 def amend_task(state, interaction, record, change, pending):
@@ -93,17 +92,17 @@ def amend_task(state, interaction, record, change, pending):
     from .dialogue_execution import _research_intent
     from agent.orchestration.semantic_compiler import PlannedProduct
     from .session_state import PRESENTATION_USES
-    _shape(change, ('delivery','comparison','visualization','products','retain','omit','replan','withdraw'))
+    _shape(change, ('delivery','comparison','visualization','products','omit','replan','withdraw'))
     withdrawn = change['withdraw']
     if (type(withdrawn) is not list or any(type(k) is not str or k not in pending.get('requirements', {})
                                           for k in withdrawn)):
         raise IntentError('invalid_reference')
-    if (type(change['replan']) is not bool or any(type(change[k]) is not list for k in ('products','retain','omit'))
-            or any(type(name) is not str for name in change['retain'] + change['omit'])):
+    if (type(change['replan']) is not bool or any(type(change[k]) is not list for k in ('products','omit'))
+            or any(type(name) is not str for name in change['omit'])):
         raise IntentError('invalid_decision')
     offers = {op['step_id']:op['choices'] for op in pending.get('operations', ())}
     names = [p['name'] for p in pending.get('products', ())]
-    if not set(change['omit']) <= set(names).union(pending.get('retain', ())):
+    if not set(change['omit']) <= set(names):
         raise IntentError('invalid_reference')
     try:
         for item in change['products']:
@@ -115,15 +114,9 @@ def amend_task(state, interaction, record, change, pending):
                            comparison=change['comparison'], visualization=change['visualization'])
     except (TypeError, ValueError, KeyError) as exc:
         raise IntentError('invalid_decision') from exc
-    origin = next(i for i in state.interactions if i.turn_id == record['task_origin'])
-    # A g handle is local to one snapshot. Store references in the task origin's vocabulary.
     mentioned = _research_intent(interaction, decision).get('references', ())
     if mentioned:
-        from .dialogue_execution import rebind_references
         change = dict(change, references=mentioned)
-        rebind_references(change, interaction, origin, state)
-    if not set(change['retain']) <= {row['name'] for row in pending.get('retainable', ())}:
-        raise IntentError('invalid_reference')
     return dict(record, amendment=change)
 
 
@@ -283,7 +276,7 @@ def source_field_path(tool, argument, arguments, selected, registry=None, *, sto
 
 
 def source_field_offers(registry, interaction, preceding, tool, argument, arguments, selected, *, store=None,
-                        applicable_fields=(), excluded=()):
+                        applicable_fields=(), excluded=(), observed_fields=None):
     """Project real captured fields for one exact consumer's dataset port.
 
     Text declarations and UI offers share source_field_inputs. This projection
@@ -309,8 +302,10 @@ def source_field_offers(registry, interaction, preceding, tool, argument, argume
             role = dict(tool=tool.name, port=port.name, source='source.' + str(index))
             identity = dict(role, argument=argument, axis=axis, resource_id=member['resource_id'],
                             source_sha256=observed.sha256)
-            fields = source_field_inputs(registry, binding, (role,),
-                interaction.snapshot.get('dialogue', {}).get('source_fields', ())).get((tool.name, argument), ())
+            choices = interaction.snapshot.get('dialogue', {}).get('source_fields', ())
+            if observed_fields and member['resource_id'] in observed_fields:
+                choices = [dict(observed_fields[member['resource_id']], source=role['source'])]
+            fields = source_field_inputs(registry, binding, (role,), choices).get((tool.name, argument), ())
             sources.append((identity, fields))
     if not sources:
         sources.append((dict(tool=tool.name, argument=argument, port=port.name, axis=axis, **observed.identity()), ()))
@@ -462,14 +457,21 @@ def prepare(sessions, state, interaction, admitted, *, record=None, intake_needs
     from .dialogue_execution import captured_input_group
     from .scientific_context import ScientificContext
     source_group = captured_input_group(current, state.interactions)
+    observed_fields = getattr(sessions, '_observed_fields', {})
     if 'roles' in admitted and not admitted['roles'] and source_group:
         from .local_resources import group_sources
-        # The captured group can also contain unrelated Session history.
-        received = (current.submission or {}).get('registered_input', {})
-        selected = {m['resource_id'] for m in received.get('members', ())}
-        if selected:
-            context = replace(context, task=dict(context.task,
-                selected_sources=group_sources(source_group, selected)))
+        files = group_sources(source_group)
+        if 'input_files' in admitted:
+            offered = {row['source']: row for row in files}
+            files = [offered[h] for h in admitted['input_files']]
+        if files:
+            from .local_resources import source_field_choices
+            fields = {r['source']: r for r in source_field_choices(source_group,
+                sources=set(admitted.get('input_files', ())), observed=observed_fields)}
+            for row in files:
+                if row['source'] in fields:
+                    row['fields'] = fields[row['source']]['fields']
+            context = replace(context, task=dict(context.task, selected_sources=files))
     view = ScientificContext.for_task(sessions, state, current, context, admitted, source_group)
     selected_source_pins = {}
     port_offers = {}
@@ -774,7 +776,7 @@ def prepare(sessions, state, interaction, admitted, *, record=None, intake_needs
                         if 'revision_id' in choice:
                             if binding is None:
                                 continue
-                            scoped_revision = next(r for r in state.revisions if r.revision_id == choice['revision_id'])
+                            scoped_revision = next(r for r in state.results if r.revision_id == choice['revision_id'])
                             producer = app.registry.get(binding.tool_name)
                             member = producer.collection_member(binding.source_port)
                             exact = any(output.name == choice['output_name']
@@ -803,16 +805,6 @@ def prepare(sessions, state, interaction, admitted, *, record=None, intake_needs
                             arguments[name] = choice['field']
                     for name, spec in (*tool.required_arguments.items(), *tool.optional_arguments.items()):
                         plan = spec.planning
-                        if name not in arguments and plan is not None and plan.observation_source:
-                            port = next(p for p in tool.semantic_planning.consumer_ports if p.name == plan.observation_source)
-                            operand = arguments.get(port.members[0].field_name)
-                            field = view.retained_field(operand, port, tool, plan, selected)
-                            if field is not None:
-                                observed, overwritten = _field_object(tool, port, arguments, selected, app.registry,
-                                                                      app.run_store, retained_obs=True)
-                                if observed is not None and field not in overwritten and has_field(observed.path, field, axis=plan.observation_axis):
-                                    arguments[name] = field
-                                    continue
                         if name not in arguments or spec.planning is None or spec.planning.observation_source is None:
                             continue
                         # The metadata owner validates lists and fields on a different requested axis.
@@ -1030,8 +1022,7 @@ def prepare(sessions, state, interaction, admitted, *, record=None, intake_needs
                                     if handles.intersection(r.get('reusable_inputs', ()))), {})
                     else:
                         ref = view.source_reference(source, selected)
-                        row = next((r for r in current.snapshot.get('dialogue', {}).get('source_fields', ())
-                                    if ref and r['resource_id'] == ref.get('resource_id')), {})
+                        row = observed_fields.get((ref or {}).get('resource_id'), {})
                     if stored := row.get('representations'):
                         options = tuple(k for k in options if k in stored or k == 'pca' and row.get('has_tfidf_slot'))
                 from .responses import conversation_language
@@ -1120,6 +1111,7 @@ def prepare(sessions, state, interaction, admitted, *, record=None, intake_needs
             # Attach exact source identities without expanding the owner's choices.
             offers = source_field_offers(app.registry, current, state.interactions, tool,
                 req['argument'], operation.arguments, selected, store=app.run_store,
+                observed_fields=observed_fields,
                 applicable_fields=req.get('choices', ()) if req['kind'] == 'scalar' else (),
                 excluded=req.get('applicability', {}).get('excluded_source_fields', ()))
             if not offers and plan and plan.observation_source and req['kind'] == 'scalar' and not req.get('choices'):

@@ -27,15 +27,12 @@ class Conversation(Replay):
         value = json.loads(prompt)
         if self.continuation and 'turn_schema_version' in value:
             return json.dumps(dict(turn_schema_version=1, language='zh',
-                decision=execute(self.continuation, target=TRAIN, roles=[], context='current')))
+                decision=dict(execute(self.continuation, target=TRAIN, roles=[], context='current'),
+                              input_files=[value['dialogue']['session_files'][0]['source']])))
         if self.continuation and 'semantic_prompt_version' in value:
             products = value['products'][TRAIN]
-            retain = []
-            if '保留' in value['user_request']:
-                parent, = value['research_context']['task']['retainable']
-                retain.append(parent['name'])
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=retain,
-                products=[dict(name='延长训练模型' if retain else '恢复训练模型', step_id='model_step',
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
+                products=[dict(name='延长训练模型' if '保留' in value['user_request'] else '恢复训练模型', step_id='model_step',
                                product=products['complete'], use=[])], steps=[
                 dict(step_id='model_step', tool=TRAIN, sources=[], control_dependencies=[])])))
         if 'dialogue_schema_version' in value and value.get('focus')!='outcome':
@@ -174,20 +171,20 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
         result = confirm_settings(app, result)
         assert result.status=='succeeded',result.to_dict()
         from agent.application.structured_parameters import interaction_options
-        from agent.application.scientific_context import model_choices
         from agent.application.turn_context import result_reference
         state = restart()._load('session')
         sessions = app._application.sessions
         choices = interaction_options(sessions, state)['results']
         assert [(c['reference']['label'], c['reference']['revision_number']) for c in choices] == [
-            ('model.pth', 2), ('model.pth', 1)]
-        assert len(model_choices(sessions, state)) == 2
+            ('model.pth', 1), ('model.pth', 2)]
+        assert len(choices) == 2 and all(c['model'] for c in choices)
         original, child = state.revisions
-        retained, = [o for o in child.outputs if o.run_id == original.run_id]
-        historical = dict(revision_id=child.revision_id, output_name=retained.name,
+        assert all(o.run_id == child.run_id for o in child.outputs)
+        retained = original.outputs[0]
+        historical = dict(revision_id=original.revision_id, output_name=retained.name,
                           accepted_step_sha256=retained.accepted_step_sha256)
         ref = result_reference(sessions, state, historical)
-        assert ref['revision_number'] == 1 and ref['revision_id'] == child.revision_id
+        assert ref['revision_number'] == 1 and ref['revision_id'] == original.revision_id
         assert saved('session')[0][1]['step']==10
         assert saved('session')[0][1]['counters']['optimizer_updates']==10
         print('Restored 3 to 8, exact next batch, learning rates, model, optimizer and RNG. Extended to 10.')

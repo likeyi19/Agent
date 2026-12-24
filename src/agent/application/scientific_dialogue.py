@@ -7,13 +7,12 @@ from dataclasses import asdict, dataclass, field as dataclass_field, replace
 from collections.abc import Mapping
 import json
 import logging
-import re
 
 from agent.schemas.orchestration import _JsonModel, _serialize, freeze_json_mapping
 from agent.orchestration.scientific_inputs import ScientificInputRequired
 from .turn_decisions import IntentError, _object, _shape
 from .session_state import SessionConflictError
-from .turn_context import result_groups as _result_groups, result_descriptions, result_steps
+from .turn_context import result_groups as _result_groups, input_origins, offered_groups
 from .sequence_result_details import DETAIL_SECTIONS as SEQUENCE_SECTIONS, SECTIONS as SEQUENCE_DETAILS
 
 def _scientific(interaction):
@@ -28,15 +27,15 @@ def discussion_targets(admitted):
 
 def _result_referent_targets(state, base_revision_id, context, preceding):
     """Resolve captured navigation metadata, never natural-language phrases."""
-    revisions = state.revisions[:context['revision_count']]
+    revisions = state.results[:context['revision_count']]
     by_id = {r.revision_id: r for r in revisions}
-    def targets(revision, *, created=False):
+    def targets(revision):
         return [] if revision is None else [dict(revision_id=revision.revision_id,
             output_name=o.name, accepted_step_sha256=o.accepted_step_sha256, subject=None)
-            for o in revision.outputs if not created or o.run_id == revision.run_id]
+            for o in revision.outputs if o.run_id == revision.run_id]
     result = {'@current_result': targets(by_id.get(base_revision_id)),
-              '@active_analysis': targets(by_id.get(base_revision_id), created=True),
-              '@most_recently_created': targets(revisions[-1] if revisions else None, created=True),
+              '@active_analysis': targets(by_id.get(base_revision_id)),
+              '@most_recently_created': targets(revisions[-1] if revisions else None),
               '@previous_turn_result': []}
     previous = next((i for i in preceding if i.turn_id == context['previous_turn_id']), None)
     if previous is not None:
@@ -44,7 +43,7 @@ def _result_referent_targets(state, base_revision_id, context, preceding):
         if len(created) > 1:
             raise IntentError('unavailable_context')
         if context.get('previous_created_result', False) and created:
-            result['@previous_turn_result'] = targets(created[0], created=True)
+            result['@previous_turn_result'] = targets(created[0])
         elif (context.get('previous_scientific_answer', False)
                 and previous.status == 'answered' and previous.admitted is not None
                 and previous.admitted.get('intent') == 'scientific'):
@@ -65,7 +64,7 @@ def _group_evidence(sessions, session_id, group, *, views=None, allow_unavailabl
         raise IntentError('unavailable_context')
     signatures = []
     for item, view in zip(group['members'], evidence):
-        if (view.source.tool_name != item['tool']
+        if ('tool' in item and view.source.tool_name != item['tool']
                 or view.source.output_locator['accepted_step_sha256'] != item['accepted_step_sha256']):
             raise IntentError('unavailable_context')
         value = view.to_dict()
@@ -93,19 +92,12 @@ def _referent_choices(captured, state, groups, preceding):
             choice = dict(group=matches[0]['handle'], subject=target['subject'])
             if choice not in choices:
                 choices.append(choice)
-        if handle == '@active_analysis':
-            # Intermediate results consumed by another current output are upstream
-            # evidence. Independent terminal groups remain ambiguous.
-            current = {choice['group'] for choice in choices}
-            upstream = {parent for row in captured['dialogue'].get('results', ())
-                        if row['handle'] in current for parent in row['derived_from']}
-            choices = [choice for choice in choices if choice['group'] not in upstream]
         result[handle] = dict(status='unavailable' if not choices else 'available' if len(choices) == 1 else 'ambiguous',
                               targets=choices)
     return result
 
 
-def capture(sessions, state, snapshot, requested_predecessor, *, selected_results=()):
+def capture(sessions, state, snapshot, requested_predecessor):
     """Choose a unique conversation leaf at capture, never completion order."""
     completed = [i for i in state.interactions if i.status == 'answered' and _scientific(i)]
     if requested_predecessor is not None:
@@ -119,50 +111,15 @@ def capture(sessions, state, snapshot, requested_predecessor, *, selected_result
         pending = any(i.status in {'interpreting', 'admitted'} for i in state.interactions)
         ambiguous = len(heads) > 1 or pending
         predecessor = heads[0] if len(heads) == 1 and not pending else None
-    refs = [(rid, o['name']) for rid, base in snapshot['bases'].items() for o in base['outputs']]
-    if predecessor is not None:
-        for target in discussion_targets(predecessor.admitted):
-            if target is not None and (target['revision_id'], target['output_name']) not in refs:
-                refs.append((target['revision_id'], target['output_name']))
-    context = dict(revision_count=len(state.revisions),
+    context = dict(revision_count=len(state.results),
                    previous_turn_id=state.interactions[-1].turn_id if state.interactions else None,
                    previous_created_result=bool(state.interactions and state.interactions[-1].status != 'failed'
-                       and any(r.turn_id == state.interactions[-1].turn_id for r in state.revisions)),
+                       and any(r.turn_id == state.interactions[-1].turn_id for r in state.results)),
                    previous_scientific_answer=bool(state.interactions and state.interactions[-1].status == 'answered'
                        and state.interactions[-1].admitted is not None
                        and state.interactions[-1].admitted.get('intent') == 'scientific'))
-    referents = _result_referent_targets(state, state.active_revision_id, context, state.interactions)
-    for targets in referents.values():
-        for target in targets:
-            reference = (target['revision_id'], target['output_name'])
-            if reference not in refs:
-                refs.append(reference)
-    # Bring in explicitly selected branches at any depth. History browsing is independent.
-    historical = []
-    requested = {row['revision_id'] for row in selected_results}
-    for revision in state.revisions:
-        if revision.revision_id not in requested:
-            continue
-        extra = [(revision.revision_id, o.name) for o in revision.outputs
-                 if (revision.revision_id, o.name) not in refs]
-        if extra:
-            historical.append(revision.revision_id)
-            refs.extend(extra)
-    context['historical_revisions'] = historical
-    outputs = []
-    revisions = {r.revision_id:r for r in state.revisions}
-    locators = {(rid, name): next(o for o in revisions[rid].outputs if o.name == name) for rid, name in refs}
-    steps = result_steps(sessions, locators.values())
-    for n, ((rid, name), locator) in enumerate(locators.items()):
-        tool = steps[locator.run_id, locator.step_id][0].tool_name
-        outputs.append(dict(handle=f'r{n}', revision_id=rid, output_name=name,
-            accepted_step_sha256=locator.accepted_step_sha256, tool=tool,
-            version=state.revisions.index(revisions[rid]) + 1,
-            relations=[k for k, v in snapshot['relations'].items() if v == rid]))
-    value = dict(outputs=outputs, predecessor=None if predecessor is None else predecessor.turn_id,
-                 requested_predecessor=requested_predecessor, ambiguous=ambiguous, context=context)
-    value['results'] = result_descriptions(sessions, state, dict(snapshot, dialogue=value), accepted=steps)
-    return value
+    return dict(turn_count=len(state.turns), predecessor=None if predecessor is None else predecessor.turn_id,
+                requested_predecessor=requested_predecessor, ambiguous=ambiguous, context=context)
 
 
 def validate_capture(state, interaction, preceding):
@@ -170,7 +127,7 @@ def validate_capture(state, interaction, preceding):
     value = interaction.snapshot.get('dialogue')
     if value is None:
         return
-    keys = ('outputs', 'predecessor', 'requested_predecessor', 'ambiguous')
+    keys = ('outputs' if 'outputs' in value else 'turn_count', 'predecessor', 'requested_predecessor', 'ambiguous')
     _shape(_serialize(value), keys + tuple(k for k in ('context', 'results', 'source_fields', 'source_view', 'prerequisite_capture_version') if k in value))
     if 'prerequisite_capture_version' in value and (type(value['prerequisite_capture_version']) is not int or value['prerequisite_capture_version'] != 2):
         raise ValueError('Invalid prerequisite capture version.')
@@ -185,51 +142,8 @@ def validate_capture(state, interaction, preceding):
         raise ValueError('Invalid dialogue predecessor.')
     if value['requested_predecessor'] is not None and value['requested_predecessor'] != predecessor:
         raise ValueError('Explicit predecessor changed.')
-    allowed = set(interaction.snapshot['bases'])
-    if prior is not None:
-        allowed.update(t['revision_id'] for t in discussion_targets(prior.admitted))
-    required_refs = {(rid, o['name']) for rid, base in interaction.snapshot['bases'].items()
-                     for o in base['outputs']}
-    if prior is not None:
-        required_refs.update((t['revision_id'], t['output_name']) for t in discussion_targets(prior.admitted))
-    if 'context' in value:
-        context = _serialize(value['context'])
-        keys = ('revision_count', 'previous_turn_id', 'previous_created_result', 'previous_scientific_answer')
-        _shape(context, keys + (('historical_revisions',) if 'historical_revisions' in context else ()))
-        if (type(context['revision_count']) is not int or not 0 <= context['revision_count'] <= len(state.revisions)
-                or type(context['previous_created_result']) is not bool
-                or type(context['previous_scientific_answer']) is not bool
-                or context['previous_turn_id'] != (preceding[-1].turn_id if preceding else None)
-                or any(state.revisions.index(r) >= context['revision_count']
-                       for r in state.revisions if r.revision_id in allowed)):
-            raise ValueError('Invalid captured result context.')
-        previous = preceding[-1] if preceding else None
-        created = [r for r in state.revisions[:context['revision_count']]
-                   if r.turn_id == context['previous_turn_id']]
-        if context['previous_created_result'] and (previous is None or len(created) != 1):
-            raise ValueError('Captured previous created result changed.')
-        # A false captured availability bit remains false after later completion
-        # or recovery; current interaction status cannot recreate capture history.
-        if context['previous_scientific_answer'] and (previous is None or previous.status != 'answered'
-                or previous.admitted is None or previous.admitted.get('intent') != 'scientific'):
-            raise ValueError('Captured previous scientific answer changed.')
-        referents = _result_referent_targets(state, interaction.base_revision_id, context, preceding)
-        allowed.update(t['revision_id'] for targets in referents.values() for t in targets)
-        required_refs.update((t['revision_id'], t['output_name']) for targets in referents.values() for t in targets)
-        historical = context.get('historical_revisions', [])
-        if (type(historical) is not list or len(historical) != len(set(historical))
-                or any(rid not in {r.revision_id for r in state.revisions[:context['revision_count']]}
-                       for rid in historical)):
-            raise ValueError('Invalid captured historical revisions.')
-        allowed.update(historical)
-        required_refs.update((r.revision_id, o.name) for r in state.revisions
-                             if r.revision_id in historical for o in r.outputs)
-    selected = (interaction.submission or {}).get('selected_results', ())
-    if selected and interaction.admitted is not None and interaction.admitted.get('operation') == 'plan':
-        from .structured_parameters import selected_groups
-        groups = selected_groups(interaction.snapshot, state, selected)
-        if list(interaction.admitted.get('input_results', ())) != [g['handle'] for g in groups]:
-            raise ValueError('Structured result selection changed its captured identity.')
+    if 'turn_count' in value and not 0 <= value['turn_count'] <= len(state.turns):
+        raise ValueError('Invalid Session boundary.')
     if interaction.admitted is not None and interaction.admitted.get('intent') == 'guidance':
         from .scientific_guidance import validate_admitted
         validate_admitted(state, interaction, preceding)
@@ -239,36 +153,15 @@ def validate_capture(state, interaction, preceding):
     if interaction.admitted is not None and 'detail' in interaction.admitted:
         from .turn_decisions import validate_scientific_detail
         validate_scientific_detail(_serialize(interaction.admitted['detail']), interaction.admitted.get('comparison'))
-    if 'results' in value:
-        groups = _result_groups(interaction.snapshot, state)
-        if len(value['results']) != len(groups):
-            raise ValueError('Captured result descriptions changed.')
-        for group, row in zip(groups, value['results']):
-            canonical = group['canonical']
-            if (row['handle'] != group['handle'] or row['canonical_output'] != canonical['handle']
-                    or row['tool'] != canonical['tool'] or row['version'] != canonical['version']
-                    or list(row['relations']) != list(canonical['relations'])
-                    or list(row['outputs']) != [m['handle'] for m in group['members']]):
-                raise ValueError('Captured result description identity changed.')
-    seen = set()
-    for n, item in enumerate(value['outputs']):
-        rid, name = item['revision_id'], item['output_name']
-        revision = next((r for r in state.revisions if r.revision_id == rid), None)
-        locator = None if revision is None else next((o for o in revision.outputs if o.name == name), None)
-        if (rid not in allowed or locator is None or item['handle'] != f'r{n}'
-                or item['accepted_step_sha256'] != locator.accepted_step_sha256 or (rid, name) in seen):
-            raise ValueError('Dialogue output binding changed.')
-        seen.add((rid, name))
-    if 'context' in value and seen != required_refs:
-        raise ValueError('Captured result inventory changed.')
 
 
-def public(captured, state, registry, *, sessions, utterance, execution_inputs=None, context=None):
+def public(captured, state, registry, *, sessions, groups, files, execution_inputs=None):
     value = captured['dialogue']
     previous = next((i for i in state.interactions if i.turn_id == value['predecessor']), None)
+    inputs = input_origins(state, groups, files)
     def target_label(t):
         if t is None: return None
-        item = next(o for o in value['outputs'] if (o['revision_id'], o['output_name']) ==
+        item = next(o for g in groups for o in g['members'] if (o['revision_id'], o['output_name']) ==
                     (t['revision_id'], t['output_name']))
         return dict(output=item['handle'], subject=t['subject'])
     focus = None if previous is None else dict(target=target_label(previous.admitted['target']),
@@ -277,104 +170,67 @@ def public(captured, state, registry, *, sessions, utterance, execution_inputs=N
         targets=[target_label(t) for t in discussion_targets(previous.admitted)])
     if focus is not None and previous.admitted.get('detail') is not None:
         focus['detail'] = _serialize(previous.admitted['detail'])
-    outputs, views = [], {}
-    if context is not None:
-        descriptions = [_serialize(row) for row in context.results]
-    elif 'results' in value:
-        descriptions = _serialize(value['results'])
-    else:
-        descriptions = result_descriptions(sessions, state, captured)
-    semantics = {}
-    for row in descriptions:
-        # Historical captures retain their bytes; static metadata comes from the
-        # existing shared Registry projection rather than each result instance.
-        row.pop('description', None)
-        row.pop('ports', None)
-        if row['tool'] not in semantics:
-            spec = registry.get(row['tool'])
-            semantics[row['tool']] = dict(result_contract=spec.result_contract.name,
-                description='' if spec.planning is None else spec.planning.description,
-                roles=[] if spec.semantic_planning is None else [dict(name=p.name, semantic_type=p.semantic_type)
-                    for p in spec.semantic_planning.producer_ports])
-    for item in value['outputs']:
-        output = {k:item[k] for k in ('handle','output_name','tool','version','relations')}
-        output['is_active'] = item['revision_id'] == state.active_revision_id
-        # Summary values stay in the later answer context. Shared result-group
-        # descriptions separately expose accepted method parameters for planning.
-        view = sessions.evidence(state.session_id, item['revision_id'], item['output_name'])
-        views[item['handle']] = view
-        output['evidence_status'] = view.status
-        fields = [f.field for f in view.facts if f.status == 'available']
-        output['available_fields'] = fields
-        output['fields_omitted'] = False
-        subjects, complete = _subjects(view) if view.status == 'available' else ({}, False)
-        ids = list(subjects)
-        output['subjects'] = dict(candidates=subject_candidates(ids, utterance),
-                                  complete=complete and len(ids) == len(subjects))
-        outputs.append(output)
+    sessions._discovery_runs = {}
+    runs = {}
+    outputs, descriptions, groupings = [], [], []
+    for group in groups:
+        item = group['canonical']
+        locator = group['locator']
+        if locator.run_id not in runs:
+            try:
+                run = sessions._application.run_store.load(locator.run_id)
+                sessions._discovery_runs[locator.run_id] = run
+                steps = {s.step_id:s for s in run.steps}
+                runs[locator.run_id] = {s.step_id:(steps[s.step_id], s) for s in run.plan.steps
+                                        if s.step_id in steps}
+            except (ValueError, RuntimeError, OSError, LookupError):
+                runs[locator.run_id] = {}
+        step, planned = runs[locator.run_id].get(locator.step_id, (None, None))
+        group['derived_from'] = inputs(locator.run_id, planned) if planned else []
+        entry = dict(handle=group['handle'], canonical_output=item['handle'], name=item['output_name'],
+                     tool=step.tool_name if step else None, outputs=[m['handle'] for m in group['members']],
+                     derived_from=group['derived_from'], outcome=step.status.value if step else 'unavailable')
+        if step:
+            for field in ('n_cells', 'n_features', 'n_groups', 'embedding_dim'):
+                if type(step.result.get(field)) is int:
+                    entry[field] = step.result[field]
+            from .annotation_groups import grouping
+            row = grouping(step, locator.run_id, locator.accepted_step_sha256)
+            if row:
+                groupings.append({k:row[k] for k in ('handle','n_cells','n_groups','resolution')})
+            function = (step.resolved_arguments or {}).get('function_name')
+            if function:
+                entry['recorded_function'] = function
+            if registry.contains(step.tool_name):
+                spec = registry.get(step.tool_name)
+                entry['result_contract'] = spec.result_contract.name
+                from agent.tools.analysis import cell_representation as representation
+                if step.tool_name == representation.PT_TRAIN and step.verification.artifact_authority:
+                    manifest = step.verification.artifact_authority['resources']['manifest_identity']
+                    entry['collections'] = representation.training_collections(manifest['training'])
+                if step.tool_name in SEQUENCE_DETAILS:
+                    entry['sequence_detail'] = SEQUENCE_DETAILS[step.tool_name]
+                if step.tool_name == 'map_query_data':
+                    entry['prediction_detail'] = 'qdm_predictions'
+                from .dialogue_evidence import detail_sections
+                if 'categorical_fields' in detail_sections(step.tool_name):
+                    entry['categorical'] = True
+                if step.tool_name == 'annotate_scATAC_cell_types':
+                    branches = step.result.get('branch_summary', ())
+                    entry['subjects'] = dict(candidates=subject_candidates(r['branch_id'] for r in branches),
+                                             complete=step.result.get('branches_omitted') == 0)
+        descriptions.append(entry)
+        for member in group['members']:
+            outputs.append(dict(handle=member['handle'], output_name=member['output_name'],
+                                **({'subjects':entry['subjects']} if 'subjects' in entry else {})))
     from .scientific_guidance import predecessor_public
-    result = dict(guidance_predecessor=predecessor_public(previous), outputs=outputs, semantics=semantics,
+    result = dict(guidance_predecessor=predecessor_public(previous), outputs=outputs, result_groups=descriptions, annotation_group_results=groupings,
         predecessor=focus, ambiguous_predecessor=value['ambiguous'], tools=list(registry.planning_names))
     from .guidance_selection import public_candidates
     result['execution_candidates'] = public_candidates(state, captured)
     from .turn_context import supplied_input_context
     result['supplied_inputs'] = supplied_input_context(execution_inputs, registry)
-    groups = _result_groups(captured, state)
-    public_outputs = {o['handle']: o for o in outputs}
-    result['result_groups'] = []
-    for group, description in zip(groups, descriptions):
-        canonical = public_outputs[group['canonical']['handle']]
-        if all(views[m['handle']].status == 'available' for m in group['members']):
-            _group_evidence(sessions, state.session_id, group, views=views)
-        entry = dict(description, **{k:canonical[k] for k in ('is_active', 'evidence_status')})
-        function = next((f.value for f in views[canonical['handle']].facts
-                         if f.field == 'function_name' and f.status == 'available'), None)
-        if function is not None:
-            entry['recorded_function'] = function
-        if canonical['is_active'] and canonical['evidence_status'] == 'available':
-            from .turn_context import fragment_declaration_quote
-            locator = group['canonical']
-            revision = next(r for r in state.revisions if r.revision_id == locator['revision_id'])
-            output = next(o for o in revision.outputs if o.name == locator['output_name'])
-            if (quote := fragment_declaration_quote(state, output.run_id)) is not None:
-                entry['original_specimen_request'] = quote
-        result['result_groups'].append(entry)
-        from .dialogue_evidence import DetailRequest, detail_sections
-        if canonical['tool'] == 'map_query_data' and any(
-                f.field == 'mapping_metrics' and f.status == 'available' and f.value.get('transfer_status') == 'performed'
-                for f in views[canonical['handle']].facts):
-            entry['prediction_detail'] = 'qdm_predictions'
-        if canonical['tool'] in SEQUENCE_DETAILS and canonical['evidence_status'] == 'available':
-            entry['sequence_detail'] = SEQUENCE_DETAILS[canonical['tool']]
-        if 'categorical_fields' in detail_sections(canonical['tool']):
-            item = group['canonical']
-            page = DetailRequest('categorical_fields', limit=32)
-            # Continue a selected field-name page through the same captured
-            # result, independently of category-count record pagination.
-            if (previous is not None and previous.admitted.get('detail', {}).get('section') == 'categorical_fields'
-                    and all(item[k] == previous.admitted['target'][k]
-                            for k in ('revision_id', 'output_name', 'accepted_step_sha256'))):
-                page = DetailRequest(**_serialize(previous.admitted['detail']))
-            detail = sessions.evidence(state.session_id, item['revision_id'], item['output_name'],
-                fields=(), detail=page)
-            if detail.status == 'available':
-                result['result_groups'][-1]['categorical'] = _serialize(detail.detail[0].value)
-        from .analysis_delivery import export_fields
-        try:
-            offered = export_fields(sessions, state.session_id, group['canonical'])
-            if offered:
-                result['result_groups'][-1]['export_fields'] = _serialize(offered)
-        except (ValueError, TypeError, KeyError, RuntimeError, OSError, StopIteration):
-            pass  # Optional delivery metadata does not remove accepted context.
     result['result_referents'] = _referent_choices(captured, state, groups, state.interactions)
-    focus = result['result_referents'].get('@active_analysis')
-    if focus and focus['status'] == 'available':
-        group, = (g for g in groups if g['handle'] == focus['targets'][0]['group'])
-        if any(views[m['handle']].status != 'available' for m in group['members']):
-            focus.update(status='unavailable', targets=[])
-    offered = {(o['revision_id'], o['output_name']) for o in value['outputs']}
-    result['history_complete'] = all((r.revision_id, o.name) in offered
-        for r in state.revisions[:value.get('context', {}).get('revision_count', 0)] for o in r.outputs)
     return result
 
 
@@ -402,21 +258,8 @@ def _subjects(view):
     return subjects, omitted.value == 0
 
 
-def subject_candidates(ids, utterance):
-    """Offer exact IDs plus bounded literal user reference spans, not aliases.
-
-    A preceding word is retained only around an already-present canonical ID.
-    It has no interpreted meaning: sample/donor/cluster/etc. are all just text.
-    No stripping prefixes, fuzzy matching, numeric conversion or global catalog.
-    """
-    result = []
-    for subject in ids:
-        forms = [subject]
-        for match in re.finditer(r'(?<!\w)(?:[^\W\d_]{1,32} )?' + re.escape(subject) + r'(?!\w)', utterance):
-            if match[0] not in forms: forms.append(match[0])
-            if len(forms) == 4: break
-        result.append(dict(id=subject, references=forms))
-    return result
+def subject_candidates(ids):
+    return [dict(id=subject, references=[subject]) for subject in ids]
 
 
 def resolve_subject(reference, candidates):
@@ -433,13 +276,13 @@ def admit(sessions, interaction, question, *, allow_unavailable=False):
     allow_unavailable = (allow_unavailable or question.comparison is not None) and all(
         getattr(question, key) is None for key in ('detail', 'visualization', 'export'))
 
+    groups = offered_groups(sessions, state, interaction)
+    offered = {handle:g for g in groups for handle in (g['handle'], *(m['handle'] for m in g['members']))}
+    preceding = state.interactions[:next(n for n, i in enumerate(state.interactions) if i.turn_id == interaction.turn_id)]
+    referents = _referent_choices(interaction.snapshot, state, groups, preceding)
+
     def resolve(target, operand):
-        from .result_reading import captured_group
         selected_group = None
-        groups = _result_groups(interaction.snapshot, state)
-        offered = {g['handle'] for g in groups} | {m['handle'] for g in groups for m in g['members']}
-        preceding = state.interactions[:next(n for n, i in enumerate(state.interactions) if i.turn_id == interaction.turn_id)]
-        referents = _referent_choices(interaction.snapshot, state, groups, preceding)
         if target.output in offered or target.output in referents:
             subject = None
             group_handle = target.output
@@ -450,7 +293,7 @@ def admit(sessions, interaction, question, *, allow_unavailable=False):
                 if len(choices) != 1:
                     raise IntentError('ambiguous_subject', diagnostic_reason='ambiguous_result_referent', operand=operand + '.output')
                 group_handle, subject = choices[0]['group'], choices[0]['subject']
-            group = captured_group(state, interaction.snapshot, group_handle)
+            group = offered[group_handle]
             _group_evidence(sessions, state.session_id, group,
                             allow_unavailable=allow_unavailable and target.subject is None)
             selected_group = group
@@ -491,7 +334,7 @@ def admit(sessions, interaction, question, *, allow_unavailable=False):
         elif subject is not None:
             subjects, _ = _subjects(_load(sessions, state.session_id, result))
             try:
-                subject = resolve_subject(subject, subject_candidates(subjects, interaction.utterance))
+                subject = resolve_subject(subject, subject_candidates(subjects))
             except IntentError as exc:
                 raise IntentError('invalid_reference', diagnostic_reason='unknown_subject_reference', operand=operand + '.subject') from exc
         elif target.output.startswith('@'):
@@ -672,12 +515,12 @@ def context(sessions, session_id, admitted, *, evidence_targets=None, historical
     method_fields = set()
     association_delivered = False
     for index, (target, view) in enumerate(zip(targets, views)):
-        revision = next(r for r in state.revisions if r.revision_id == target['revision_id'])
+        revision = next(r for r in state.results if r.revision_id == target['revision_id'])
         from .result_summary import reference_title
         from agent.locales import message
         title = reference_title(view.source.tool_name, {f.field:f.value for f in view.facts if f.status == 'available'})
         name = message('en', title) if title else target['output_name']
-        label = f'version {state.revisions.index(revision)+1}, {name}'
+        label = f'version {state.results.index(revision)+1}, {name}'
         labels.append(dict(handle=f't{index}', label=label, subject=target['subject'], is_active=view.is_active,
                            tool=view.source.tool_name,
                            coverage=[dict(field=f.field,status=f.status,value=_serialize(f.value)) for f in view.coverage]))
@@ -703,17 +546,12 @@ def context(sessions, session_id, admitted, *, evidence_targets=None, historical
             evidence_sha256=view.source.evidence_sha256,
             native_internal_call_counts='NOT_RECORDED')
         if completion_run is not None:
-            published = next((r for r in state.revisions
-                if r.revision_id == admitted.get('completion_revision_id')), None)
             locator = view.source.output_locator
-            retained = published is not None and any(
-                (o.run_id, o.step_id, o.accepted_step_sha256) ==
-                (locator['run_id'], locator['step_id'], target['accepted_step_sha256']) for o in published.outputs)
             labels[-1]['completion_role'] = (
                 ('created_by_this_run' if index < len(named_targets) else 'executed_dependency')
                 if locator['run_id'] == completion_run else
                 'reused_accepted_dependency' if index >= len(named_targets) else
-                'retained_accepted_result' if retained else 'referenced_accepted_result')
+                'referenced_accepted_result')
         if view.source.tool_name == 'compute_scATAC_qc':
             from agent.tools.data.scatac_qc_profile import PROFILE, PROFILE_SHA256
             facts = {f.field:f.value for f in view.facts if f.status == 'available'}
@@ -1090,7 +928,7 @@ ANSWER_INSTRUCTIONS = (
 
 DELIVERY_INSTRUCTIONS = (
     'For execution outcomes, explain the observed status, actual methods and provenance. Distinguish current '
-    'outputs and explicit choices from retained results, defaults and inherited settings. Use saved delivery '
+    'outputs and explicit choices from earlier results, defaults and reused settings. Use saved delivery '
     'descriptors for figures and exports, and distinguish availability from confirmed transfer. Explain failures '
     'in researcher-facing language and leave internal error codes and exception details to the technical record.',
 )
@@ -1247,7 +1085,7 @@ def _selected_export_context(sessions, session_id, admitted, *, matching_targets
         if matching_targets is not None:
             selected = set()
             for target in matching_targets:
-                revision = next(r for r in state.revisions if r.revision_id == target['revision_id'])
+                revision = next(r for r in state.results if r.revision_id == target['revision_id'])
                 output = next(o for o in revision.outputs if o.name == target['output_name']
                     and o.accepted_step_sha256 == target['accepted_step_sha256'])
                 selected.add((output.run_id, output.step_id, output.accepted_step_sha256))
@@ -1258,8 +1096,8 @@ def _selected_export_context(sessions, session_id, admitted, *, matching_targets
                     source['accepted_step_sha256']) in selected for source in sources):
                 return None
         def source(output):
-            revision = next(r for r in state.revisions if r.revision_id == output['revision_id'])
-            return dict(version=state.revisions.index(revision)+1, output=output['name'])
+            revision = next(r for r in state.results if r.revision_id == output['revision_id'])
+            return dict(version=state.results.index(revision)+1, output=output['name'])
         def selected(row):
             result = {key:row[key] for key in ('field', 'destination', 'observation_role',
                 'method', 'methods', 'recorded_methods', 'parameters', 'software_versions') if key in row}
@@ -1407,7 +1245,7 @@ def _presentation_context(sessions, session_id, admitted, views, limitations):
             continue
         if any(i.turn_id == origin.turn_id for i in state.interactions):
             candidates.add(origin.turn_id)
-        revision = next(r for r in state.revisions if r.revision_id == origin.revision_id)
+        revision = next(r for r in state.results if r.revision_id == origin.revision_id)
         try:
             include(figure_inventory(sessions, origin, revision))
         except (ValueError, TypeError, KeyError, RuntimeError, OSError):
@@ -1452,8 +1290,8 @@ def _figure_relationships(state, figures, matching=()):
             output = source.get('output')
             item = {k:source[k] for k in ('tool_name', 'role', 'field', 'observation_role') if k in source}
             if output is not None:
-                revision = next(r for r in state.revisions if r.revision_id == output['revision_id'])
-                item.update(version=state.revisions.index(revision) + 1, output=output['name'])
+                revision = next(r for r in state.results if r.revision_id == output['revision_id'])
+                item.update(version=state.results.index(revision) + 1, output=output['name'])
             elif source.get('registered_source') is not None:
                 item['origin'] = 'registered_source'
             sources.append(item)
@@ -1543,7 +1381,7 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None, presentati
     from .dialogue_execution import delivery_source
     state = sessions.load(session_id)
     turn = state.turn(turn_id)
-    revision = next(r for r in state.revisions if r.revision_id == turn.revision_id)
+    revision = next(r for r in state.results if r.revision_id == turn.revision_id)
     interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
     presenter = presentation if presentation is not None else interaction
     origin = None if interaction is None else delivery_source(state, interaction)[1]
@@ -1598,15 +1436,6 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None, presentati
     targets = ()
     try:
         groups = revision_results(sessions, state, revision)
-        outputs = {o.name:o for o in revision.outputs}
-        retained = [g for g in groups if outputs[g['canonical']['output_name']].run_id != turn.run_id]
-        groups = [g for g in groups if outputs[g['canonical']['output_name']].run_id == turn.run_id]
-        if retained:
-            # Retention preserves provenance and future access, not a request to
-            # repeat every earlier scientific summary in this run's completion.
-            delivery['retained_results'] = [dict(output_name=g['canonical']['output_name'],
-                revision_id=revision.revision_id, tool=g['tool']) for g in retained]
-            limitations.append('Earlier accepted outputs remain available in this revision. This explanation includes earlier science only where consumed or explicitly selected.')
         targets = tuple(dict(revision_id=revision.revision_id, output_name=g['canonical']['output_name'],
             accepted_step_sha256=g['canonical']['accepted_step_sha256'], subject=None) for g in groups)
         admitted = dict(target=None, comparison=None, completion_delivery=delivery, completion_run_id=turn.run_id,
@@ -1618,7 +1447,7 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None, presentati
                 left, right, detail = comparison_inputs(sessions, session_id, interaction)
                 selected = [left, right]
                 def identity(target):
-                    source = next(o for r in state.revisions if r.revision_id == target['revision_id']
+                    source = next(o for r in state.results if r.revision_id == target['revision_id']
                                   for o in r.outputs if o.name == target['output_name'])
                     return source.run_id, source.step_id, source.accepted_step_sha256, target['subject']
                 selected.extend(t for t in targets if identity(t) not in {identity(s) for s in selected})

@@ -385,6 +385,14 @@ def _group_port(registry, tool_name, port_name):
     return port, source, argument
 
 
+def source_view(interaction):
+    """The submitted group normally is the offer. Continuations can combine files."""
+    view = getattr(interaction, 'snapshot', {}).get('dialogue', {}).get('source_view')
+    if view == 'submission':
+        return {key: interaction.submission[key] for key in ('registered_input', 'execution_inputs')}
+    return view
+
+
 def available_input_view(interaction, *, allow_empty=False):
     """View captured Session file candidates through existing explicit role binding.
 
@@ -393,10 +401,14 @@ def available_input_view(interaction, *, allow_empty=False):
     """
     from dataclasses import replace
     submission = _serialize(interaction.submission or {})
+    admitted = getattr(interaction, 'admitted', None) or {}
+    if 'input_files' in admitted:
+        group = RegisteredInputGroup(admitted['registered_input']['members'], {}, attachment_candidates=True)
+        return replace(interaction, submission=dict(submission, execution_inputs={}, registered_input=group.attribution()))
     # New interactions capture one offered membership before interpretation.
     # Its replay is checked against received inputs and exact prior pointers by
     # the Session owner. Consumers never independently renumber those handles.
-    view = getattr(interaction, 'snapshot', {}).get('dialogue', {}).get('source_view')
+    view = source_view(interaction)
     if view is not None:
         if not isinstance(view, Mapping) or set(view) != {'execution_inputs', 'registered_input'}:
             raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
@@ -430,6 +442,12 @@ def available_input_view(interaction, *, allow_empty=False):
     return replace(interaction, submission=dict(submission, registered_input=metadata))
 
 
+def group_member(record):
+    return dict(resource_id=record.resource_id, record_sha256=record.record_sha256,
+                source_path=record.source_path, source_sha256=record.source_sha256,
+                input_type=record.input_type, label=record.label)
+
+
 def group_sources(binding, selected=None):
     return [dict(source=f'source.{i}', position=i + 1, label=m['label'], input_type=m['input_type'])
             for i, m in enumerate(binding.members) if selected is None or m['resource_id'] in selected]
@@ -456,7 +474,7 @@ def group_choices(binding, registry):
     return dict(sources=group_sources(binding), roles=roles)
 
 
-def source_field_choices(binding, *, slots=None):
+def source_field_choices(binding, *, slots=None, sources=None, observed=None):
     """Shallow H5AD observation and tabular field offers.
 
     Registration/consumption owns byte integrity. No values, categories or matrix
@@ -468,6 +486,11 @@ def source_field_choices(binding, *, slots=None):
         raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
     rows = []
     for index, member in enumerate(binding.members):
+        if sources is not None and f'source.{index}' not in sources:
+            continue
+        if observed is not None and member['resource_id'] in observed:
+            rows.append(dict(observed[member['resource_id']], source=f'source.{index}'))
+            continue
         row = dict(source=f'source.{index}', resource_id=member['resource_id'],
                    source_sha256=member.get('source_sha256'), fields=[], complete=False)
         if member['input_type'] == 'h5ad' and row['source_sha256'] is not None:
@@ -508,6 +531,8 @@ def source_field_choices(binding, *, slots=None):
                     row.update(fields=eligible, complete=len(names) == len(eligible))
             except (ValueError, TypeError, OSError, KeyError, UnicodeError):
                 pass
+        if observed is not None:
+            observed[member['resource_id']] = row
         rows.append(row)
     return rows
 
@@ -655,8 +680,6 @@ def resolve_group_roles(binding, roles, registry):
     """Resolve supplied handles once to their callable inputs and request selectors."""
     try:
         roles = _group_roles(roles, len(binding.members), registry)
-        if roles and not binding.attachment_candidates and {r['source'] for r in roles} != {f'source.{i}' for i in range(len(binding.members))}:
-            raise ValueError('Unassigned selected input.')
         values = _serialize(binding.execution_inputs)
         existing = {m.input_name for _, source in role_sources(binding.roles, binding.members, registry)
                     for m in source.members}
@@ -731,9 +754,7 @@ def validate_group_roles(binding, roles, registry, required_roles, *, complete=F
         if not {(r['tool'], r['port']) for r in values} <= set(required):
             raise ValueError('Unoffered required scientific role.')
         role_sources(values, binding.members, registry)
-        if complete and ({(r['tool'], r['port']) for r in values} != set(required)
-                or not binding.attachment_candidates and
-                {r['source'] for r in values} != {f'source.{i}' for i in range(len(binding.members))}):
+        if complete and {(r['tool'], r['port']) for r in values} != set(required):
             raise ValueError('Incomplete scientific source associations.')
         return tuple(InputRole(**role) for role in values)
     except (ValueError, TypeError, KeyError, LookupError) as exc:
@@ -854,8 +875,8 @@ class LocalResourceAdmission:
         except (ValueError, TypeError, OSError, RuntimeError) as exc:
             raise _fail('LOCAL_RESOURCE_ACCESS_INVALID') from exc
 
-    def _directory(self, *, create=False):
-        path = self._workspace.root / 'local_resources'
+    def _directory(self, *, create=False, path=None):
+        path = path or self._workspace.root / 'local_resources'
         try:
             if create:
                 try:
@@ -880,8 +901,12 @@ class LocalResourceAdmission:
     def _path(self, resource_id, *, create=False):
         _identifier(resource_id)
         path = self._directory(create=create) / (resource_id + '.json')
-        if path.is_symlink() or (path.exists() and not path.is_file()):
-            raise _fail('LOCAL_RESOURCE_RECORD_INVALID')
+        if not path.exists() and not path.is_symlink():
+            # Identity-only lookups also work for the original flat layout.
+            private = path.parent / 'sessions'
+            if private.is_symlink():
+                raise _fail('LOCAL_RESOURCE_RECORD_INVALID')
+            path = next(private.glob('*/' + path.name), path)
         return path
 
     @staticmethod
@@ -1016,10 +1041,14 @@ class LocalResourceAdmission:
                     raise ValueError('Source or index changed before registration publication.')
             except (OSError, ValueError, RuntimeError) as exc:
                 raise _fail('LOCAL_RESOURCE_INTEGRITY_INVALID') from exc
-            if path.exists():
-                if self.load(resource_id) != record:
+            if path.exists() or path.is_symlink():
+                if self._read(path) != record:
                     raise _fail('LOCAL_RESOURCE_CONFLICT')
                 return record
+            owner = self._record_session(record)
+            if owner is not None:
+                private = self._directory(path=path.parent / 'sessions', create=True)
+                path = self._directory(path=private / digest(owner), create=True) / path.name
             self._publish(path, record)
         return record
 
@@ -1048,7 +1077,13 @@ class LocalResourceAdmission:
                 temporary.unlink(missing_ok=True)
 
     def load(self, resource_id):
-        path = self._path(resource_id)
+        return self._read(self._path(resource_id))
+
+    @staticmethod
+    def _read(path):
+        resource_id = _identifier(path.stem)
+        if path.parent.is_symlink() or path.is_symlink() or (path.exists() and not path.is_file()):
+            raise _fail('LOCAL_RESOURCE_RECORD_INVALID')
         def pairs(items):
             value = {}
             for key, item in items:
@@ -1083,6 +1118,14 @@ class LocalResourceAdmission:
         except (ValueError, TypeError, OSError, KeyError, RecursionError) as exc:
             raise _fail('LOCAL_RESOURCE_RECORD_INVALID') from exc
 
+    @staticmethod
+    def _record_session(record):
+        # Private regulatory manifests carry the owner in their qualification.
+        if record.input_type == 'regulatory_reference':
+            q = record.reference_qualification
+            return q['session_id'] if q['scope'] == 'session' else None
+        return record.session_id
+
     def session_records(self, session_id):
         """Read registration metadata scoped to one Session, without payload I/O."""
         try:
@@ -1091,15 +1134,20 @@ class LocalResourceAdmission:
             if exc.code == 'LOCAL_RESOURCE_UNAVAILABLE':
                 return ()
             raise
+        # Only older private registrations share the flat directory with
+        # global resources. New private records are stored once, by Session.
+        private = directory / 'sessions' / digest(session_id)
+        if private.parent.is_symlink() or private.is_symlink():
+            raise _fail('LOCAL_RESOURCE_RECORD_INVALID')
         records = []
-        for path in sorted(directory.glob('*.json')):
+        for path in (*private.glob('*.json'), *directory.glob('*.json')):
             try:
-                record = self.load(path.stem)
+                record = self._read(path)
             except ResourceAdmissionError:
                 continue
-            if isinstance(record, LocalResourceRecord) and record.session_id == session_id:
+            if isinstance(record, LocalResourceRecord) and self._record_session(record) == session_id:
                 records.append(record)
-        return tuple(records)
+        return tuple(sorted(records, key=lambda r: r.resource_id))
 
     def list_records(self, *, source_root, listing='all'):
         """List durable registrations beneath an explicitly selected source root.
@@ -1122,18 +1170,21 @@ class LocalResourceAdmission:
                     return ()
                 raise
             records = []
-            with os.scandir(directory) as entries:
-                for entry in entries:
-                    if not entry.name.endswith('.json'):
-                        continue
-                    record = self.load(entry.name[:-5])
-                    is_member = type(record) is LocalResourceRecord and record.input_type == 'fastq'
-                    if listing == 'choices' and is_member or listing == 'fastq_members' and not is_member:
-                        continue
-                    sources = (self._collection_records(record.members)
-                               if type(record) is LocalResourceCollectionRecord else (record,))
-                    if all(Path(source.source_path).is_relative_to(selected) for source in sources):
-                        records.append(record)
+            paths = directory.glob('*.json')
+            if listing == 'all':
+                from itertools import chain
+                if (directory / 'sessions').is_symlink():
+                    raise _fail('LOCAL_RESOURCE_RECORD_INVALID')
+                paths = chain(paths, directory.glob('sessions/*/*.json'))
+            for path in paths:
+                record = self._read(path)
+                is_member = type(record) is LocalResourceRecord and record.input_type == 'fastq'
+                if listing == 'choices' and is_member or listing == 'fastq_members' and not is_member:
+                    continue
+                sources = (self._collection_records(record.members)
+                           if type(record) is LocalResourceCollectionRecord else (record,))
+                if all(Path(source.source_path).is_relative_to(selected) for source in sources):
+                    records.append(record)
             return tuple(sorted(records, key=lambda record: record.resource_id))
         except ResourceAdmissionError:
             raise
@@ -1527,24 +1578,22 @@ class LocalResourceAdmission:
             self._registry = build_default_tool_registry()
         return self._registry
 
-    def compose_group(self, resource_ids, scientific_inputs=None, *, resource_choice=None, verify_source=True,
-                      attachment_candidates=False):
+    def compose_group(self, resource_ids, scientific_inputs=None, *, resource_choice=None,
+                      attachment_candidates=False, session_id=None):
         """Capture ordered existing records; selection alone proposes no roles."""
         if (type(attachment_candidates) is not bool or type(resource_ids) not in (tuple, list)
                 or not resource_ids):
             raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
         records = [self.load(resource_id) for resource_id in resource_ids]
         kinds = ('h5ad', 'groups', 'attachment') if attachment_candidates else ('h5ad', 'groups')
-        if any(type(record) is not LocalResourceRecord or record.input_type not in kinds for record in records):
+        if any(type(record) is not LocalResourceRecord or record.input_type not in kinds
+               or session_id is not None and record.session_id not in (None, session_id) for record in records):
             raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
-        members = [dict(resource_id=r.resource_id, record_sha256=r.record_sha256,
-            source_path=r.source_path, source_sha256=r.source_sha256, input_type=r.input_type, label=r.label) for r in records]
+        members = [group_member(r) for r in records]
         binding = RegisteredInputGroup(members, _input_mapping(scientific_inputs),
                                        resource_choice=resource_choice, attachment_candidates=attachment_candidates)
-        if type(verify_source) is not bool or group_role_inputs(binding, (), self._group_registry()) != _serialize(binding.execution_inputs):
+        if group_role_inputs(binding, (), self._group_registry()) != _serialize(binding.execution_inputs):
             raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
-        if verify_source and not attachment_candidates:
-            self._verify_records(records)
         return binding
 
     def group_choices(self, binding):
@@ -1557,7 +1606,7 @@ class LocalResourceAdmission:
                                       attachment_candidates=binding.attachment_candidates)
         selected = {r['source'] for r in result.roles}
         self.validate_members([member for i, member in enumerate(result.members)
-            if not result.attachment_candidates or f'source.{i}' in selected], verify_source=verify_source)
+            if f'source.{i}' in selected], verify_source=verify_source)
         return result
 
     def validate_binding(self, binding, *, verify_source=True):
@@ -1569,8 +1618,8 @@ class LocalResourceAdmission:
                 raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
             selected = {r['source'] for r in binding.roles}
             self.validate_members([member for i, member in enumerate(binding.members)
-                if not binding.attachment_candidates or f'source.{i}' in selected],
-                verify_source=verify_source)
+                if not selected or f'source.{i}' in selected],
+                verify_source=verify_source and bool(selected))
             return values
         if type(binding) is RegisteredInputCollection:
             return self._validate_collection(binding, verify_source=verify_source)

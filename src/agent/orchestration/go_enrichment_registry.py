@@ -112,5 +112,4 @@ def tool_spec():
         recovery_policy_version=publication.contract, exception_classifier=classify,
         scientific_authority=ScientificAuthorityHooks(kind=publication.kind, producer_ports=('enrichment', 'study_genes'),
             describe=publication.describe, publication_record=publication.publication_record,
-            reuse_result=publication.reuse_result, proof_metadata=publication.proof_metadata,
-            independent_active_publications=True))
+            reuse_result=publication.reuse_result, proof_metadata=publication.proof_metadata))

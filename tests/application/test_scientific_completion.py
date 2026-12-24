@@ -781,13 +781,12 @@ def test_distinct_products_follow_data_edges_instead_of_step_order(train, infer,
         products.append(PlannedProduct(op.step_id, port, label))
     candidate = SemanticPlanCandidate(tuple(SemanticPlanStep(op.step_id,op.tool_name)
                                            for op in plan.steps), tuple(products))
-    selections, retained = planned_outputs(candidate, dict(product_uses=[]), plan, registry, None)
+    selections = planned_outputs(candidate, dict(product_uses=[]), plan, registry)
     assert [(s.step_id, s.output_key) for s in selections] == [
         ('train','model_path'), ('infer','analysis_path'), ('finish',last_field)]
-    assert not retained
 
 
-def test_intermediate_matrix_requires_an_explicit_retention_choice():
+def test_explicit_product_requests_materialization_of_a_native_intermediate():
     from agent.application.dialogue_execution import planned_outputs
     from agent.orchestration.registry import scientific_products
     from agent.orchestration.semantic_compiler import PlannedProduct, SemanticPlanCandidate, SemanticPlanStep
@@ -808,15 +807,14 @@ def test_intermediate_matrix_requires_an_explicit_retention_choice():
         products = [PlannedProduct(layout.step_id, 'dataset', 'UMAP', ('visualization_coordinates',))]
         if include_graph:
             products.append(PlannedProduct(graph.step_id, 'dataset', 'Neighbors'))
-        selected, _ = planned_outputs(SemanticPlanCandidate(steps, tuple(products)),
-            dict(product_uses=['visualization_coordinates']), plan, registry, None)
+        selected = planned_outputs(SemanticPlanCandidate(steps, tuple(products)),
+            dict(product_uses=['visualization_coordinates']), plan, registry)
         actual = retain_plan_outputs(plan, selected)
         assert bool(actual.steps[0].materialize) == include_graph
         assert actual.steps[1].materialize
 
 
-def test_prepared_product_availability_and_named_base_retention():
-    from types import SimpleNamespace
+def test_prepared_product_availability():
     from agent.application.dialogue_execution import planned_outputs
     from agent.orchestration import build_default_tool_registry
     from agent.orchestration.semantic_compiler import PlannedProduct, SemanticPlanCandidate, SemanticPlanStep
@@ -828,16 +826,13 @@ def test_prepared_product_availability_and_named_base_retention():
     roles = ('visualization_labels', 'comparison_result')
     products = (PlannedProduct(original.step_id, 'fragments', 'Fragments'),
                 PlannedProduct(remaining.step_id, 'dataset', 'Counts', roles))
-    reference = SimpleNamespace(name='Reference')
-    candidate = SemanticPlanCandidate((original, remaining), products, (reference.name,))
-    base = SimpleNamespace(outputs=(reference,))
+    candidate = SemanticPlanCandidate((original, remaining), products)
     def resolve(function):
         step = PlanStep(remaining.step_id, remaining.tool_name, dict(function_name=function))
         return planned_outputs(candidate, dict(product_uses=roles), AgentPlan('p', 'r', 'fixture', (step,)),
-                               registry, base)
+                               registry)
 
-    (result,), retained = resolve('pp.import_fragments')
+    result, = resolve('pp.import_fragments')
     assert (result.step_id, result.output_key, result.use) == (remaining.step_id, 'matrix_path', roles)
-    assert retained == (reference,)
     with pytest.raises(ValueError, match='cannot supply the requested product'):
         resolve('pp.make_fragment_file')

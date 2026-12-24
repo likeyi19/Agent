@@ -141,7 +141,7 @@ def review(sessions, state, interaction, outcome, model, *, origin=None):
     rid = state.turn(turn_id).revision_id if fresh else interaction.base_revision_id
     stage = 'cluster_source'
     try:
-        revision = next((item for item in state.revisions if item.revision_id == rid), None)
+        revision = next((item for item in state.results if item.revision_id == rid), None)
         if revision is None or rid != state.active_revision_id:
             raise ValueError('Select an active accepted cCRE landscape first.')
         if fresh:
@@ -156,7 +156,7 @@ def review(sessions, state, interaction, outcome, model, *, origin=None):
                 if len(sources) != 1:
                     raise ValueError('Select one accepted cCRE landscape to review.')
                 rid, = sources
-                revision = next(row for row in state.revisions if row.revision_id == rid)
+                revision = next(row for row in state.results if row.revision_id == rid)
                 names = {member['output_name'] for row in selected_groups for member in row['members']}
                 outputs = tuple(row for row in revision.outputs if row.name in names)
             else:

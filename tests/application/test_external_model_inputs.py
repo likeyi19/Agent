@@ -30,7 +30,7 @@ class ReferenceInference(Model):
         if 'semantic_prompt_version' in request:
             roles = request['research_context']['task']['input_roles']
             sources = [dict(target=r['port'],source=dict(kind='input',input=r['input'])) for r in roles]
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan', retain=[],
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
                 products=[dict(name='reference',step_id='infer',product=request['products'][self.target].get('complete', 'model'),use=[])], steps=[
                 dict(step_id='infer',tool=self.target,sources=sources,control_dependencies=[])])))
         return super().complete(prompt=prompt,response_schema=response_schema)
@@ -135,7 +135,7 @@ class CombinedReference(ReferenceInference):
                 steps.append(dict(step_id='train',tool=rep.RDI_TRAIN,sources=[dataset],control_dependencies=[]))
                 sources.append(dict(target='model',source=dict(kind='step_port',step='train',source_port='model')))
             steps.append(dict(step_id='infer',tool=rep.RDI_INFER,sources=sources,control_dependencies=[]))
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,retain=[],
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,
                 products=[dict(name=s['step_id'],step_id=s['step_id'],
                     product=request['products'][s['tool']]['complete'],use=[])
                     for s in steps if s['tool'] in (rep.RDI_TRAIN,rep.RDI_INFER)])))

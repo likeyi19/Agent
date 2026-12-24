@@ -53,7 +53,7 @@ in `providers/`, and browser and HTTP code in `web/`.
 ### Two ways to request work
 
 **AI Research** uses the model for interpretation, scientific decisions and
-grounded explanations. Offer names and purposes first. Supply the chosen
+grounded explanations. Offer methods and Session objects together. Supply the chosen
 definitions for the operation and argument decision. See
 `application/turn_decisions.py`, `orchestration/semantic_prompt.py`,
 `orchestration/semantic_compiler.py` and `application/scientific_preparation.py`.
@@ -112,10 +112,11 @@ infrastructure. Look for existing responsibilities before adding another path.
   order for causality. Wall clocks can move backwards.
 - **Sessions.** In `application/`, Interaction records conversational intent,
   clarification and displayed responses. A clarification alone creates no
-  scientific Run. SessionTurn tracks scientific reservation and acceptance.
-  An accepted Revision preserves exact outputs and parentage. Viewing history
-  is read-only. Continuing from a result selects that specific context.
-  See the [Session lifecycle](docs/architecture/ua3.6.5-r7-agent-internal-state-lifecycle-simplification.md).
+  scientific Run. SessionTurn links a request to its Run and named verified
+  products. Read any Session result directly, including a successful upstream
+  step in a failed or cancelled Run. Navigation only changes conversational
+  context. Existing result URLs use the originating turn's stable identifier.
+  See [scientific binding](docs/guides/scientific-binding.md).
 - **Delivery.** `report/` and the application evidence and delivery modules
   build reports, figures, answers and downloads from verified results.
   Preserve attribution, citation validity and evidence freshness. Distinguish

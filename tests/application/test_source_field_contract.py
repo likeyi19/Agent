@@ -36,6 +36,9 @@ class Model(TransferBindingModel):
         value = json.loads(prompt)
         if 'turn_schema_version' in value:
             self.calls.append(dict(value=value, prompt=prompt, schema=response_schema))
+            if 'object_details' not in value:
+                return json.dumps(dict(turn_schema_version=1, decision=dict(kind='inspect_capabilities',
+                    requests=[dict(object=self.reference)])))
             literal = self.field if self.mode == 'literal' else PHRASE
             start = value['utterance'].index(literal)
             roles = [dict(tool='transfer_cell_labels', port='query_dataset', source=self.query)]
@@ -91,7 +94,9 @@ def test_field_source_assertion_supplies_only_its_registry_dataset_port(tmp_path
     assert len(roles) == 2 and roles[('transfer_cell_labels','reference_dataset')] == argument['source']
     # Field offers stay attached to the captured source; the fixed proposal
     # schema is not the catalog or the authority for that association.
-    offered = {row['source']: row['fields'] for row in calls[0]['value']['dialogue']['source_fields']}
+    assert not calls[0]['value']['dialogue'].get('source_fields')
+    offered = {row['source']: row['fields'] for row in calls[1]['value']['object_details']}
+    assert set(offered) == {argument['source']}
     assert LABEL in offered[argument['source']]
     from agent.orchestration.semantic_prompt import capability_details
     details = capability_details(app._application.registry, {'transfer_cell_labels': None})
@@ -115,7 +120,7 @@ def test_field_beyond_former_offer_window_is_available_and_binds(tmp_path):
     text = f'Transfer labels using reference column "{LABEL}".'
     result = app.submit_turn('session', 'exact', text, expected_generation=0, registered_input=group)
     assert result.error.code == 'TEST_SCIENCE_WITHHELD', result.to_dict()
-    row = calls[0]['value']['dialogue']['source_fields'][0]
+    row, = calls[1]['value']['object_details']
     assert row['complete'] and LABEL in row['fields']
     step, = executor.plans[0].steps
     assert step.arguments['reference_h5ad_path'] == records[0].source_path

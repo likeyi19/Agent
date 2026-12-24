@@ -20,7 +20,7 @@ def test_downstream_required_parameters_resume_same_candidate(tmp_path, generati
             if 'turn_schema_version' in value:
                 return json.dumps(dict(turn_schema_version=1,decision=dict(kind='execute_plan',target='call_scATAC_peaks')))
             if 'semantic_prompt_version' in value:
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan', retain=[],
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
                 products=[dict(name='peaks',step_id='call_peaks',product='peaks',use=[])], steps=[
                     dict(step_id='inspect',tool='inspect_scATAC',sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))],control_dependencies=[]),
                     dict(step_id='call_peaks',tool='call_scATAC_peaks',sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))],control_dependencies=[])])))

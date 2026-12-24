@@ -42,14 +42,6 @@ def _update(sessions, turn_id, **changes):
                 raise SessionConflictError('Preparation answer raced with another continuation.')
         updates = dict(interactions=tuple(replace(i, **changes) if i.turn_id == turn_id else i
                                           for i in state.interactions))
-        admitted = changes.get('admitted') or {}
-        focus = admitted.get('scientific_explicit_focus')
-        if focus:
-            from .scientific_context import combine_focus
-            interaction = next(i for i in state.interactions if i.turn_id == turn_id)
-            if (interaction.base_generation == state.generation
-                    and interaction.snapshot.get('scientific_focus') == state.scientific_focus):
-                updates['scientific_focus'] = combine_focus(state.scientific_focus, focus)
         return replace(state, **updates)
     return sessions._store._update(sessions_id(sessions), change)
 
@@ -187,6 +179,16 @@ def _prepare_research(sessions, interaction, admitted, *, record=None, intake_ne
     from .scientific_preparation import prepare
     from .local_resources import ResourceAdmissionError
     from .interactive_schemas import ClientError
+    # Keep only the observation used by an offered-field declaration for replay.
+    requested = {a['source'] for a in admitted.get('arguments', ()) if a.get('mode') == 'offered'}
+    if requested:
+        binding = admitted.get('annotation_sources') or admitted.get('registered_input') or {}
+        observed = getattr(sessions, '_observed_fields', {})
+        fields = [dict(observed[m['resource_id']], source=f'source.{i}')
+                  for i, m in enumerate(binding.get('members', ()))
+                  if f'source.{i}' in requested and m['resource_id'] in observed]
+        if fields:
+            admitted['source_fields'] = fields
     recoverable = record is not None and record['candidate_id'] is not None and (
         record['answers'] or record.get('authorization') or record.get('resume'))
     # Corrections can supersede a declaration without adding a scalar answer.
@@ -267,9 +269,11 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
         # capture and the preceding conversation, including the question head.
         if existing != retry or existing is not state.interactions[-1]:
             raise SessionConflictError('Retry target changed.')
-        if reference_resources is not None:
-            from .shared_resources import discover
-            input_sets = tuple(input_sets) + discover(reference_resources, session_id)
+    if (existing is None or retry is not None) and reference_resources is not None:
+        from .shared_resources import discover
+        sessions._registrations = reference_resources.session_records(session_id)
+        input_sets = tuple(input_sets) + discover(reference_resources, session_id, records=sessions._registrations)
+    if retry is not None:
         if retry_context(submission, input_sets) != existing.snapshot.get('retry_context_sha256'):
             raise SessionConflictError('Captured retry inputs changed.')
         sessions._input_sets = input_sets
@@ -310,19 +314,13 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
     if any(t.turn_id == turn_id for t in state.turns): raise SessionConflictError('Turn identity already used.')
     generation = state.generation if expected_generation is None else expected_generation
     if generation != state.generation: raise SessionConflictError('Session generation changed.')
-    input_sets = tuple(input_sets)
-    if reference_resources is not None:
-        from .shared_resources import discover
-        input_sets = tuple(input_sets) + discover(reference_resources, session_id)
     sessions._input_sets = input_sets
     try:
         captured = snapshot(sessions, state)
-        captured['scientific_focus'] = _serialize(state.scientific_focus)
         if (submission or {}).get('profile_id'):
             captured['retry_context_sha256'] = retry_context(submission, input_sets)
         from .scientific_dialogue import capture as dialogue_capture
-        captured['dialogue'] = dialogue_capture(sessions, state, captured, predecessor_turn_id,
-            selected_results=(submission or {}).get('selected_results', ()))
+        captured['dialogue'] = dialogue_capture(sessions, state, captured, predecessor_turn_id)
         captured['dialogue']['prerequisite_capture_version'] = 2
         if (submission or {}).get('resume_task_id'):
             from .resource_continuation import catalog
@@ -352,25 +350,13 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
                 if intake is not None:
                     captured['preparation'] = intake
         from .dialogue_execution import captured_input_group
-        from .local_resources import source_field_choices
         selected = captured_input_group(Interaction(turn_id, utterance, state.active_revision_id,
             generation, captured, submission=submission), state.interactions)
         if selected is not None:
-            captured['dialogue']['source_view'] = dict(
-                execution_inputs=_serialize(selected.execution_inputs), registered_input=selected.attribution())
-            if selected.members:
-                # A click on the same captured sources reuses their bounded menu.
-                # Preparation still checks the selected field on the current bytes.
-                choice = (submission or {}).get('clarification_choice')
-                previous = {}
-                if choice:
-                    previous = next((i.snapshot.get('dialogue', {}) for i in reversed(state.interactions)
-                                     if i.turn_id == choice['question_turn_id']), {})
-                if ('source_fields' in previous and
-                        _serialize(previous.get('source_view')) == _serialize(captured['dialogue']['source_view'])):
-                    captured['dialogue']['source_fields'] = _serialize(previous['source_fields'])
-                else:
-                    captured['dialogue']['source_fields'] = source_field_choices(selected)
+            view = dict(execution_inputs=_serialize(selected.execution_inputs),
+                        registered_input=selected.attribution())
+            submitted = all(value == (submission or {}).get(k) for k, value in view.items())
+            captured['dialogue']['source_view'] = 'submission' if submitted else view
     except SessionConflictError:
         raise
     except (ValueError, RuntimeError, OSError, KeyError):
@@ -381,8 +367,7 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
                               submission=submission, language=inherited_language or 'en', language_source='inherited')
     def capture(current):
         if (current.generation != generation or current.interactions != state.interactions
-                or current.revisions != state.revisions or current.turns != state.turns
-                or current.scientific_focus != state.scientific_focus):
+                or current.turns != state.turns):
             raise SessionConflictError('Interaction capture raced with another turn.')
         return replace(current, interactions=current.interactions+(interaction,))
     captured_state = sessions._store._update(session_id, capture)
@@ -466,11 +451,23 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
     diagnostic_stage = 'preparation'
     try:
         visible = public_context(captured)
-        context, _ = sessions.planning_context_for_interaction(session_id, turn_id, integrity=False, state=captured_state)
+        context = None
         from .scientific_dialogue import public as dialogue_public
+        from .local_resources import LocalResourceAdmission, available_input_view
+        from .turn_context import result_groups, result_descriptions
+        role_submission = available_input_view(interaction, allow_empty=True).submission
+        members = (role_submission or {}).get('registered_input', {}).get('members', ())
+        files = {m['resource_id']:dict(source=f'source.{i}', label=m['label']) for i, m in enumerate(members)}
+        records = (sessions._registrations if reference_resources else
+                   LocalResourceAdmission(sessions._application._workspace).session_records(session_id))
+        earlier_files = {f'file.{i}': r for i, r in enumerate(records) if r.resource_id not in files}
+        files.update({r.resource_id:dict(source=h, label=r.label) for h,r in earlier_files.items()})
+        groups = result_groups(captured, state)
+        sessions._offered_turn = turn_id
+        sessions._offered_groups = groups
         visible['dialogue'] = dialogue_public(captured, state, sessions._application.registry,
-                                              sessions=sessions, utterance=utterance,
-                                              execution_inputs=execution_inputs, context=context)
+                                              sessions=sessions, groups=groups, files=files,
+                                              execution_inputs=execution_inputs)
         from .responses import discussion_history
         visible['dialogue']['discussion_history'] = discussion_history(state, turn_id, captured['dialogue']['predecessor'])
         from .turn_context import ordinary_clarification
@@ -491,17 +488,11 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
         visible['dialogue']['reference_supplementation'] = (reference_resources is not None
             and source_kind(submission) == 'h5ad')
         from .dialogue_execution import scientific_capabilities
-        source_fields = captured['dialogue'].get('source_fields', ())
-        visible['dialogue']['source_fields'] = [dict(source=row['source'], fields=list(row['fields']),
-                                                   complete=row['complete']) for row in source_fields]
-        visible['dialogue']['coordinate_slots'] = [
-            row['source'] + ':' + slot for row in source_fields
-            for slot in row.get('axes', {}).get('obsm', {}).get('fields', ())]
+        sessions._observed_fields = {r['resource_id']:r for r in captured['dialogue'].get('source_fields', ())}
         visible['dialogue']['capabilities'] = scientific_capabilities(sessions._application.registry)
         if reference_resources is not None and reference_resources.library is not None:
             visible['dialogue']['sequence_models'] = reference_resources.library.sequence_models()
-        from .local_resources import available_input_view
-        role_submission = available_input_view(interaction, allow_empty=True).submission
+        binding = None
         if (role_submission is not None
                 and role_submission.get('registered_input', {}).get('composition') == 'scientific-role-selection.v1'):
             from .local_resources import LocalResourceAdmission, group_choices
@@ -535,25 +526,23 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
                 visible['dialogue']['bam_resources'] = raw_offers(input_sets, 'bam')
                 visible['dialogue']['fragments_resources'] = raw_offers(input_sets, 'fragments')
                 visible['dialogue']['annotation_resources'] = raw_offers(input_sets, 'annotation')
-        from .annotation_groups import public_choices
-        visible['dialogue']['annotation_group_results'] = public_choices(sessions, interaction)
+        if earlier_files:
+            visible['dialogue']['session_files'] = [dict(source=h, label=r.label, input_type=r.input_type)
+                                                     for h, r in earlier_files.items()]
         if 'preparation' in captured:
             from .preparation_state import intake_context
             _, pending_task = intake_context(interaction, state.interactions)
             from .scientific_preparation import pending_plan
-            from .dialogue_execution import effective_origin, retention_choices
+            from .dialogue_execution import effective_origin
             origin = effective_origin(pending_task, state.interactions)
             from .structured_parameters import pending_requirements
             pending_public.update(objective=origin.utterance,
                 requirements=pending_requirements(pending_task, state.interactions),
-                retainable=retention_choices(interaction, context) if context else [],
                 **{k:_serialize(origin.admitted[k]) for k in ('delivery','comparison','visualization')
                    if k in origin.admitted},
                 **pending_plan(pending_task, state.interactions, sessions._application.registry, context))
             if scalar_admitted is not None:
                 pending_public['selected'] = _serialize(submission['clarification_choice'])
-        if context is not None and context.items:
-            visible['dialogue']['planning_context'] = list(context.public_items())
         settings = (submission or {}).get('parameter_overrides', ())
         if settings:
             visible['dialogue']['structured_parameters'] = [
@@ -564,12 +553,12 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
                 'Use the selected tool/function scope to understand the task. Do not reconstruct '
                 'these settings as text declarations or ask for their values; application binding owns them.')
         from .structured_parameters import selected_groups
-        chosen_groups = selected_groups(captured, state, (submission or {}).get('selected_results', ()))
+        chosen_groups = selected_groups(groups, (submission or {}).get('selected_results', ()))
         if chosen_groups:
             visible['dialogue']['selected_input_results'] = [row['handle'] for row in chosen_groups]
             visible['dialogue']['selected_input_instruction'] = (
-                'The researcher selected these exact accepted results through the interface. '
-                'Their identities are already resolved. Use them for the current task; do not guess another result.')
+                'selected_input_results records the interface selection in order. '
+                'Use the request to identify the relevant operands and question targets.')
         diagnostic_stage = 'interpretation'
         from .resource_continuation import selected_answer
         from .guidance_selection import selected_candidate
@@ -582,10 +571,27 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
             authoritative = resolve_sources(settings, captured_input_group(interaction))
             from .shared_resources import scientific_resource_scope
             resources = getattr(sessions, '_reference_resources', None)
+            def object_details(handles):
+                from .local_resources import RegisteredInputGroup, group_member, source_field_choices
+                requested = [g for g in groups if g['handle'] in handles]
+                details = result_descriptions(sessions, state, captured, groups=requested) if requested else []
+                by_handle = {row['handle']: row for row in details}
+                current = {h for h in handles if h.startswith('source.')}
+                if current and binding is not None:
+                    for row in source_field_choices(binding, sources=current, observed=sessions._observed_fields):
+                        by_handle[row['source']] = row
+                for handle in handles:
+                    if handle in earlier_files:
+                        group = RegisteredInputGroup([group_member(earlier_files[handle])], {}, attachment_candidates=True)
+                        row, = source_field_choices(group, observed=sessions._observed_fields)
+                        by_handle[handle] = dict(row, source=handle)
+                return [{k: v for k, v in by_handle[h].items() if k not in ('resource_id', 'source_sha256')}
+                        for h in handles]
+
             with scientific_resource_scope(resources.library if resources else None):
                 decision, language = interpret(interpreter, utterance, visible, registry=sessions._application.registry,
                     diagnostic_context=diagnostic_context, authoritative=authoritative, include_language=True,
-                    inherited_language=inherited_language)
+                    inherited_language=inherited_language, object_details=object_details)
             if language is not None:
                 _update(sessions, turn_id, language=language, language_source='authored')
                 interaction = replace(interaction, language=language, language_source='authored')
@@ -599,24 +605,36 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
                 raise IntentError('invalid_prerequisite')
         else:
             decision = merge_decision(decision, interaction, sessions._application.registry)
-        if chosen_groups:
-            if isinstance(decision, (Execute, RequestRoles, RequestResources)):
-                decision = replace(decision, input_results=tuple(g['handle'] for g in chosen_groups),
-                                   context='new' if decision.context == 'new' else 'current')
-            elif isinstance(decision, Answer) and decision.intent == 'scientific' and len(chosen_groups) == 1:
-                from .turn_decisions import ScientificTarget
-                decision = replace(decision, scientific=replace(decision.scientific,
-                    target=ScientificTarget(chosen_groups[0]['canonical']['handle'], decision.scientific.target.subject)))
-            elif isinstance(decision, Answer) and decision.intent == 'guidance':
-                from .turn_decisions import ScientificTarget
-                decision = replace(decision, guidance=replace(decision.guidance,
-                    targets=tuple(ScientificTarget(g['canonical']['handle']) for g in chosen_groups)))
+        subject = decision.scientific if isinstance(decision, Answer) and decision.intent == 'scientific' else decision
+        offered_fields = [dict(sessions._observed_fields[m['resource_id']], source=f'source.{i}')
+                          for i,m in enumerate(members) if m['resource_id'] in sessions._observed_fields]
+        projection = dict(captured['dialogue'])
+        if offered_fields:
+            projection['source_fields'] = offered_fields
+        if groups:
+            details = getattr(subject, 'retain_parameters', ()) or getattr(subject, 'visualization', None)
+            amendment = getattr(decision, 'amendment', None)
+            if details or amendment:
+                from .dialogue_execution import visualization_operands
+                drawing = (amendment or {}).get('visualization') or getattr(subject, 'visualization', None)
+                requested = {p.result for p in getattr(subject, 'retain_parameters', ())}
+                if drawing:
+                    requested.update(obj[field].partition(':')[0] for obj, field, _ in visualization_operands(drawing))
+                if '@model' in requested:
+                    requested.update(g['handle'] for g in visible['dialogue']['result_groups'] if g.get('collections'))
+                picked = [g for g in groups if g['handle'] in requested]
+                descriptions = result_descriptions(sessions, state, captured, groups=picked)
             else:
-                raise IntentError('unsupported_intent')
+                descriptions = ()
+            results = {g['handle']: dict(handle=g['handle']) for g in groups}
+            results.update((row['handle'], row) for row in descriptions)
+            projection.update(results=list(results.values()), outputs=[m for g in groups for m in g['members']])
+        if groups or offered_fields:
+            interaction = replace(interaction, snapshot=dict(captured, dialogue=projection))
         diagnostic_stage = 'admission'
         if isinstance(decision, RequestResources) or isinstance(decision, RequestRoles) and decision.required_roles:
             raise IntentError('invalid_decision')
-        if interaction.base_revision_id is None:
+        if not state.results:
             if not (isinstance(decision, (ExecuteCandidate, ContinueTask, Clarify, ParameterAnswer, RequestRoles, RoleAnswer, RequestResources, ResourceAnswer))
                     or isinstance(decision, Execute)
                     or isinstance(decision, Answer) and (decision.intent == 'guidance'
@@ -721,11 +739,32 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
                     return outcome
             else:
                 admitted = admit_execution(sessions, interaction, decision, execution_inputs)
+                if decision.input_files is not None and (decision.input_files or members) and not admitted.get('roles'):
+                    selected = {m['source'] for m in visible['dialogue'].get('selected_sources', ())}
+                    if (not set(decision.input_files) <= selected | earlier_files.keys()
+                            or len(set(decision.input_files)) != len(decision.input_files)):
+                        raise IntentError('invalid_reference')
+                    members = list((role_submission or {}).get('registered_input', {}).get('members', ()))
+                    from .local_resources import group_member
+                    handles = []
+                    for handle in decision.input_files:
+                        if handle in earlier_files:
+                            record = earlier_files[handle]
+                            handles.append(f'source.{len(members)}')
+                            members.append(group_member(record))
+                        else:
+                            handles.append(handle)
+                    from .local_resources import RegisteredInputGroup
+                    group = RegisteredInputGroup(members, {}, attachment_candidates=True)
+                    admitted.update(roles=[], registered_input=group.attribution(), input_files=handles)
+                    if (submission or {}).get('candidate_input'):
+                        admitted['inputs'].pop('input_path', None)
             if visible['dialogue'].get('resource_source'):
                 from .resource_continuation import catalog
                 admitted['resource_catalog'] = catalog(input_sets)
         else:
             admitted = admit(sessions, interaction, decision)
+        interaction = replace(interaction, snapshot=captured)
         if admitted.get('tool') == 'merge_clusters':
             state = _update(sessions, turn_id, admitted=admitted, status='admitted')
             return cluster_refinement.review(sessions, state, replace(interaction, admitted=admitted), None, answerer)

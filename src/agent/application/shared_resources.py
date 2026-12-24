@@ -170,11 +170,14 @@ def input_set(record):
                               _serialize(record.reference_qualification['inputs']))
 
 
-def discover(resources, session_id):
+def discover(resources, session_id, *, records=None):
     """Scope before projection; read pinned manifests, never data or native science."""
-    from .reference_supplementation import _records
     choices = list(resources.library.choices()) if resources.library is not None else []
-    for record in _records(resources):
+    if records is None:
+        records = resources.session_records(session_id)
+    for record in records:
+        if not any(Path(record.source_path).is_relative_to(root) for root in resources._approved):
+            continue
         if record.input_type == 'genome_reference':
             if record.session_id == session_id:
                 from .input_sets import ScientificInputSet
@@ -202,7 +205,7 @@ def check_choice(resources, session_id, handle):
             choices = _raw_reference_choices(entry['resource'], identity, entry['label'], entry['files'])
         else:
             from .reference_supplementation import _records
-            matches = [r for r in _records(resources) if r.input_type == 'scientific_reference'
+            matches = [r for r in _records(resources, session_id) if r.input_type == 'scientific_reference'
                        and r.resource_id[6:46] == identity]
             if len(matches) != 1: _fail('Selected private reference is unavailable.')
             record = matches[0]
@@ -221,7 +224,7 @@ def check_choice(resources, session_id, handle):
         return resources.library.input_set(entry).inputs()
     if re.fullmatch(r'resource\.qualified-[0-9a-f]{40}', handle) is None: return
     from .reference_supplementation import _records
-    for record in _records(resources):
+    for record in _records(resources, session_id):
         if record.input_type != 'scientific_reference' or 'resource.' + input_set(record).input_set_id != handle: continue
         q = record.reference_qualification
         if q['scope'] == 'deployment':

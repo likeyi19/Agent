@@ -38,7 +38,7 @@ def test_explicit_resume_reissues_question_without_replanning_or_reservation(tmp
         assert waiting.preparation['task_id'] != task and waiting.preparation['candidate_id'] is not None
         assert any(r['port']=='dataset' and r['argument']=='input_path' for r in waiting.admitted['preparation_result']['requirements'])
     state=app._application.sessions.load('session')
-    accepted=state.revisions,state.turns,state.navigation
+    accepted=state.results,state.turns,state.generation
     runs={p:p.read_bytes() for p in (Path(app._application.workspace_root)/'run_state').glob('*.json')}
     if change_source:
         Path(inputs['input_path']).write_bytes(b'changed source bytes')
@@ -51,7 +51,7 @@ def test_explicit_resume_reissues_question_without_replanning_or_reservation(tmp
     assert saved.interactions[-1].preparation['task_id']==task
     assert saved.interactions[-1].preparation['candidate_id']==candidate
     assert len(model.calls)==calls and not executor.plans
-    assert (saved.revisions,saved.turns,saved.navigation)==accepted
+    assert (saved.results,saved.turns,saved.generation)==accepted
     assert all(p.read_bytes()==b for p,b in runs.items())
     assert saved.interactions[:len(before.interactions)]==before.interactions
     if change_source:

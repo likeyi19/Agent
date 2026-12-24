@@ -49,7 +49,7 @@ class Model:
             steps[0]['sources']=[s for s in steps[0]['sources'] if s['target']!='dataset']
         steps.append(dict(step_id='again', tool='run_scanpy', sources=[fn('pp.scale' if self.repeated else 'pp.log1p'),
             dict(target='dataset', source=dict(kind='step_port', step='scale', source_port='dataset'))], control_dependencies=[]))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, retain=[],
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps,
             products=[dict(name='scaled', step_id=steps[0]['step_id'], product='dataset', use=[])])))
 
 
@@ -439,23 +439,23 @@ def test_grounded_text_scalar_uses_canonical_requirement_and_original_candidate(
         AnalysisSession.from_dict(forged)
 
 
-def test_selected_fmi_artifact_is_not_a_separate_preprocessing_identifier():
+def test_model_resource_declaration_is_preserved_alongside_an_artifact():
     from types import SimpleNamespace
     from agent.application.structured_parameters import merge_decision
     from agent.application.turn_decisions import Execute, ScopedArgument
     for field, tool, source in [('model_resource_id','predict_pt_response', dict(trained_model_path='selected')),
                                 ('reference_model_resource_id','evaluate_cell_predictions', {})]:
-        for prefix, literal, expected in [
-                ('Use the ', 'selected accepted PT model', False),
-                (f'Derive {field} from the ', 'selected accepted PT model', False),
-                ('Use resource ', 'b'*56, True), ('Use ', 'EpiAgent-NT', True),
-                (f'{field}=', 'unavailable', True)]:
+        for prefix, literal in [
+                ('Use the ', 'selected accepted PT model'),
+                (f'Derive {field} from the ', 'selected accepted PT model'),
+                ('Use resource ', 'b'*56), ('Use ', 'EpiAgent-NT'),
+                (f'{field}=', 'unavailable')]:
             request = prefix+literal
             declared = ScopedArgument(tool=tool, argument=field, literal=literal, start=len(prefix), end=len(request))
             decision = Execute(tool, (declared,), input_results=('g1',) if not source else ())
             interaction = SimpleNamespace(submission=dict(execution_inputs=source), utterance=request)
             result = merge_decision(decision, interaction, None)
-            assert bool(result.arguments) is expected
+            assert result.arguments == (declared,) and result.input_results == decision.input_results
 
 
 def test_boolean_question_and_typed_negative_answer_keep_the_selected_consumer(tmp_path):

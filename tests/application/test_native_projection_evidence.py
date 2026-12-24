@@ -27,7 +27,7 @@ def test_delivered_pair_requires_selected_publication_and_requested_fields(tmp_p
     matched, delivery = native_coordinate_plots(figures, drawing, output)
     assert delivery['visualization'] == 'delivered'
     assert [row['figure_id'] for row in delivery['plots']] == ['condition.png','state.png']
-    state = NS(revisions=[NS(revision_id='version')])
+    state = NS(results=[NS(revision_id='version')])
     rows = _figure_relationships(state, figures, matched)
     assert len(rows) == 2
     for row in rows:
@@ -55,7 +55,7 @@ def test_historical_recolor_and_missing_evidence_are_distinct():
                    correspondence=dict(basis='ordered', n_cells=11, cell_order_sha256='d'*64)))
     figures = [dict(metadata=figure_metadata(value, manifest_sha256=sha*64))
                for value, sha in ((record, 'a'), (overlay, 'b'))]
-    unknown, reused = _figure_relationships(NS(revisions=[NS(revision_id='version')]), figures, figures[1:])
+    unknown, reused = _figure_relationships(NS(results=[NS(revision_id='version')]), figures, figures[1:])
     assert not unknown['satisfies_request']
     assert not {'coordinates', 'coordinate_reused', 'shared_projection'} & unknown.keys()
     assert reused['satisfies_request'] and reused['coordinate_reused'] is True

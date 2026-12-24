@@ -39,14 +39,16 @@ class PTReplay(Replay):
                              consumer_argument='target_genes',collection=True,requested_count=10)]
                 literal=dict(tool=PREDICT,argument='target_genes',items=GENES,evidence=self.text)
                 decision=execute([] if self.collection else [literal],target=PREDICT,context='current',
-                    input_results=[group['handle']] if self.explicit else [],roles=roles,
+                    input_results=[group['handle']],roles=roles,
                     retain_parameters=retain if self.collection else [])
+                if not self.explicit:
+                    decision['input_files'] = [value['dialogue']['session_files'][0]['source']]
             return json.dumps(dict(turn_schema_version=1,decision=decision,language='zh'))
         if 'semantic_prompt_version' in value:
             self.calls.append(value)
             # No model handle or inherited data path in the scripted plan.
             sources=[request_source('dataset','reference_path' if self.target==TRAIN else 'query_path')] if self.explicit else []
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan', retain=[],
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
                 products=[dict(name='result',step_id='model_step',product=value['products'][self.target]['complete'],use=[])], steps=[
                 dict(step_id='model_step',tool=self.target,sources=sources,control_dependencies=[])])))
         if 'dialogue_schema_version' in value and value.get('focus')!='outcome':

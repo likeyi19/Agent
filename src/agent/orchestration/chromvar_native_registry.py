@@ -51,7 +51,7 @@ def tool_spec():
             for k in owner.RESULT_FIELDS if k.endswith(('_path','_sha256'))}),
         durable_hooks=DurableToolHooks(owner.execute,owner.recover),exception_classifier=classify,recovery_policy_version=owner.POLICY,
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND,producer_ports=('statistics',),describe=pub.describe,
-            publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,independent_active_publications=True),
+            publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata),
         planning=_tool_planning(PlanningToolRole.OPERATION,
             'Invoke explicitly requested chromVAR::getBackgroundPeaks, computeExpectations, getFragmentsPerPeak, getFragmentsPerSample, getTotalFragments, computeVariability, getSampleCorrelation, getSampleDistance, differentialDeviations or differentialVariability.',
             'Matrix functions forward supplied numeric values; no measurement declaration, genome, motifs or upstream analysis is required. computeExpectations accepts norm and obs group_key; count accessors have no kwargs.',

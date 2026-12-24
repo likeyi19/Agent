@@ -350,7 +350,7 @@ class RetainedParameter:
         observation = (self.consumer_tool is not None and type(self.argument) is str
                        and self.argument.startswith('obs.') and bool(self.argument[4:].strip()))
         if (type(self.result) is not str
-                or not (self.collection and self.result == '@model') and re.fullmatch(r'g[0-9]+', self.result) is None
+                or not (self.collection and self.result == '@model') and re.fullmatch(r'g[0-9]+(?:_[0-9]+)?', self.result) is None
                 or type(self.argument) is not str or not (observation or self.argument.isidentifier())):
             raise ValueError('Invalid accepted parameter reference.')
         if (self.consumer_tool is not None or self.consumer_argument is not None) and any(
@@ -419,7 +419,7 @@ def visualization_operands(drawing):
 
 def _validate_visualization(value, *, planned=True):
     def result(handle):
-        return type(handle) is str and (re.fullmatch(r'g[0-9]+', handle) or planned and handle == 'new')
+        return type(handle) is str and (re.fullmatch(r'g[0-9]+(?:_[0-9]+)?', handle) or planned and handle == 'new')
 
     def validate_field(labels, field):
         source = type(labels) is str and re.fullmatch(r'source\.(?:0|[1-9][0-9]*)', labels)
@@ -432,7 +432,7 @@ def _validate_visualization(value, *, planned=True):
         _shape(_serialize(value), ('kind', 'coordinates', 'layout', 'colorings'))
         coordinate = value['coordinates']
         uploaded = type(coordinate) is str and re.fullmatch(r'source\.[0-9]+:[^/]+', coordinate)
-        accepted = type(coordinate) is str and re.fullmatch(r'g[0-9]+:[^/]+', coordinate)
+        accepted = type(coordinate) is str and re.fullmatch(r'g[0-9]+(?:_[0-9]+)?:[^/]+', coordinate)
         if (not (result(coordinate) or uploaded or accepted) or value['layout'] not in ('separate', 'panels')
                 or not isinstance(value['colorings'], (tuple, list))
                 or value['layout'] == 'panels' and len(value['colorings']) < 2):
@@ -451,7 +451,7 @@ def _validate_visualization(value, *, planned=True):
         return
     if isinstance(value, Mapping) and value.get('kind') == 'marker_activity_umap':
         _shape(_serialize(value), ('kind', 'coordinates', 'activity'))
-        if any(type(value[k]) is not str or re.fullmatch(r'g[0-9]+', value[k]) is None
+        if any(type(value[k]) is not str or re.fullmatch(r'g[0-9]+(?:_[0-9]+)?', value[k]) is None
                 for k in ('coordinates', 'activity')):
             raise ValueError('Select exact accepted UMAP and native activity sources.')
         return
@@ -465,14 +465,14 @@ def _validate_visualization(value, *, planned=True):
                     or not isinstance(declaration['evidence'], str) or not declaration['evidence'].strip()):
                 raise ValueError('Identify the supplied confusion values and quote the declaration.')
         views = value['views']
-        if (not isinstance(value['source'], str) or not re.fullmatch(r'(g[0-9]+|source\.[0-9]+)', value['source'])
+        if (not isinstance(value['source'], str) or not re.fullmatch(r'(g[0-9]+(?:_[0-9]+)?|source\.[0-9]+)', value['source'])
                 or not isinstance(views, (tuple, list)) or not views
                 or any(type(v) is not str or not v for v in views) or len(set(views)) != len(views)):
             raise ValueError('Select the data and requested evaluation views.')
         return
     if isinstance(value, Mapping) and value.get('kind') == 'qc':
         _shape(_serialize(value), ('kind', 'source'))
-        if type(value['source']) is not str or re.fullmatch(r'g[0-9]+', value['source']) is None:
+        if type(value['source']) is not str or re.fullmatch(r'g[0-9]+(?:_[0-9]+)?', value['source']) is None:
             raise ValueError('Select an exact accepted QC source.')
         return
     _shape(_serialize(value), ('coordinates', 'labels', 'field'))
@@ -484,7 +484,7 @@ def _validate_visualization(value, *, planned=True):
 def _validate_comparison(value):
     value = _serialize(value)
     _shape(value, ('left', 'right', 'detail'))
-    if any(type(value[k]) is not str or re.fullmatch(r'g[0-9]+|new', value[k]) is None
+    if any(type(value[k]) is not str or re.fullmatch(r'g[0-9]+(?:_[0-9]+)?|new', value[k]) is None
            for k in ('left', 'right')):
         raise ValueError('Invalid exact comparison operands.')
     detail = value['detail']
@@ -503,7 +503,7 @@ def _validate_export(value):
     """One selection of accepted fields, never an export program."""
     value = _serialize(value)
     _shape(value, ('measurement', 'observations', 'representations'))
-    accepted = lambda item: type(item) is str and re.fullmatch(r'g[0-9]+', item) is not None
+    accepted = lambda item: type(item) is str and re.fullmatch(r'g[0-9]+(?:_[0-9]+)?', item) is not None
     measurement = value['measurement']
     if not (accepted(measurement) or type(measurement) is str
             and re.fullmatch(r'source\.(?:0|[1-9][0-9]*)', measurement) is not None):
@@ -533,7 +533,7 @@ def _validate_export(value):
 
 def _validate_input_results(values):
     if (type(values) is not tuple
-            or any(type(h) is not str or re.fullmatch(r'g[0-9]+', h) is None for h in values)
+            or any(type(h) is not str or re.fullmatch(r'g[0-9]+(?:_[0-9]+)?', h) is None for h in values)
             or len(set(values)) != len(values)):
         raise ValueError('Invalid accepted scientific input selection.')
 
@@ -541,7 +541,7 @@ def _validate_input_results(values):
 def _normalize_research_intent(decision):
     """The same downstream intent survives execution prerequisites."""
     if (type(decision.references) is not tuple
-            or any(type(h) is not str or re.fullmatch(r'g[0-9]+', h) is None for h in decision.references)
+            or any(type(h) is not str or re.fullmatch(r'g[0-9]+(?:_[0-9]+)?', h) is None for h in decision.references)
             or len(set(decision.references)) != len(decision.references)
             or type(decision.delivery) is not tuple or len(set(decision.delivery)) != len(decision.delivery)
             or any(k not in ('explanation', 'comparison', 'visualization', 'cluster_refinement', 'files_only') for k in decision.delivery)
@@ -709,6 +709,7 @@ class RoleAnswer:
 class Execute:
     target: str
     candidates: tuple[str, ...] = field(default=(), kw_only=True)
+    input_files: tuple[str, ...] | None = field(default=None, kw_only=True)
     arguments: tuple[ScopedArgument, ...] = ()
     context: str = 'none'
     roles: tuple[InputRole, ...] = ()
@@ -1439,10 +1440,10 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
             value = dict(value, kind='answer', intent='scientific')
             kind = 'answer'
         elif kind == 'execute_plan':
-            if {'kind', 'target'} <= set(value) <= {'kind', 'target', 'arguments', 'context', 'roles', 'input_results', 'references', 'delivery', 'retain_parameters', 'unfulfilled', 'visualization', 'comparison', 'missing_parameters', 'embedding_evidence', 'implementation_evidence', 'candidates'}:
+            if {'kind', 'target'} <= set(value) <= {'kind', 'target', 'arguments', 'context', 'roles', 'input_results', 'references', 'delivery', 'retain_parameters', 'unfulfilled', 'visualization', 'comparison', 'missing_parameters', 'embedding_evidence', 'implementation_evidence', 'candidates', 'input_files'}:
                 if type(value['target']) is not str:
                     raise IntentError('invalid_decision')
-                if any(type(value[k]) is not list for k in ('input_results', 'references', 'delivery', 'retain_parameters', 'unfulfilled', 'missing_parameters') if k in value):
+                if any(type(value[k]) is not list for k in ('input_results', 'references', 'delivery', 'retain_parameters', 'unfulfilled', 'missing_parameters', 'input_files') if k in value):
                     raise IntentError('invalid_decision')
                 candidates = value.get('candidates', [])
                 if not isinstance(candidates, list) or any(type(name) is not str for name in candidates):
@@ -1454,7 +1455,8 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
                                tuple(RetainedParameter(**item) for item in value.get('retain_parameters', [])),
                                tuple(value.get('unfulfilled', [])), value.get('visualization'), value.get('comparison'),
                                tuple(value.get('missing_parameters', [])), input_results=tuple(value.get('input_results', [])),
-                               candidates=tuple(candidates), embedding_evidence=value.get('embedding_evidence'),
+                               candidates=tuple(candidates), input_files=tuple(value['input_files']) if 'input_files' in value else None,
+                               embedding_evidence=value.get('embedding_evidence'),
                                implementation_evidence=value.get('implementation_evidence'))
             raise IntentError('invalid_decision')
         if kind == 'clarify':
@@ -1942,12 +1944,18 @@ def _offered_schema(schema, public, utterance, projection):
                 p['missing_parameters']['maxItems'] = 0
         if 'retain_parameters' in p and not groups:
             p['retain_parameters'] = dict(items({'$ref': '#/$defs/retained'}), maxItems=0)
-        if 'context' in p and not d.get('planning_context') and not sources:
+        if 'context' in p and not groups and not sources:
             p['context'] = dict(type='string', enum=['none'])
         if kind == 'execute_plan':
             p['candidates'] = dict(type='array', items=tool, minItems=1)
             # The same decision already supports omission of declarations.
-            variants.append(_object({key:p[key] for key in ('kind', 'target', 'candidates')}))
+            brief = {key:p[key] for key in ('kind', 'target', 'candidates')}
+            variants.append(_object(brief))
+            files = [r['source'] for r in d.get('session_files', ())]
+            if files or sources or groups:
+                selection = dict(input_files=items(exact('offered_file', files + sources)), input_results=items(result))
+                variants.append(_object(dict(brief, **selection)))
+                variants.append(_object(dict(p, **selection)))
         variants.append(variant)
     if pending.get('task_id'):
         text = {'type':'string'}
@@ -1958,7 +1966,7 @@ def _offered_schema(schema, public, utterance, projection):
             replan={'type':'boolean'}, delivery=nullable({'$ref':'#/$defs/delivery_intentions'}),
             visualization=nullable({'$ref':'#/$defs/visualization'}),
             comparison=nullable({'$ref':'#/$defs/comparison'}),
-            products=items(product), retain=items(text), omit=items(text),
+            products=items(product), omit=items(text),
             withdraw=items(exact('pending_requirement', list(pending.get('requirements', {}))))))
         amendment = nullable({'$ref': '#/$defs/amendment'})
         if pending.get('selected'):
@@ -1973,7 +1981,7 @@ def _offered_schema(schema, public, utterance, projection):
                     variant['required'].append('amendment')
     if tools:
         from agent.orchestration.semantic_prompt import inspection_schema
-        variants.append(inspection_schema(tool))
+        variants.append(inspection_schema(tool, [*groups, *sources, *(r['source'] for r in d.get('session_files', ())) ]))
     schema['properties']['decision']['anyOf'] = variants
     _specialized_declaration_targets(schema, tools)
     # Remove unused definitions, including raw/answer-only types whose branches
@@ -2028,6 +2036,10 @@ def _intent_instructions(dialogue=None):
         'and decimal value with the original literal for verbal counts.',
         'Use answer_guidance for advice or readiness with relevant tools in capability_details. '
         'Questions and discussion alone never authorize computation.']
+    if dialogue.get('session_files') or dialogue.get('selected_sources') or dialogue.get('result_groups'):
+        instructions.append('Identify candidate files and results together with tools. Use input_files for file handles '
+            'and input_results for result group handles, in requested order. Use empty arrays for unused categories. '
+            'The selected details will be provided with the tool definitions. Prior use is context only.')
     if dialogue.get('selected_sources'):
         instructions.append('Record only roles explicitly assigned by the researcher. Leave other roles open. '
                             'Use context=new for replacement and current for continuation. Labels establish no scientific eligibility or biological role.')
@@ -2035,7 +2047,7 @@ def _intent_instructions(dialogue=None):
         instructions.append('Use execute_candidate only with the exact ID and an explicit command as evidence.')
     if dialogue.get('outputs') or dialogue.get('result_groups'):
         instructions.append('Answer read-only questions and downloads with answer_scientific and exact targets. '
-                            'Use input_results for requested reuse. Preserve the chosen population, method and settings. '
+                            'Choose the relevant results in input_results alongside candidate tools. Prior use alone does not select an input. Preserve the chosen population, method and settings. '
                             'Select exact operands for comparison, export or visualization. A new calculation needs a plan.')
     if dialogue.get('ordinary_clarification'):
         instructions.extend([
@@ -2062,51 +2074,13 @@ def _interpretation_public(public, utterance):
     dialogue = public.get('dialogue')
     if dialogue is None:
         return public
-    outputs = {row['handle']: dict(row) for row in dialogue['outputs']}
-    fields = ('available_fields', 'fields_omitted', 'subjects')
-    for group in dialogue.get('result_groups', ()):
-        canonical = outputs.get(group.get('canonical_output'))
-        if canonical is None or not all(k in canonical for k in fields):
-            continue
-        for handle in group['outputs']:
-            member = outputs[handle]
-            if member is canonical or any(member.get(k) != canonical[k] for k in fields):
-                continue
-            for k in fields:
-                member.pop(k)
-            member['evidence_from'] = canonical['handle']
-    capabilities = dialogue.get('capabilities', {})
-    pending = dialogue.get('pending_prerequisite') or {}
-    tokens = {token.strip('.,!?。！？,，') for token in utterance.split()}
-    projected = {k: v for k, v in dialogue.items() if k not in ('tools', 'input_roles', 'scientific_parameters', 'capabilities')}
-    if dialogue.get('session_source_candidates') and not pending:
-        selected = set(dialogue.get('current_turn_sources', ()))
-        projected['selected_sources'] = [r for r in dialogue['selected_sources']
-            if r.get('focused') or r['source'] in selected or r['source'] in tokens]
-        handles = {r['source'] for r in projected['selected_sources']}
-        if 'source_fields' in projected:
-            projected['source_fields'] = [r for r in projected['source_fields'] if r['source'] in handles]
-    # Libraries remain available to their scientific/guidance owners. Ordinary
-    # intent classification sees only explicitly referenced entries or the
-    # current declaration question's catalog, not unrelated model conditions.
-    def referenced(row, keys):
-        return any(value in tokens for key in keys for value in (
-            row.get(key, ()) if isinstance(row.get(key), (list, tuple)) else (row.get(key),))
-            if isinstance(value, str) and value)
-    for key in tuple(projected):
-        if key.endswith('_resources'):
-            field = key[:-len('_resources')]
-            projected[key] = [row for row in projected[key]
-                if pending.get('field') == field
-                or referenced(row, ('handle',))]
-    if 'sequence_models' in projected:
-        projected['sequence_models'] = [row for row in projected['sequence_models']
-            if referenced(row, ('family',))]
-    return public | {'dialogue': projected | {'outputs': list(outputs.values()), 'capabilities': capabilities}}
+    projected = {k: v for k, v in dialogue.items()
+                 if k not in ('tools', 'input_roles', 'scientific_parameters')}
+    return public | {'dialogue': projected}
 
 
 def interpret(model, utterance, public, *, diagnostic_context=None, authoritative=(),
-              include_language=False, inherited_language=None, registry=None):
+              include_language=False, inherited_language=None, registry=None, object_details=None):
     from .responses import INTERACTION_LANGUAGE
     from agent.orchestration.semantic_prompt import INSPECT_INSTRUCTION, inspection_request, capability_details
     from agent.orchestration.registry import build_default_tool_registry
@@ -2127,7 +2101,7 @@ def interpret(model, utterance, public, *, diagnostic_context=None, authoritativ
             'For presentation changes use delivery (updated requested uses, null if unchanged), visualization '
             'or comparison. Add products from the offered operations or update by exact name, assigning '
             'visualization_coordinates, visualization_labels or comparison_result to the requested new operands. '
-            'Use retain for additional named base results and omit for names to remove. Leave unchanged lists empty. '
+            'Use omit for planned product names to remove. Leave unchanged lists empty. '
             'An independent objective is a fresh execute_plan.')
     if pending.get('correction'):
         payload['instructions'] = (*payload['instructions'],
@@ -2142,16 +2116,32 @@ def interpret(model, utterance, public, *, diagnostic_context=None, authoritativ
     offered = projected.get('dialogue', {}).get('capabilities', {})
     selections = {name: None for name in [pending.get('tool'), *(r.get('tool_name') for r in
                   pending.get('missing', ()) if isinstance(r, Mapping))] if name in offered}
+    if object_details:
+        payload['instructions'] = (*payload['instructions'],
+            'Use inspect_capabilities with {"object": handle} alongside tool requests for needed file fields '
+            'or result details. Use mode=offered for a field returned for that source, mode=literal for a quoted name.')
     while True:
         if selections:
             payload['details'] = capability_details(registry, selections)
+        else:
+            payload.pop('details', None)
         prompt = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
         log_operation_event(logger, 'interpreter.preparation_completed', context=diagnostic_context,
                             prompt=prompt, schema=response_schema)
         response = model.complete(prompt=prompt, response_schema=response_schema)
         try:
-            if not inspection_request(response, registry, offered, selections, version='turn_schema_version'):
+            objects = [] if object_details else None
+            if not inspection_request(response, registry, offered, selections, version='turn_schema_version', objects=objects):
                 break
+            if objects:
+                payload['object_details'] = object_details(objects)
+                fields = [r for r in payload['object_details'] if r.get('source', '').startswith('source.')]
+                if fields:
+                    slots = [row['source'] + ':' + slot for row in fields
+                             for slot in row.get('axes', {}).get('obsm', {}).get('fields', ())]
+                    dialogue = dict(public['dialogue'], source_fields=fields, coordinate_slots=slots)
+                    response_schema = decision_schema(dict(public, dialogue=dialogue), utterance=utterance,
+                                                      include_language=include_language)
         except (ValueError, KeyError) as exc:
             raise IntentError('invalid_decision') from exc
     parsed = parse_decision(response, utterance=utterance, authoritative=authoritative, registry=registry,
@@ -2273,7 +2263,7 @@ def admit_scientific_argument(declaration, utterance, argument_spec, *, observat
                               operand='parameter.field')
         if column:
             if isinstance(declaration, SourceFieldArgument) and declaration.mode == 'literal':
-                if observation_fields is None or declaration.value != declaration.literal:
+                if declaration.value != declaration.literal:
                     raise IntentError('invalid_reference', diagnostic_reason='source_field_literal_mismatch',
                                       operand='parameter.field')
                 # An explicitly supplied exact name may lie outside the bounded

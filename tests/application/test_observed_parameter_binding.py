@@ -49,6 +49,9 @@ class ObservedTransferModel(TransferBindingModel):
         value = json.loads(prompt)
         if 'turn_schema_version' in value:
             self.calls.append(dict(value=value, prompt=prompt, schema=response_schema))
+            if 'object_details' not in value:
+                return json.dumps(dict(turn_schema_version=1, decision=dict(kind='inspect_capabilities',
+                    requests=[dict(object=r['source']) for r in value['dialogue']['selected_sources']])))
             reference = next(role['source'] for role in self.roles if role['port'] == 'reference_dataset')
             argument = choice(value['utterance'], PHRASE, self.selected, source=reference)
             if self.bad_literal:
@@ -105,11 +108,14 @@ def test_uploaded_source_column_is_semantically_selected_without_literal_name(tm
     interaction, = state.interactions
     assert interaction.admitted['arguments'][0]['literal'] == PHRASE
     assert interaction.admitted['arguments'][0]['value'] == LABEL
-    offers = interaction.snapshot['dialogue']['source_fields']
-    assert offers[int(reverse)]['resource_id'] == records[0].resource_id
-    first = calls[0]['value']['dialogue']['source_fields']
+    offers = interaction.admitted['source_fields']
+    offer, = offers
+    assert offer['resource_id'] == records[0].resource_id
+    assert offer['source'] == f'source.{int(reverse)}'
+    assert not calls[0]['value']['dialogue'].get('source_fields')
+    first = calls[1]['value']['object_details']
     assert first[int(reverse)]['fields'] == ['batch', LABEL]
-    assert all(set(row) == {'source', 'fields', 'complete'} for row in first)
+    assert all({'source', 'fields', 'complete'} <= row.keys() and not {'source_path','resource_id','source_sha256'} & row.keys() for row in first)
     for call in calls:
         assert str(tmp_path) not in call['prompt']
         assert all(record.resource_id not in call['prompt'] for record in records)
@@ -149,7 +155,7 @@ def test_observed_argument_history_decodes_without_source_access_and_rejects_for
     import hashlib
     path = store.root / (hashlib.sha256(b'session').hexdigest() + '.json')
     envelope = json.loads(path.read_text())
-    envelope['record']['interactions'][0]['snapshot']['dialogue']['source_fields'][0]['source_sha256'] = 'f' * 64
+    envelope['record']['interactions'][0]['admitted']['source_fields'][0]['source_sha256'] = 'f' * 64
     envelope['sha256'] = hashlib.sha256(canonical(envelope['record'])).hexdigest()
     path.write_text(json.dumps(envelope))
     with pytest.raises(SessionError):
@@ -183,7 +189,10 @@ class ObservedContinuationModel:
                                     start=start, end=start + 1)])
             else:
                 assert value['dialogue']['pending_prerequisite']['objective'] == OBJECTIVE
-                fields = value['dialogue']['source_fields'][0]['fields']
+                if 'object_details' not in value:
+                    return json.dumps(dict(turn_schema_version=1, decision=dict(kind='inspect_capabilities',
+                        requests=[dict(object='source.0')])))
+                fields = value['object_details'][0]['fields']
                 assert fields == ['cohort', LABEL]
                 decision = dict(kind='answer_roles', pending='@roles', roles=COMPOUND_ROLES,
                     arguments=[choice(REPLY, 'supplied annotations', LABEL,

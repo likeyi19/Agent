@@ -48,8 +48,8 @@ def test_explicit_older_revision_is_offered_without_navigation(app, monkeypatch)
     revisions = [accepted(app, 'inspect_scATAC', name=f'run{i}')[0] for i in range(4)]
     def decision(value):
         groups = value['dialogue']['result_groups']
-        old = next(g for g in groups if g['version'] == 1)
-        current = next(g for g in groups if g['version'] == 4)
+        old = next(g for g in groups if g['handle'] == 'g0')
+        current = next(g for g in groups if g['handle'] == 'g3')
         return question(current['handle'], comparison=dict(output=old['handle'], subject=None))
     guarded = forbid_work(app, monkeypatch)
     result = ask(guarded, 'history', 'Discuss version 1 and the current result.', Model(decision, ['n_cells']))
@@ -110,8 +110,8 @@ def test_historical_capture_rejects_foreign_or_future_revision(app):
     interaction = state.interactions[-1]
     from agent.schemas.orchestration import _serialize
     data = _serialize(interaction.snapshot)
-    data['dialogue']['context']['historical_revisions'].append('f' * 64)
-    with pytest.raises(ValueError, match='historical revisions'):
+    data['dialogue']['turn_count'] = len(state.turns) + 1
+    with pytest.raises(ValueError, match='Session boundary'):
         sd.validate_capture(state, replace(interaction, snapshot=data), state.interactions[:-1])
 
 

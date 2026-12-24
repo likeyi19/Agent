@@ -8,7 +8,7 @@ import pytest
 from agent.application.turn_decisions import (Execute, RequestRoles, IntentError,
     decision_schema, parse_decision)
 from agent.application.raw_handoff import AnnotationDeclaration
-from agent.application.dialogue_execution import _research_intent, _validate_research_intent, planning_task
+from agent.application.dialogue_execution import _research_intent, planning_task
 from agent.application.session_state import Interaction
 from test_interpretation_protocol import accepts
 
@@ -25,7 +25,6 @@ def test_exact_scientific_input_does_not_depend_on_coarse_context(context):
         context=context, input_results=('g0',), references=('g0',))
     value = dict(kind='execute', tool='run_scanpy', context=context,
         **_research_intent(interaction(), decision))
-    _validate_research_intent(interaction(value))
     assert planning_task(interaction(value), SimpleNamespace(interactions=()))['input_results'] == ['g0']
 
 
@@ -81,7 +80,7 @@ def captured_sources(monkeypatch):
         relations=dict(current='revision'),dialogue=dict(outputs=shown,results=descriptions))
     item=Interaction('new','Use selected accepted data','revision',1,captured)
     revision=SimpleNamespace(revision_id='revision',run_id=outputs[0].run_id,outputs=outputs)
-    state=SimpleNamespace(session_id='session', interactions=(item,), revisions=(revision,), turns=(), scientific_focus={})
+    state=SimpleNamespace(session_id='session', interactions=(item,), results=(revision,), turns=())
     sessions=AnalysisSessions.__new__(AnalysisSessions)
     sessions._application=SimpleNamespace(run_store=object(),registry=object())
     sessions.load=lambda sid: state
@@ -90,12 +89,14 @@ def captured_sources(monkeypatch):
         reads.append(output.name)
         return (PriorOutputBinding(output.run_id,output.step_id,'run_scanpy','dataset',
             'native_matrix_h5ad.v1',output.accepted_step_sha256,'2'*64,'3'*64),)
-    monkeypatch.setattr(prior_outputs,'qualified_dependencies_for_locator',binding)
-    monkeypatch.setattr(prior_outputs,'companion_output_bindings',lambda *a: ())
-    def describe(sessions, state, captured, *, legacy_lineage):
-        rows = captured['dialogue']['results']
-        legacy_lineage.update((row['handle'], []) for row in rows)
-        return rows
+    monkeypatch.setattr(prior_outputs, 'bindings_for_outputs',
+                        lambda outputs, *_, accepted: ((o, binding(o)) for o in outputs if accepted is steps))
+    steps = {}
+    monkeypatch.setattr(turn_context, 'result_steps', lambda sessions, outputs: steps)
+    def describe(sessions, state, captured, *, groups, accepted, offered):
+        assert all(g in offered for g in groups)
+        assert accepted is steps
+        return [dict(handle=g['handle'], derived_from=[], relations=[]) for g in groups]
     monkeypatch.setattr(turn_context,'result_descriptions',describe)
     return sessions,reads,outputs
 
@@ -107,13 +108,14 @@ def test_exact_generic_selection_excludes_unrelated_accepted_results(captured_so
         operation='plan',context=broad,input_results=['g1'],references=['g0']))
     assert reads==['file1']
     assert [i.binding.run_id for i in context.items]==['run1:run']
-    assert not context.public_research_context()['results'][0]['reusable_inputs']
+    results = {r['handle']: r for r in context.public_research_context()['results']}
+    assert not results['g0']['reusable_inputs']
 
 
-def test_broad_reuse_retains_existing_contract_without_exact_selection(captured_sources):
+def test_current_context_alone_never_selects_inputs(captured_sources):
     sessions,reads,_=captured_sources
     context,_=sessions.execution_context_for_interaction('session','new',admitted=dict(context='current'))
-    assert reads==['file0','file1'] and len(context.items)==2
+    assert not reads and not context.items
 
 
 def test_presentation_only_context_never_checks_or_offers_executable_sources(captured_sources):
@@ -127,10 +129,10 @@ def test_selected_binding_authority_failure_is_not_hidden_by_another_result(capt
     from agent.orchestration import prior_outputs
     from agent.schemas.verification_authority import AuthorityError
     sessions,reads,_=captured_sources
-    def corrupt(output,*a,**kw):
-        reads.append(output.name)
+    def corrupt(outputs,*a,**kw):
+        reads.extend(o.name for o in outputs)
         raise AuthorityError('Missing selected accepted authority')
-    monkeypatch.setattr(prior_outputs,'qualified_dependencies_for_locator',corrupt)
+    monkeypatch.setattr(prior_outputs,'bindings_for_outputs',corrupt)
     with pytest.raises(AuthorityError):
         sessions.execution_context_for_interaction('session','new',admitted=dict(input_results=['g1']))
     assert reads==['file1']
@@ -144,11 +146,13 @@ def test_unoffered_selection_never_falls_back_to_current(captured_sources):
 
 
 def test_source_locator_cannot_cross_captured_revision(captured_sources):
-    from agent.application.session_state import SessionError
+    from agent.application.structured_parameters import selected_groups
+    from agent.application.turn_context import result_groups
     sessions,reads,outputs=captured_sources
-    foreign=replace(outputs[0],run_id='foreign:run')
-    with pytest.raises(SessionError):
-        sessions.planning_context_for_interaction('session','new',selected_outputs=(foreign,))
+    state = sessions.load('session')
+    with pytest.raises(IntentError):
+        selected_groups(result_groups(state.interactions[0].snapshot, state), [
+            dict(revision_id='foreign', output_name=outputs[0].name, accepted_step_sha256=outputs[0].accepted_step_sha256)])
     assert not reads
 
 
@@ -156,7 +160,7 @@ def test_historical_description_cannot_alias_a_same_named_current_output(capture
     sessions,reads,outputs=captured_sources
     state=sessions.load('session')
     historical=replace(outputs[1],run_id='older:run',accepted_step_sha256='9'*64)
-    state.revisions+=(SimpleNamespace(revision_id='historical',run_id=historical.run_id,outputs=(historical,)),)
+    state.results+=(SimpleNamespace(revision_id='historical',run_id=historical.run_id,outputs=(historical,)),)
     item=state.interactions[0]
     from agent.schemas.orchestration import _serialize
     captured=_serialize(item.snapshot)
@@ -168,8 +172,8 @@ def test_historical_description_cannot_alias_a_same_named_current_output(capture
     context, _ = sessions.execution_context_for_interaction('session','new',admitted=dict(input_results=['g2']))
     item, = context.items
     assert item.binding.run_id == historical.run_id and item.binding.accepted_step_sha256 == '9'*64
-    assert not context.results[1]['reusable_inputs']
-    assert context.results[2]['reusable_inputs'] == (item.handle,)
+    result, = context.results
+    assert result['handle'] == 'g2' and result['reusable_inputs'] == (item.handle,)
     captured['dialogue']['outputs'][-1]['accepted_step_sha256'] = outputs[1].accepted_step_sha256
     state.interactions=(replace(state.interactions[0],snapshot=captured),)
     reads.clear()
@@ -184,10 +188,11 @@ def test_exact_inputs_survive_prerequisite_continuation_and_handle_reordering(ca
     origin=replace(state.interactions[0],admitted=dict(kind='execute',operation='plan',input_results=['g0']))
     from agent.schemas.orchestration import _serialize
     captured=_serialize(origin.snapshot)
-    captured['dialogue']['outputs'].reverse()
+    # Other groups can be added without changing the selected reference.
+    captured['dialogue']['outputs'].pop()
     reply=Interaction('reply','Use the requested parameter','revision',1,captured,admitted=dict(
         kind='execute',operation='plan',continuation=dict(origin_turn_id='new',binding_turn_id='new',field='parameters')))
     state.interactions=(origin,reply)
     context,_=sessions.execution_context_for_interaction('session','reply')
-    assert context.task['input_results']==('g1',)
+    assert context.task['input_results']==('g0',)
     assert reads==['file0'] and context.items[0].binding.run_id=='run0:run'

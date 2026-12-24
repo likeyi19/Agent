@@ -151,7 +151,10 @@ def test_optional_umap_click_preserves_supplied_groups_and_ordinary_planning(tmp
                     support='supported', paragraphs=[dict(text='Generate UMAP? Choose Generate UMAP or Skip UMAP.',
                     kind='limitation', citations=[], comparisons=[])]))
             if 'turn_schema_version' in value:
-                assert sum('turn_schema_version' in row for row in calls) == 1
+                if 'object_details' not in value:
+                    return json.dumps(dict(turn_schema_version=1, decision=dict(kind='inspect_capabilities',
+                        requests=[dict(object='source.0')])))
+                assert 'groups' in value['object_details'][0]['fields']
                 return json.dumps(dict(turn_schema_version=1, decision=dict(kind='request_roles',
                     target='annotate_scATAC_cell_types', required_roles=[], roles=[],
                     annotation=declaration_dict(AnnotationDeclaration(source='source.0',species='human',assembly='hg38',context='ALL')),
@@ -189,7 +192,7 @@ def test_optional_umap_click_preserves_supplied_groups_and_ordinary_planning(tmp
             if invalid_port == 'omit_annotation': products = products[1:]
             if invalid_port == 'wrong_output': products[1]['product'] = 'n_cells'
             if invalid_port == 'wrong_identity': products[1]['step_id'] = 'spectral'
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,products=products,retain=[])))
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,products=products)))
     registry=build_default_tool_registry(); executor=WithholdScience(registry)
     profile=PlanningModelProfile('planning','scripted','optional-umap')
     app=InteractiveAgentApplication(tmp_path/'workspace',registry=registry,executor=executor,
@@ -228,7 +231,7 @@ def test_optional_umap_click_preserves_supplied_groups_and_ordinary_planning(tmp
     assert 'grouping_path' not in plan.steps[-1].arguments
     assert 'activity_source_path' not in plan.steps[-1].arguments
     assert sum('repair' in row for row in calls)==int(invalid_port is not None)
-    assert sum('turn_schema_version' in row for row in calls)==1
+    assert sum('turn_schema_version' in row for row in calls)==2
 
 
 @pytest.mark.parametrize('selected', [None, 'resource.other'])
@@ -291,7 +294,9 @@ def test_uploaded_original_column_binding_and_deterministic_choice(tmp_path, mon
         def complete(self,*,prompt,response_schema):
             value=json.loads(prompt);calls.append(value)
             if 'turn_schema_version' in value:
-                assert sum('turn_schema_version' in c for c in calls)==1, 'Click must not call interpreter'
+                if selection in ('explicit', 'species') and 'object_details' not in value:
+                    return json.dumps(dict(turn_schema_version=1, decision=dict(kind='inspect_capabilities',
+                        requests=[dict(object='source.0')])))
                 args=[]
                 if selection in ('explicit', 'species'):
                     args=[dict(tool='annotate_scATAC_cell_types',argument='group_column',source='source.0',
@@ -305,7 +310,7 @@ def test_uploaded_original_column_binding_and_deterministic_choice(tmp_path, mon
             # Compiler binds the exact user input; no model-supplied column text.
             if selection in ('explicit', 'species') or len([c for c in calls if 'schema_version' in c])>1:
                 sources.append(source('group_column',kind='input',input='group_column'))
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
                 products=[dict(name='annotation',step_id='annotation',product='dataset',use=[])],steps=[dict(step_id='annotation',
                 tool='annotate_scATAC_cell_types',sources=sources,control_dependencies=[])])))
     profile=PlanningModelProfile('planning','scripted','supplied-groups')
@@ -337,7 +342,7 @@ def test_uploaded_original_column_binding_and_deterministic_choice(tmp_path, mon
     assert step.arguments['group_column']=='my_groups'
     assert step.arguments['input_path']==record.source_path
     assert 'grouping_path' not in step.arguments
-    assert sum('turn_schema_version' in c for c in calls)==1
+    assert sum('turn_schema_version' in c for c in calls)==(1 if selection == 'click' else 2)
 
 
 @pytest.fixture

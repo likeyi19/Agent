@@ -134,15 +134,17 @@ INSPECT_INSTRUCTION = (
     'or name a specific native function. Request together what you need for the next decision.')
 
 
-def inspection_schema(tool):
+def inspection_schema(tool, objects=()):
     def record(**properties):
         return dict(type='object', properties=properties, required=list(properties), additionalProperties=False)
+    item = record(tool=tool, function={'anyOf': [{'type':'string'}, {'type':'null'}]})
+    if objects:
+        item = dict(anyOf=[item, record(object=dict(type='string', enum=list(objects)))])
     return record(kind=dict(type='string', enum=['inspect_capabilities']),
-                  requests=dict(type='array', minItems=1, items=record(
-                      tool=tool, function={'anyOf': [{'type':'string'}, {'type':'null'}]})))
+                  requests=dict(type='array', minItems=1, items=item))
 
 
-def inspection_request(response, registry, offered, selections, *, version):
+def inspection_request(response, registry, offered, selections, *, version, objects=None):
     """An information request grants no execution or input authority."""
     if not isinstance(response, str) or 'inspect_capabilities' not in response:
         return False
@@ -163,6 +165,11 @@ def inspection_request(response, registry, offered, selections, *, version):
         raise ValueError('Select at least one tool.')
     selections.clear()
     for row in rows:
+        if objects is not None and isinstance(row, dict) and set(row) == {'object'}:
+            if not isinstance(row['object'], str):
+                raise ValueError('Invalid object handle.')
+            objects.append(row['object'])
+            continue
         if not isinstance(row, dict) or set(row) != {'tool', 'function'}:
             raise ValueError('Invalid capability selection.')
         name, fn = row['tool'], row['function']
@@ -405,9 +412,7 @@ def build_semantic_planning_prompt(
                 'distinguishing inputs and settings. Use the dataset for new coordinate layouts and annotated labels. '
                 'Assign each task.product_uses role to the requested product once '
                 '(visualization_coordinates can cover multiple requested layouts), use=[] otherwise. '
-                'For retain copy only the exact names from task.retainable requested alongside new results. '
-                'A reference, comparison or input alone does not request retention. Select unique names '
-                'in total for the Revision, including at least one new product.',)
+                'Select at least one new product.',)
         if active.parameter_utterance is not None:
             payload['wire_v4']['source_kinds']['parameter_quote'] = ('kind', 'literal', 'evidence')
             payload['instructions'] += (

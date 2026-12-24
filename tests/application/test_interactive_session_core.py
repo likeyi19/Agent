@@ -182,7 +182,7 @@ def test_legacy_fields_remain_absent_and_roundtrip_exact(tmp_path):
 
 def test_empty_capture_rejects_fabricated_revision_context():
     malformed = Interaction('turn', 'Start.', None, 0, {'relations': {'current': None}, 'bases': {}})
-    with pytest.raises(SessionError, match='revision relations'):
+    with pytest.raises(SessionError, match='Unknown conversation result'):
         AnalysisSession('empty', interactions=(malformed,))
 
 

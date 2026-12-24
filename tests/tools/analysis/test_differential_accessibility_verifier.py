@@ -867,8 +867,9 @@ def test_failed_contrast_keeps_only_verified_consumed_pseudobulk(tmp_path):
     state = app.sessions.run("science", "first", request, [OutputSelection("da", "da", "da_path")],
                              expected_generation=0)
     turn = state.turn("first")
-    assert turn.status == "failed" and not state.revisions
-    binding, = app.sessions.recoverable_outputs(state, turn.turn_id)
+    assert turn.status == "failed" and state.results == (turn,)
+    from agent.orchestration.prior_outputs import bindings_for_outputs
+    binding, = {b for _, ports in bindings_for_outputs(turn.outputs, app.run_store, app.registry) for b in ports}
     step = validate_binding(binding, store=app.run_store, registry=app.registry)
     assert step.step_id == "bulk" and binding.verification_mode == "accepted-file.v1"
     reader = InteractiveAgentApplication(tmp_path / "work", model_profiles=(), default_profile_id=None)

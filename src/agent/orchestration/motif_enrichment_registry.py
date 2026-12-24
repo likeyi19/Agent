@@ -133,5 +133,4 @@ def tool_spec():
         exception_classifier=classify,
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND, producer_ports=('enrichment',),
             describe=publication.describe, publication_record=publication.publication_record,
-            reuse_result=publication.reuse_result, proof_metadata=publication.proof_metadata,
-            independent_active_publications=True))
+            reuse_result=publication.reuse_result, proof_metadata=publication.proof_metadata))

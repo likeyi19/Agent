@@ -189,7 +189,7 @@ class EvidenceSource(_JsonModel):
     result_contract: str
     recovery_identity: str
     evidence_sha256: str
-    evidence_schema_version: int
+    evidence_schema_version: int | None
     step_pointer: str
     verification_checks: tuple[str, ...]
     authority_sha256: str | None
@@ -241,7 +241,6 @@ def _bytes(value):
 
 
 def _accepted(sessions, state, revision, output):
-    sessions._validate_revision(revision)
     run, value, evidence_sha = _accepted_run(sessions, state, output.run_id)
     step, planned = _run_step(run, output.step_id)
     if (step.result is None or digest(step.to_dict()) != output.accepted_step_sha256
@@ -264,14 +263,12 @@ def _run_step(run, step_id):
 def _accepted_run(sessions, state, run_id):
     app = sessions._application
     run = app.run_store.load(run_id).to_run_result()
-    turn = _one([t for t in state.turns if t.run_id == run_id and t.completion_files])
+    turn = _one([t for t in state.results if t.run_id == run_id])
     run_sha = digest(run.to_dict())
-    if (turn.status not in {'activated', 'stale'} or run.status.value != 'SUCCEEDED'
-            or run.planning_only or run.plan is None or run.verification is None
-            or not run.verification.passed or run.verification.target_type != 'run'
-            or run.verification.target_id != run.plan.plan_id or run.errors
-            or run_sha != turn.run_result_sha256):
-        raise _Unavailable('source_run_not_accepted')
+    if run_sha != turn.run_result_sha256:
+        raise _Unavailable('source_run_changed')
+    if not turn.completion_files:
+        return run, None, run_sha
 
     # run_paths() creates missing directories; derive this existing canonical path
     # using the workspace's identity function instead. Reads must not repair state.
@@ -309,6 +306,12 @@ def _step_summary(sessions, run, step, planned, value):
     if (frozenset(spec.result_contract.required_fields) != projection.contract_fields
             or spec.recovery_policy_version != projection.recovery_identity):
         raise _Unsupported('unsupported_result_contract')
+    if value is None:
+        # A verified upstream step can exist without a Run report. Only expose
+        # registered facts, cited directly against the pinned RunResult.
+        return spec, projection, run.steps.index(step), dict(
+            facts={key: step.result[key] for key in projection.fact_fields},
+            verification=dict(check_names=[check.name for check in step.verification.checks]))
     identities = {_bytes(i): i for i in value['provenance']['registry_tool_identities']
                   if i['tool_name'] == step.tool_name}
     # A tool can legitimately occur more than once in a run; its contract must
@@ -620,7 +623,8 @@ def _project(sessions, state, revision, locator, fields, detail, *, accepted,
     run, step, planned, value, evidence_sha = accepted
     spec, projection, index, evidence = _step_summary(sessions, run, step, planned, value)
     facts, step_pointer, parameters = evidence['facts'], f'/steps/{index}', {}
-    operation_pointer = None
+    run_sha = evidence_sha if value is None else value['run']['source_run_result_sha256']
+    operation_pointer = f'{step_pointer}/result' if value is None else None
     if operation is None:
         parameters.update((fact.field, fact) for fact in (
             *_selection_parameter_facts(sessions, run, step, planned, evidence),
@@ -637,7 +641,7 @@ def _project(sessions, state, revision, locator, fields, detail, *, accepted,
             parameters[grouping.field] = grouping
     if operation is None and (step.tool_name == 'infer_reference_embeddings' and 'representation_models' not in facts
                               or step.tool_name == 'score_dna_variants' and 'model_source' not in facts):
-        for fact in _publication_model_facts(run, step, value['run']['source_run_result_sha256']):
+        for fact in _publication_model_facts(run, step, run_sha):
             if fact.field not in facts:
                 parameters[fact.field] = fact
     authority = None if step.verification.artifact_authority is None else VerifiedArtifactAuthority(
@@ -646,9 +650,9 @@ def _project(sessions, state, revision, locator, fields, detail, *, accepted,
                        output_key=r.output_key, accepted_step_sha256=r.binding.accepted_step_sha256,
                        authority_sha256=r.binding.authority_sha256)
                   for k, r in planned.arguments.items() if isinstance(r, PriorOutputRef))
-    source = EvidenceSource(locator, value['run']['source_run_result_sha256'], step.tool_name,
+    source = EvidenceSource(locator, run_sha, step.tool_name,
         spec.result_contract.name, projection.recovery_identity, evidence_sha,
-        value['schema_version'], step_pointer, tuple(evidence['verification']['check_names']),
+        None if value is None else value['schema_version'], step_pointer, tuple(evidence['verification']['check_names']),
         None if authority is None else authority.identity_sha256,
         None if authority is None else authority.record['scope'], planned.depends_on, prior)
 
@@ -706,8 +710,8 @@ def completion_views(sessions, state, targets, current, historical_counts):
     Load each pinned run summary once. A scheduling edge alone does not consume
     a scientific result. A prior reference resolves in its producing revision.
     """
-    revisions = {r.revision_id: r for r in state.revisions}
-    origins = {r.run_id: r for r in state.revisions}
+    revisions = {r.revision_id: r for r in state.results}
+    origins = {r.run_id: r for r in state.results}
     envelopes, views, selected, pending, limitations, internal = {}, [], [], [], [], []
     seen, traversed = set(), set()
 
@@ -1261,7 +1265,7 @@ def read_evidence(sessions, session_id, revision_id, output_name, *, fields=None
         fields = tuple(fields)
     try:
         state = sessions.load(session_id)
-        revision = _one([r for r in state.revisions if r.revision_id == revision_id])
+        revision = _one([r for r in state.results if r.revision_id == revision_id])
         output = _one([o for o in revision.outputs if o.name == output_name])
         return _project(sessions, state, revision, asdict(output), fields, detail,
                         accepted=_accepted(sessions, state, revision, output))
@@ -1281,7 +1285,7 @@ def annotation_report_methods(sessions, session_id, revision_id, output_name):
     """
     from agent.report.annotation import METHOD_FIELDS
     state = sessions.load(session_id)
-    revision = _one([r for r in state.revisions if r.revision_id == revision_id])
+    revision = _one([r for r in state.results if r.revision_id == revision_id])
     output = _one([o for o in revision.outputs if o.name == output_name])
     run, step, planned, value, _ = _accepted(sessions, state, revision, output)
     if step.tool_name != 'annotate_scATAC_cell_types':

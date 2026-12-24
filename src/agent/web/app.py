@@ -634,11 +634,10 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
         from agent.application.local_resources import group_choices, source_field_choices
         state = application._application.sessions.load(session_id)
         result = interaction_options(application._application.sessions, state)
-        from agent.application.scientific_context import model_choices
-        result['trained_models'] = [public for public, _ in model_choices(application._application.sessions, state).values()]
         result['sources'] = []
         if resource_ids:
-            binding = application.resources.compose_group(tuple(resource_ids), attachment_candidates=True, verify_source=False)
+            binding = application.resources.compose_group(resource_ids, attachment_candidates=True,
+                                                          session_id=session_id)
             result.update(group_choices(binding, application._application.registry))
             for row, member in zip(result['sources'], binding.members):
                 row['resource_id'] = member['resource_id']
@@ -878,18 +877,7 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
         input_set = None
         if body.input_set_id is not None:
             input_set = inputs_by_id.get(body.input_set_id)
-            if input_set is None and body.input_set_id.startswith('session-model-'):
-                from agent.application.scientific_context import model_choices
-                sessions = application._application.sessions
-                choice = model_choices(sessions, sessions.load(session_id)).get(body.input_set_id)
-                if choice is None:
-                    raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
-                _, selection = choice
-                selections = body.selected_results
-                if selection not in selections:
-                    selections = [*selections, selection]
-                body = body.model_copy(update=dict(input_set_id=None, selected_results=selections))
-            elif input_set is None:
+            if input_set is None:
                 raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
         if body.resource_ids is not None:
             if (uploads is None
@@ -898,7 +886,7 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
                 raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
             inputs = uploads.resources.compose_group(body.resource_ids,
                 scientific_inputs=None if input_set is None else input_set.inputs(),
-                resource_choice=_input_set_choice(input_set, input_sets), verify_source=False)
+                resource_choice=_input_set_choice(input_set, input_sets))
         elif body.resource_id is not None:
             if uploads is None:
                 raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')

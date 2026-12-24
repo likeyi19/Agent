@@ -28,7 +28,7 @@ class Model:
             if self.roles: d['roles']=[dict(tool=self.tool,port='dataset',source='source.0')]
             return json.dumps(dict(turn_schema_version=1,decision=d))
         if 'semantic_prompt_version' in value:
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
                 products=[dict(name='result', step_id='method', use=[],
                     product='dataset' if 'dataset' in value['products'][self.tool]['choices'] else 'table')], steps=[dict(
                 step_id='method',tool=self.tool,sources=[dict(target='dataset',source=dict(kind='input',input='input_path')),
@@ -86,7 +86,7 @@ def test_registered_plan_preserves_explicit_requirements_without_binding_the_too
                     planned.append(dict(step_id=f'step{index}', tool=tool, control_dependencies=[], sources=[
                         dict(target='dataset', source=dataset),
                         dict(target='function_name', source=selector)]))
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=planned, retain=[],
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=planned,
                     products=[dict(name='result', step_id=planned[-1]['step_id'], product='dataset', use=[])])))
             return OutcomeModel('Analysis has not started.').complete(prompt=prompt, response_schema=response_schema)
 
@@ -327,7 +327,7 @@ def representation_confirmation(tmp_path, monkeypatch, language='en'):
             if 'semantic_prompt_version' in public:
                 self.calls.append(public)
                 sources = [dict(target='dataset', source=dict(kind='input', input='input_path'))]
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
                     products=[dict(name='model', step_id='train', product='model', use=[])], steps=[
                     dict(step_id='train', tool=self.tool, sources=sources, control_dependencies=[])])))
             return super().complete(prompt=prompt, response_schema=response_schema)
@@ -400,7 +400,7 @@ def test_sankey_compiles_five_exact_captured_sources(tmp_path):
                 selectors = [dict(target=port, source=dict(kind='input', input=argument))
                              for port, argument in [('predictions', 'input_path'), ('label_stages', 'label_stages')]]
                 selectors.append(dict(target='evaluation', source=dict(kind='registered_choice', choice='label_correspondence')))
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
                     products=[dict(name='Label correspondence', step_id='sankey', product='evaluation', use=[])], steps=[dict(
                     step_id='sankey', tool=tool, sources=selectors, control_dependencies=[])])))
             return super().complete(prompt=prompt, response_schema=response_schema)

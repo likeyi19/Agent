@@ -14,8 +14,8 @@ from .service import (
 )
 from .workspace import ApplicationWorkspaceError, ManagedWorkspace, RunWorkspace
 from .session_state import (
-    AnalysisSession, AnalysisRevision, SessionTurn, OutputSelection, OutputLocator,
-    Navigation, SessionError, SessionConflictError,
+    AnalysisSession, SessionTurn, OutputSelection, OutputLocator,
+    SessionError, SessionConflictError,
 )
 from .sessions import AnalysisSessions
 from .turn_decisions import Execute, ExecuteCandidate, Navigate, Clarify, Answer, TurnDecision, ScientificQuestion, ScientificTarget
@@ -40,8 +40,8 @@ __all__ = [
     "ScientificQuestion", "ScientificTarget", "ScientificClaim", "ScientificResponse",
     "DialogueEvidence", "EvidenceFact", "EvidenceSource", "DetailRequest",
     "Execute", "ExecuteCandidate", "Navigate", "Clarify", "Answer", "TurnDecision", "TurnOutcome",
-    "AnalysisSession", "AnalysisRevision", "AnalysisSessions", "SessionTurn",
-    "OutputSelection", "OutputLocator", "Navigation", "SessionError", "SessionConflictError",
+    "AnalysisSession", "AnalysisSessions", "SessionTurn",
+    "OutputSelection", "OutputLocator", "SessionError", "SessionConflictError",
     "ApplicationError",
     "ApplicationResult",
     "ApplicationServiceError",

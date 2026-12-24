@@ -111,7 +111,7 @@ def integrated_analysis(service, artifact):
 
 
 def step_artifacts(service, session_id, owner, origin, step, *, run=None, output=None,
-                    accepted=None, binding=None, handle=None):
+                    accepted=None, handle=None):
     from agent.orchestration.verification_authority import _accepted, _accepted_step
     from .matrix_delivery import MATRIX_CONTRACTS, accepted_matrix
     from .statistical_delivery import TOOLS, accepted_statistical_result
@@ -120,7 +120,7 @@ def step_artifacts(service, session_id, owner, origin, step, *, run=None, output
     if step.tool_name in TOOLS:
         if run is not None:
             _accepted_step(app.run_store, run.run_id, step.step_id, state=run)
-        return (accepted_statistical_result(*args, step_id=step.step_id, step=step, binding=binding),)
+        return (accepted_statistical_result(*args, step_id=step.step_id, step=step),)
     if app.registry.get(step.tool_name).scientific_delivery is not None:
         from .native_delivery import accepted_artifacts as deliver
     elif step.tool_name in SEQUENCE_TOOLS:
@@ -129,7 +129,7 @@ def step_artifacts(service, session_id, owner, origin, step, *, run=None, output
         return ()
     if run is not None:
         accepted = _accepted(app.run_store, run.run_id, step.step_id, state=run, registry=app.registry)
-    delivery = dict(step_id=step.step_id, accepted=accepted, binding=binding)
+    delivery = dict(step_id=step.step_id, accepted=accepted)
     if step.tool_name in MATRIX_CONTRACTS:
         return (accepted_matrix(*args, **delivery),)
     return deliver(*args, **delivery, handle=handle)
@@ -146,7 +146,7 @@ def export_descriptions(sessions, session_id, targets):
     descriptions = []
     checked = {}
     for index, target in enumerate(targets):
-        revisions = [r for r in state.revisions if r.revision_id == target['revision_id']]
+        revisions = [r for r in state.results if r.revision_id == target['revision_id']]
         if len(revisions) != 1:
             raise ValueError('The export target is not an accepted revision.')
         revision = revisions[0]
@@ -339,7 +339,7 @@ def _json_values(value):
 def _selected_output(sessions, state, locator):
     """Validate the exact captured accepted locator, without selecting history."""
     from dataclasses import asdict
-    revisions = [r for r in state.revisions if r.revision_id == locator['revision_id']]
+    revisions = [r for r in state.results if r.revision_id == locator['revision_id']]
     if len(revisions) != 1:
         raise ValueError('The export source is not an accepted revision.')
     revision = revisions[0]
@@ -433,7 +433,7 @@ def export_fields(sessions, session_id, target):
     from .result_reading import analysis_lineage
     from agent.tools.analysis.peak_h5ad import inspect
     state = sessions.load(session_id)
-    revision = next(r for r in state.revisions if r.revision_id == target['revision_id'])
+    revision = next(r for r in state.results if r.revision_id == target['revision_id'])
     output = next(o for o in revision.outputs if o.name == target['output_name']
                   and o.accepted_step_sha256 == target['accepted_step_sha256'])
     artifact, original = _component(sessions, session_id, state, dict(asdict(output), revision_id=revision.revision_id))

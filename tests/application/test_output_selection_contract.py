@@ -61,7 +61,7 @@ class OutputModel:
             products = [dict(name=row['name'], step_id=row['step_id'], product=row['output_key'], use=[])
                         for row in self.outputs]
             response = self.detailed
-            response['decision'].update(products=products, retain=[])
+            response['decision'].update(products=products)
         elif 'dialogue_schema_version' in value:
             if value['focus'] == 'outcome':
                 from test_response_contracts import OutcomeModel
@@ -108,7 +108,8 @@ def assert_retained(service, model, executor, view, outputs, steps=1):
     assert len(executor.plans) == 1
     state = service._application.sessions.load('session')
     assert state.generation == 1 and len(state.revisions) == 1
-    retained = state.revisions[0].outputs
+    retained = state.results[0].selections
+    assert {s.step_id for s in state.results[0].outputs} == {step.step_id for step in executor.plans[0].steps}
     assert [dict(name=o.name, step_id=o.step_id, output_key=o.output_key) for o in retained] == outputs
     run = service._application.run_store.load(view.run_id)
     assert len(run.steps) == steps and all(step.verification.passed for step in run.steps)
@@ -267,15 +268,15 @@ def test_comparison_operand_is_independent_of_revision_retention(tmp_path, keep)
         if 'semantic_prompt_version' in payload:
             assert payload['user_request'] == request
             task = payload['research_context']['task']
-            old, = task['retainable']
-            assert task['comparison']['right'] == old['result'] and old['name'] == previous.name
+            old, = payload['research_context']['results']
+            assert task['comparison']['right'] == old['handle'] and 'retainable' not in task
             assert not task.get('input_results') and task['product_uses'] == ['comparison_result']
             assert 'n_cells' in payload['products'][task['tool']]['choices']
             step = dict(step_id='current', tool=task['tool'], sources=[], control_dependencies=[])
             product = dict(step_id=step['step_id'], product='n_cells', name='Current count',
                            use=task['product_uses'])
             return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step],
-                products=[product], retain=[old['name']] if keep else [])))
+                products=[product])))
         return complete(**kwargs)
 
     model.complete = compare
@@ -286,6 +287,5 @@ def test_comparison_operand_is_independent_of_revision_retention(tmp_path, keep)
     turn = state.turn('next')
     current, = turn.selections
     assert current.use == ('comparison_result',)
-    assert turn.retained_outputs == ((previous,) if keep else ())
-    assert (previous in state.revisions[-1].outputs) == keep
+    assert previous not in turn.outputs
     assert state.revisions[0].outputs == (previous,)

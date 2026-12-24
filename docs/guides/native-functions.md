@@ -16,7 +16,10 @@ errors are retained without substituting methods, changing parameters or retryin
 
 **Results** shows the active call and its cancellation control. Open **History**
 to inspect a previous result while a call runs. Use **Downloads** for files and
-**Call details** for identifiers and recorded arguments.
+**Call details** for identifiers and recorded arguments. For a later file
+argument you can select a stored result file in this Session alongside
+uploads. The file selector uses its result ID and artifact handle. A download
+conversion has no independent stored file identity.
 
 The Web operator configuration may omit `model_profiles` and `default_profile_id`.
 Native execution then works without an OpenAI key or any other provider credential.
@@ -186,10 +189,10 @@ or general object restoration.
 
 The structured boundary binds one existing AgentPlan directly to AgentRuntime's
 prepared execution entry. PlanExecutor, RunStore, process isolation, cancellation,
-NativePublication, verification authority, SessionTurn, Revision and scientific
+NativePublication, verification authority, SessionTurn and scientific
 download preparation are shared with AI Research. There is no second scheduler,
 result database or scientific authority. A Session in this interface stores calls
-and accepted Revisions without conversational Interactions or model profiles.
+and their verified products without conversational Interactions or model profiles.
 
 `run_scanpy`, `run_snapatac2`, `run_episcanpy`, `run_signac` and the existing R/CLI
 research ToolSpecs remain AI-facing scientific adapters: their workflow ports,

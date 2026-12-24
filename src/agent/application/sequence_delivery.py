@@ -108,15 +108,15 @@ def _accepted_publication(app, revision, origin, output, *, step_id=None, accept
     return store, run_id, step_id, step, authority, anchor, root, manifest, sha, record
 
 
-def accepted_sequences(app, session_id, revision, origin, output, *, step_id=None, accepted=None, binding=None, handle=None):
+def accepted_sequences(app, session_id, revision, origin, output, *, step_id=None, accepted=None, handle=None):
     from agent.orchestration.verification_authority import _accepted
     from agent.orchestration.prior_outputs import accepted_step_digest
     from .interactive_schemas import ScientificArtifactHandle
     from .interactive import _ScientificMatrixArtifact
     store, run_id, step_id, step, authority, anchor, root, manifest, sha, record = _accepted_publication(
         app, revision, origin, output, step_id=step_id, accepted=accepted)
-    step_digest = (binding or output).accepted_step_sha256 if binding or output else accepted_step_digest(step)
-    authority_digest = binding.authority_sha256 if binding else authority.identity_sha256
+    step_digest = output.accepted_step_sha256 if output else accepted_step_digest(step)
+    authority_digest = authority.identity_sha256
     items = []
     figure_names = owner.sequence_figure_names(manifest['kind'], manifest['result'])
     bound = {pin['path']: pin for pin in record['files']}

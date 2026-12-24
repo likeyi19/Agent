@@ -9,10 +9,10 @@ from pathlib import Path
 from types import MappingProxyType
 
 from agent.orchestration.run_store import RunNotFoundError
-from agent.schemas import AgentRequest, RunMode, RunStatus, StepStatus
+from agent.schemas import AgentRequest, RunMode, StepStatus
 from agent.schemas.run_state import RunLifecycleStatus
 from .schemas import ApplicationStatus
-from .session_state import (AnalysisRevision, CompletionFile, Navigation, OutputLocator,
+from .session_state import (CompletionFile, OutputLocator,
                             OutputSelection, SessionConflictError, SessionError, SessionTurn,
                             digest, natural, text)
 from .session_store import FileSessionStore
@@ -23,16 +23,30 @@ def _replace_turn(state, turn):
 
 
 class AnalysisSessions:
-    """Application-owned navigation with an opt-in bounded planning projection.
-
-    New selections and explicitly retained base outputs form a complete snapshot.
-    Scientific authority and compatibility remain owned by orchestration/tools.
-    Returned records describe historical acceptance, not current scientific validity.
-    """
+    """Session request links, verified products and saved presentation."""
 
     def __init__(self, application, root):
         self._application = application
-        self._store = FileSessionStore(root)
+        self._store = FileSessionStore(root, legacy_results=self._legacy_results)
+
+    def _legacy_results(self, state):
+        # Old Sessions only linked products on report success. Read verified
+        # products directly from terminal Run records for the remaining cases.
+        for turn in state.turns:
+            if not turn.run_id or turn.outputs or turn.status not in {'failed','cancelled','run_succeeded'}:
+                continue
+            try:
+                run = self._run(turn)
+            except RunNotFoundError:
+                continue
+            if turn.status == 'failed' and run.lifecycle_status is RunLifecycleStatus.SUCCEEDED:
+                continue  # source integrity failure
+            outputs = self._locators(turn, run)
+            if outputs:
+                state = _replace_turn(state, replace(turn, outputs=outputs,
+                    revision_id=digest(dict(session_id=state.session_id, turn_id=turn.turn_id)),
+                    run_result_sha256=digest(run.to_run_result().to_dict())))
+        return state
 
     def create(self, session_id):
         return self._store.create(session_id)
@@ -245,16 +259,13 @@ class AnalysisSessions:
         from .dialogue_evidence import read_evidence
         return read_evidence(self, session_id, revision_id, output_name, fields=fields, detail=detail)
 
-    def start_turn(self, session_id, turn_id, request, outputs, *, expected_generation, retain=()):
+    def start_turn(self, session_id, turn_id, request, outputs, *, expected_generation):
         """Capture a base and explicit output selections before starting any work."""
         if not isinstance(request, AgentRequest):
             raise SessionError('Session turn requires an AgentRequest.')
         text(turn_id)
         natural(expected_generation)
         selections = tuple(outputs)
-        retain = tuple(retain)
-        if len(set(retain)) != len(retain) or any(type(n) is not str for n in retain):
-            raise SessionError('Invalid explicit retained output names.')
         if not selections or any(not isinstance(s, OutputSelection) for s in selections):
             raise SessionError('Explicit output selections are required.')
         # Apply precisely the existing managed request transformation. No planner runs.
@@ -264,21 +275,15 @@ class AnalysisSessions:
             previous = next((t for t in state.turns if t.turn_id == turn_id), None)
             if previous is not None:
                 if (previous.request_id != request.request_id or previous.request_sha256 != anchor
-                        or previous.selections != selections or previous.base_generation != expected_generation
-                        or tuple(o.name for o in previous.retained_outputs) != retain):
+                        or previous.selections != selections or previous.base_generation != expected_generation):
                     raise SessionConflictError('Turn ID already belongs to a different request/base.')
                 return state
             if state.generation != expected_generation:
                 raise SessionConflictError('Session generation changed.')
             if any(t.request_id == request.request_id for t in state.turns):
                 raise SessionConflictError('Request already belongs to another turn in this session.')
-            base = next((r for r in state.revisions if r.revision_id == state.active_revision_id), None)
-            available = {} if base is None else {o.name: o for o in base.outputs}
-            if any(name not in available for name in retain):
-                raise SessionError('Retained output is not in the captured active revision.')
             turn = SessionTurn(turn_id, state.active_revision_id, state.generation,
-                               request.request_id, anchor, None, 'started', selections,
-                               retained_outputs=tuple(available[name] for name in retain))
+                               request.request_id, anchor, None, 'started', selections)
             return replace(state, turns=state.turns + (turn,))
         return self._store._update(session_id, change)
 
@@ -332,14 +337,14 @@ class AnalysisSessions:
             prepared_plan=plan, annotation_continuation=previous)
 
     def run(self, session_id, turn_id, request, outputs, *, expected_generation,
-            use_active_context=False, retain=(), prepared_plan=None, annotation_continuation=None):
+            prepared_plan=None, annotation_continuation=None):
         """Explicit session-aware new run; duplicate calls never restart linked work.
 
         Returns session metadata. The ordinary run/result remains accessible through
         the associated run ID. For an interrupted linked run, use ordinary resume
         explicitly, then complete_presentation; recover itself never executes work.
         """
-        self.start_turn(session_id, turn_id, request, outputs, expected_generation=expected_generation, retain=retain)
+        self.start_turn(session_id, turn_id, request, outputs, expected_generation=expected_generation)
         # Claim submission under the metadata lock. A crash after this claim may
         # leave a linked but absent run; retry never silently issues another run.
         claimed = []
@@ -360,21 +365,17 @@ class AnalysisSessions:
         if existing is not None:
             self._check_request(turn, existing)
             return self.recover(session_id, turn_id)
-        from contextlib import nullcontext
-        from agent.orchestration.active_context import planning_context
         try:
-            frozen = self.active_context(session_id, turn_id) if use_active_context else None
-            with planning_context(frozen) if frozen is not None else nullcontext():
-                if annotation_continuation is not None:
-                    if prepared_plan is None:
-                        raise SessionError('Annotation continuation requires its exact captured plan.')
-                    result = self._application.continue_annotation(request, prepared_plan, previous=annotation_continuation)
-                else:
-                    if prepared_plan is not None:
-                        from agent.orchestration.executor import retain_plan_outputs
-                        prepared_plan = retain_plan_outputs(prepared_plan, turn.selections)
-                    result = (self._application.run(request) if prepared_plan is None else
-                              self._application.run_prepared(request, prepared_plan))
+            if annotation_continuation is not None:
+                if prepared_plan is None:
+                    raise SessionError('Annotation continuation requires its exact captured plan.')
+                result = self._application.continue_annotation(request, prepared_plan, previous=annotation_continuation)
+            else:
+                if prepared_plan is not None:
+                    from agent.orchestration.executor import retain_plan_outputs
+                    prepared_plan = retain_plan_outputs(prepared_plan, turn.selections)
+                result = (self._application.run(request) if prepared_plan is None else
+                          self._application.run_prepared(request, prepared_plan))
         except Exception:
             # Configuration/submission can fail before a scientific run exists.
             # Preserve the outcome without claiming anything about a live run.
@@ -388,8 +389,7 @@ class AnalysisSessions:
                 return state
             self._store._update(session_id, failed_submission)
             raise
-        state = self._record_result(session_id, turn_id, result)
-        return self.recover(session_id, turn_id) if state.turn(turn_id).status == 'ready' else state
+        return self._record_result(session_id, turn_id, result)
 
     def _check_request(self, turn, run):
         if run.run_id != turn.run_id or digest(run.request.to_dict()) != turn.request_sha256:
@@ -427,33 +427,17 @@ class AnalysisSessions:
         run = self._run(turn)
         if run.to_run_result() != result.run_result:
             raise SessionError('Application result differs from persisted scientific run.')
+        files = (self._completion_files(result, native=run.request.prompt is None)
+                 if result.status is ApplicationStatus.SUCCEEDED else ())
+        self._check_sources(captured, turn, run)
+        return self._finish(session_id, turn, run, files)
+
+    def _check_sources(self, captured, turn, run):
+        session_id, turn_id = captured.session_id, turn.turn_id
         interaction = next((item for item in captured.interactions if item.turn_id == turn_id), None)
         from .dialogue_execution import execution_submission
         submission = None if interaction is None else execution_submission(interaction)
-        # Anchor first scientific acceptance even when presentation failed.
-        # Storage-only recovery has no such anchor until explicit completion.
-        anchor = turn.run_result_sha256
-        if not anchor and result.run_status is RunStatus.SUCCEEDED:
-            anchor = digest(result.run_result.to_dict())
-        published = ()
-        if result.status is ApplicationStatus.SUCCEEDED:
-            files = self._completion_files(result, native=run.request.prompt is None)
-            locators = self._locators(turn, run)
-            selected = {(s.name, s.step_id, s.output_key): s for s in turn.selections}
-            delivery = tuple(selected.get((o.name, o.step_id, o.output_key), OutputSelection(o.name, o.step_id, o.output_key))
-                             for o in locators if o.run_id == run.run_id)
-            if delivery != turn.selections:
-                published = delivery
-            if turn.retained_outputs:
-                from agent.orchestration.prior_outputs import validate_active_outputs
-                validate_active_outputs(locators, self._application.run_store, self._application.registry)
-            status = 'ready'
-        else:
-            files = ()
-            status = ('run_succeeded' if result.run_status is RunStatus.SUCCEEDED else
-                      'cancelled' if result.status is ApplicationStatus.CANCELLED else
-                      'planned' if result.status is ApplicationStatus.PLANNED else 'failed')
-        if (anchor and not turn.run_result_sha256 and turn.status in {'linked', 'run_succeeded'}
+        if (run.lifecycle_status is RunLifecycleStatus.SUCCEEDED and not turn.run_result_sha256
                 and submission is not None and 'registered_input' in submission):
             from .local_resources import ResourceAdmissionError
             try:
@@ -470,16 +454,40 @@ class AnalysisSessions:
                         if item.turn_id == turn_id else item for item in current.interactions))
                 self._store._update(session_id, fail)
                 raise
+
+
+    def _finish(self, session_id, turn, run, files=()):
+        """Record the actual outcome once. Report availability never gates a product."""
+        status = {RunLifecycleStatus.SUCCEEDED: 'run_succeeded',
+                  RunLifecycleStatus.FAILED: 'failed', RunLifecycleStatus.INTERRUPTED: 'failed',
+                  RunLifecycleStatus.CANCELLED: 'cancelled', RunLifecycleStatus.PLANNED: 'planned'}.get(run.lifecycle_status)
+        if status is None:
+            return self.load(session_id)
+        outputs = turn.outputs or self._locators(turn, run)
+        result_id = digest(dict(session_id=session_id, turn_id=turn.turn_id)) if outputs else None
+        anchor = turn.run_result_sha256 or (digest(run.to_run_result().to_dict())
+            if outputs or status == 'run_succeeded' else None)
+
         def change(state):
-            current = state.turn(turn_id)
-            if current.status in {'activated', 'stale', 'ready', 'failed', 'cancelled', 'planned'}:
+            current = state.turn(turn.turn_id)
+            if current.status not in {'linked', 'ready', 'run_succeeded'}:
                 return state
-            return _replace_turn(state, replace(current, status=status,
-                                completion_files=files, run_result_sha256=anchor, published_selections=published))
+            # These two existing response codes distinguish a concurrent completion
+            # from one which advances the conversation generation.
+            outcome = status
+            if files:
+                outcome = 'activated' if state.generation == turn.base_generation else 'stale'
+            updated = replace(current, status=outcome, run_result_sha256=anchor,
+                              revision_id=result_id, outputs=outputs, completion_files=files)
+            turns = tuple(updated if t == current else t for t in state.turns)
+            if outcome == 'activated':
+                return replace(state, turns=turns, generation=state.generation + 1,
+                               active_revision_id=result_id)
+            return replace(state, turns=turns)
         return self._store._update(session_id, change)
 
     def complete_presentation(self, session_id, turn_id):
-        """Explicitly compose a terminal successful run, then record/activate it.
+        """Explicitly compose a terminal successful run's missing presentation.
 
         This is application presentation, NOT storage-only session recovery. Existing
         presentation APIs may independently verify science under their own contracts.
@@ -490,12 +498,8 @@ class AnalysisSessions:
         if turn.status != 'run_succeeded':
             return state
         run = self._run(turn)
-        from .dialogue_execution import automatic_coordinate_figures, delivery_source, execution_submission
+        from .dialogue_execution import automatic_coordinate_figures, delivery_source
         interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
-        if (interaction is not None and interaction.preparation
-                and not (execution_submission(interaction) or {}).get('registered_input')):
-            from .scientific_preparation import validate_direct_source
-            validate_direct_source(state.interactions, interaction.preparation)
         automatic = (None if interaction is None else
                      automatic_coordinate_figures(delivery_source(state, interaction)[1].admitted or {}))
         result = self._application._complete(run.to_run_result(),
@@ -509,122 +513,80 @@ class AnalysisSessions:
             previous = PresentedResponse.from_dict(_serialize(interaction.presentation))
             latest = replace(previous, text='', error=ClientError(result.error.code, result.error.message))
             self.store_presentation(session_id, turn_id, latest.to_dict(), recovery=True)
-        return self.recover(session_id, turn_id)
+        return self.load(session_id)
 
     def _validate_registered_result(self, submission, run):
         from .local_resources import LocalResourceAdmission
         LocalResourceAdmission(self._application._workspace, registry=self._application.registry).validate_result(
             submission, run.steps, plan=run.plan)
 
-    def _recoverable_publications(self, turn):
-        from agent.orchestration.prior_outputs import recoverable_publications
-        if not turn.run_id or turn.status not in {'failed', 'run_succeeded'}:
-            return
-        if turn.status == 'run_succeeded' and not turn.run_result_sha256:
-            return  # Storage-only recovery still needs first Session acceptance.
-        run = self._run(turn)
-        expected = RunLifecycleStatus.FAILED if turn.status == 'failed' else RunLifecycleStatus.SUCCEEDED
-        if run.lifecycle_status is expected and run.request.mode is RunMode.EXECUTE:
-            yield from recoverable_publications(run, turn.selections, self._application.run_store,
-                                               self._application.registry)
-
-    def recoverable_outputs(self, state, turn_id):
-        """Current-turn products only. Never create a Revision or resume a Run."""
-        return tuple(binding for _, views, _ in self._recoverable_publications(state.turn(turn_id))
-                     for binding in views)
-
     def _locators(self, turn, run):
-        self._validate_locators(turn.retained_outputs)
-        if run.lifecycle_status is not RunLifecycleStatus.SUCCEEDED or run.request.mode is not RunMode.EXECUTE:
-            raise SessionError('Revision requires a successful executed run.')
-        steps = {s.step_id: s for s in run.steps}
+        """Name actual products, including verified steps without a requested title."""
         from agent.orchestration.clustering_dependencies import deferred_source
-        locators = []
-        searches = set()
-        for selection in turn.selections:
-            step = steps.get(selection.step_id)
-            if step is not None and (search := deferred_source(step)):
-                searches.add(search)
+        from agent.orchestration.prior_outputs import accepted_step_digest
+        from agent.orchestration.verification_authority import _accepted_step
+        if run.request.mode is not RunMode.EXECUTE or run.plan is None:
+            return ()
+        app = self._application
+        complete = run.lifecycle_status is RunLifecycleStatus.SUCCEEDED
+        steps = {s.step_id: s for s in run.steps if s.status is StepStatus.SUCCEEDED
+                 and s.verification and s.verification.passed and s.result and not s.result.get('execution_unit')}
+        names = {s.name for s in turn.selections}
+        requested = {}
+        for selected in turn.selections:
+            step = steps.get(selected.step_id)
+            if step and deferred_source(step):
                 continue
-            if (step is None or step.status is not StepStatus.SUCCEEDED or step.result is None
-                    or step.verification is None or not step.verification.passed
-                    or selection.output_key not in step.result):
-                raise SessionError('Output selection does not locate an accepted step result.')
-            locators.append(OutputLocator(selection.name, run.run_id, step.step_id,
-                                           selection.output_key, digest(step.to_dict())))
-        names = {selection.name for selection in turn.selections} | {output.name for output in turn.retained_outputs}
-        for step_id, anchor in {o.step_id: o.accepted_step_sha256 for o in locators}.items():
-            step = steps[step_id]
-            spec = self._application.registry.get(step.tool_name)
-            for label, port in spec.collection_members(step.result):
-                name = label
+            if not step or selected.output_key not in step.result:
+                if complete:
+                    raise SessionError('Output selection does not locate a verified result.')
+                continue
+            requested.setdefault(step.step_id, []).append((selected.name, selected.output_key))
+        outputs = []
+        for step_id, step in steps.items():
+            _accepted_step(app.run_store, run.run_id, step_id, state=run)
+            spec = app.registry.get(step.tool_name)
+            fields = requested.get(step_id, [])
+            ports = spec.semantic_planning.producer_ports if spec.semantic_planning else ()
+            members = tuple(spec.collection_members(step.result))
+            extras = []
+            for port in ports:
+                if fields and (step.verification.artifact_authority is None or any(
+                        key == port.publication_output_field or any(m.field_name == key for m in port.members)
+                        for _, key in fields)):
+                    continue
+                if any(step.result.get(m.field_name) is None for m in port.members):
+                    continue
+                extras.append((step_id + ' · ' + port.name, port.members[0].field_name))
+            if not fields and not extras:
+                extras.extend((step_id + ' · ' + name, field) for name, field in spec.products.items()
+                              if step.result.get(field) is not None)
+            extras.extend((label, p.members[0].field_name) for label, p in members)
+            for name, field in extras:
+                if any(existing == field for _, existing in fields):
+                    continue
                 while name in names:
                     name += ' · ' + step_id
                 names.add(name)
-                field = port.members[0].field_name
-                if field not in step.result:
-                    raise SessionError('Collection output does not locate an accepted result member.')
-                locators.append(OutputLocator(name, run.run_id, step.step_id, field, anchor))
-        for search in sorted(searches):
-            if any(output.step_id == search and output.output_key == 'matrix_path' for output in locators):
-                continue
-            step = steps[search]
-            name = search + '_clustering_search'
-            while name in names:
-                name += '_'
-            names.add(name)
-            locators.append(OutputLocator(name, run.run_id, search, 'matrix_path', digest(step.to_dict())))
-        return tuple(locators) + turn.retained_outputs
+                fields.append((name, field))
+            anchor = accepted_step_digest(step)
+            outputs.extend(OutputLocator(name, run.run_id, step_id, field, anchor)
+                           for name, field in fields if step.result.get(field) is not None)
+        order = {s.name: i for i, s in enumerate(turn.selections)}
+        return tuple(sorted(outputs, key=lambda o: order.get(o.name, len(order))))
 
     def recover(self, session_id, turn_id):
-        """Storage-only reconciliation and idempotent conditional activation.
-
-        Without a persisted application completion, scientific success is exposed as
-        run_succeeded, requiring explicit complete_presentation. Never infer success
-        from artifact existence, replay science, or call application.resume here.
-        """
-        def change(state):
-            turn = state.turn(turn_id)
-            if turn.status not in {'linked', 'ready'}:
-                return state
-            try:
-                run = self._run(turn)
-            except RunNotFoundError:
-                if turn.status != 'linked':
-                    raise SessionError('Previously completed run is unavailable.') from None
-                return state
-            if turn.status == 'linked':
-                status = {RunLifecycleStatus.SUCCEEDED: 'run_succeeded',
-                          RunLifecycleStatus.CANCELLED: 'cancelled',
-                          RunLifecycleStatus.PLANNED: 'planned',
-                          RunLifecycleStatus.FAILED: 'failed',
-                          RunLifecycleStatus.INTERRUPTED: 'failed'}.get(run.lifecycle_status)
-                return _replace_turn(state, replace(turn, status=status)) if status else state
-            for item in turn.completion_files:
-                path = Path(item.path)
-                # Completion records are metadata, not permission to read arbitrary paths.
-                root = self._application._workspace.run_paths(turn.run_id)
-                if not any(path.is_relative_to(p) for p in (root.evidence, root.visualizations, root.report)):
-                    raise SessionError('Completion path escapes presentation directories.')
-                self._application._workspace.require_regular_file(path)
-                if path.resolve() != path or hashlib.sha256(path.read_bytes()).hexdigest() != item.sha256:
-                    raise SessionError('Completed presentation changed.')
-            outputs = self._locators(turn, run)
-            revision_id = digest({'session_id': session_id, 'turn_id': turn_id})
-            revision = AnalysisRevision(revision_id, turn.base_revision_id, turn.turn_id,
-                                        turn.request_id, turn.run_id, turn.run_result_sha256, outputs)
-            valid = state.generation == turn.base_generation and state.active_revision_id == turn.base_revision_id
-            updated = replace(turn, revision_id=revision_id, status='activated' if valid else 'stale')
-            turns = tuple(updated if t.turn_id == turn_id else t for t in state.turns)
-            changes = dict(revisions=state.revisions + (revision,), turns=turns)
-            if valid:
-                from .scientific_context import revision_focus
-                changes.update(scientific_focus=revision_focus(self, state, revision, run),
-                    active_revision_id=revision_id, generation=state.generation + 1,
-                    navigation=state.navigation + (Navigation(turn_id, state.active_revision_id,
-                                                               revision_id, state.generation + 1),))
-            return replace(state, **changes)
-        return self._store._update(session_id, change)
+        """Reconcile a crash between RunStore and Session writes without resubmission."""
+        state = self.load(session_id)
+        turn = state.turn(turn_id)
+        if turn.status not in {'linked', 'ready'}:
+            return state
+        try:
+            run = self._run(turn)
+        except RunNotFoundError:
+            return state
+        self._check_sources(state, turn, run)
+        return self._finish(session_id, turn, run, turn.completion_files)
 
     def switch(self, session_id, turn_id, revision_id, *, expected_generation):
         """Navigate existing history using metadata only; record previous-active state."""
@@ -640,17 +602,13 @@ class AnalysisSessions:
                 return state
             if state.generation != expected_generation:
                 raise SessionConflictError('Session generation changed.')
-            revision = next((r for r in state.revisions if r.revision_id == revision_id), None)
+            revision = next((r for r in state.results if r.revision_id == revision_id), None)
             if revision is None:
                 raise SessionError('Unknown revision.')
-            run = self._validate_revision(revision)[revision.run_id]
             turn = SessionTurn(turn_id, state.active_revision_id, state.generation,
                                None, None, None, 'activated', revision_id=revision_id)
-            from .scientific_context import revision_focus
             return replace(state, active_revision_id=revision_id, generation=state.generation + 1,
-                           scientific_focus=revision_focus(self, state, revision, run),
-                           turns=state.turns + (turn,), navigation=state.navigation + (
-                               Navigation(turn_id, state.active_revision_id, revision_id, state.generation + 1),))
+                           turns=state.turns + (turn,))
         return self._store._update(session_id, change)
 
     def _validate_revision(self, revision):
@@ -672,37 +630,14 @@ class AnalysisSessions:
                 if output.run_id not in runs:
                     runs[output.run_id] = self._application.run_store.load(output.run_id)
                 run = runs[output.run_id]
-                if run.lifecycle_status.value != 'SUCCEEDED':
-                    raise SessionError('Historical locator run is not successful.')
                 step = next((s for s in run.steps if s.step_id == output.step_id), None)
-                if step is None or step.result is None:
+                if step is None or step.status is not StepStatus.SUCCEEDED or not step.verification or not step.verification.passed or step.result is None:
                     raise SessionError('Revision output anchor changed.')
                 producers[key] = accepted_step_digest(step), step.result
             anchor, result = producers[key]
             if anchor != output.accepted_step_sha256 or output.output_key not in result:
                 raise SessionError('Revision output anchor changed.')
         return runs
-
-    def active_context(self, session_id, turn_id):
-        """Freeze the captured revision, never the mutable active pointer."""
-        from agent.orchestration.active_context import ActivePlanningContext, ActiveContextItem
-        from agent.orchestration.prior_outputs import binding_for_locator, validate_binding
-        state = self.load(session_id)
-        turn = state.turn(turn_id)
-        revision = next((r for r in state.revisions if r.revision_id == turn.base_revision_id), None)
-        if revision is None:
-            raise SessionError('No captured analysis revision for active context.')
-        items = []
-        bindings = set()
-        self._validate_locators(revision.outputs)
-        for output in revision.outputs:
-            binding = binding_for_locator(output, self._application.run_store, self._application.registry)
-            validate_binding(binding, store=self._application.run_store,
-                             registry=self._application.registry)
-            if binding not in bindings:
-                items.append(ActiveContextItem(f'ctx.{len(items)}', binding))
-                bindings.add(binding)
-        return ActivePlanningContext(session_id, revision.revision_id, turn.base_generation, tuple(items))
 
     def execution_context_for_interaction(self, session_id, turn_id, *, admitted=None, state=None):
         """One scientific input-selection policy for preparation and execution.
@@ -726,26 +661,14 @@ class AnalysisSessions:
             from .annotation_groups import selected_results
             selected = tuple(dict.fromkeys((*selected, *selected_results(
                 self, interaction, value['annotation']['groups_result'], state=state))))
-        outputs = None
         if selected:
-            groups = {g['handle']: g for g in result_groups(interaction.snapshot, state)}
-            if any(handle not in groups for handle in selected):
-                raise IntentError('unavailable_context')
-            identities = {(member['revision_id'], member['output_name'])
-                          for handle in selected for member in groups[handle]['members']}
-            outputs = tuple(o for revision in state.revisions for o in revision.outputs
-                            if (revision.revision_id, o.name) in identities)
-            if not outputs:
-                raise IntentError('unavailable_context')
             task = dict(task, input_results=list(selected))
         if value.get('tool'):
             task['tool'] = value['tool']
-        reuse = bool(selected) or value.get('context') == 'current'
-        context, locators = self._planning_context(state, interaction, task,
-            integrity=True, reuse=reuse, selected_outputs=outputs)
-        if selected and (context is None or not any(item.selected for item in context.items)):
-            raise IntentError('unavailable_context')
-        return context, locators
+        references = list(task.get('references', ()))
+        for parameter in task.get('retained_parameters', ()):
+            references.extend(parameter.get('candidates', (parameter['result'],)))
+        return self._planning_context(state, interaction, task, selected, references)
 
     @staticmethod
     def _captured_interaction(state, session_id, turn_id, admitted):
@@ -755,147 +678,37 @@ class AnalysisSessions:
         item, = matches
         return item if admitted is None else replace(item, admitted=admitted)
 
-    def planning_context_for_interaction(self, session_id, turn_id, *, integrity=True, reuse=True,
-                                         selected_outputs=None, admitted=None, state=None):
-        """Project captured descriptions and, when requested, executable outputs.
-
-        Metadata projection grants no scientific readiness. Execution requests
-        additionally validate the existing publication closure, without rebuilding
-        science. The captured base is never replaced by the mutable active pointer.
-        """
-        from .dialogue_execution import planning_task
-        state = state or self.load(session_id)
-        interaction = self._captured_interaction(state, session_id, turn_id, admitted)
-        task = planning_task(interaction, state, self._application.registry) if interaction.admitted else {}
-        return self._planning_context(state, interaction, task,
-            integrity=integrity, reuse=reuse, selected_outputs=selected_outputs)
-
-    def _planning_context(self, state, interaction, task, *, integrity, reuse, selected_outputs):
-        from agent.orchestration.active_context import ActivePlanningContext, ActiveContextItem
-        from .scientific_context import accepted_objects
-        from agent.schemas.orchestration import _serialize
-        if type(integrity) is not bool or type(reuse) is not bool:
-            raise TypeError('Planning context policies must be boolean.')
-        if selected_outputs is not None and (not reuse or type(selected_outputs) is not tuple
-                or not selected_outputs):
-            raise SessionError('Scientific selection requires exact reusable outputs.')
-        captured = _serialize(interaction.snapshot)
-        revision_id = interaction.base_revision_id
-        if revision_id is None:
-            if selected_outputs is not None:
-                raise SessionError('Scientific selection requires a captured accepted Revision.')
-        else:
-            from dataclasses import asdict
-            revision = next((item for item in state.revisions if item.revision_id == revision_id), None)
-            base = captured['bases'].get(revision_id)
-            if (revision is None or captured['relations'].get('current') != revision_id
-                    or base is None or base.get('revision_id') != revision_id
-                    or base.get('outputs') != [asdict(output) for output in revision.outputs]):
-                raise SessionError('Planning context differs from its captured Session revision.')
-        bindings, reusable, labels, selected_bindings = {}, {}, {}, set()
-        focused = ()
-        # Scope failed-step operands to the previous scientific turn on
-        # this captured base. They never become selected Revision outputs.
-        if reuse and selected_outputs is None:
-            preceding = set()
-            for row in state.interactions:
-                if row.turn_id == interaction.turn_id:
-                    break
-                preceding.add(row.turn_id)
-            previous = next((t for t in reversed(state.turns) if t.turn_id in preceding), None)
-            if (previous and previous.status in {'failed', 'run_succeeded'} and previous.run_id
-                    and previous.base_revision_id == revision_id
-                    and previous.base_generation == interaction.base_generation):
-                try:
-                    products = self.recoverable_outputs(state, previous.turn_id)
-                except RunNotFoundError:
-                    products = ()
-                for binding in products:
-                    labels[binding] = f'Verified publication from the previous turn · {binding.tool_name} · {binding.source_port}'
-                    bindings[binding] = []
-        if reuse and revision_id is not None:
-            count = captured.get('dialogue', {}).get('context', {}).get('revision_count', len(state.revisions))
-            published = accepted_objects(self, state.revisions[:count], selected=selected_outputs)
-            if selected_outputs and any(output not in published for output in selected_outputs):
-                raise SessionError('Scientific inputs differ from captured accepted outputs.')
-            focus = interaction.snapshot.get('scientific_focus', state.scientific_focus)
-            from agent.schemas.prior_output import PriorOutputBinding
-            focused = [PriorOutputBinding(**ref['accepted']) for values in focus.values()
-                       for ref in values if 'accepted' in ref]
-            # Resolve exact operands and their own dependencies. Other
-            # displayed objects remain available for presentation only.
-            order = selected_outputs or tuple(dict.fromkeys((*revision.outputs, *published)))
-            versions = {r.run_id: number for number, r in enumerate(state.revisions[:count], 1)}
-            if selected_outputs is None:
-                for binding in focused:
-                    if binding.run_id in versions:
-                        bindings[binding] = []
-            for output in order:
-                primary, related = published[output]
-                # A reusable result selects its own producer ports. Lineage
-                # remains visible but does not select another consumer input.
-                reusable[output] = related if primary is None else tuple(b for b in related
-                    if (b.run_id, b.step_id) == (primary.run_id, primary.step_id))
-                if selected_outputs is not None:
-                    selected_bindings.update(reusable[output])
-                for binding in related:
-                    bindings.setdefault(binding, [])
-                    version = versions.get(binding.run_id, versions.get(output.run_id))
-                    labels.setdefault(binding, f'{output.name} · {binding.tool_name} · {version}')
-            for output in revision.outputs:
-                primary, _ = published.get(output, (None, ()))
-                if primary is not None:
-                    bindings[primary].append(output)
-        from .turn_context import result_descriptions
-        descriptions = captured.get('dialogue', {}).get('results')
-        if descriptions is None:
-            descriptions = result_descriptions(self, state, captured)
-        else:
-            # Read older W1 captures without rewriting their static metadata.
-            for description in descriptions:
-                description.pop('description', None)
-                description.pop('ports', None)
-            if reuse and integrity:
-                legacy_lineage = {}
-                live = result_descriptions(self, state, captured, legacy_lineage=legacy_lineage)
-                for earlier, current in zip(descriptions, live):
-                    if earlier.get('derived_from') == legacy_lineage[current['handle']]:
-                        earlier['derived_from'] = current['derived_from']
-                    if 'collections' not in earlier:
-                        current.pop('collections', None)
-                    if 'observation_choices' not in earlier:
-                        current.pop('observation_choices', None)
-                    elif 'observation_choices' in current:
-                        # A newly registered observation parameter was not an
-                        # offer when this interaction was captured.
-                        arguments = {(row['tool'], row['argument']) for row in earlier['observation_choices']}
-                        current['observation_choices'] = [row for row in current['observation_choices']
-                            if (row['tool'], row['argument']) in arguments]
-                    if (current.get('cell_capabilities', {}).get('coordinates_inherited')
-                            and not earlier.get('cell_capabilities', {}).get('coordinates_inherited')):
-                        current['cell_capabilities']['coordinates'] = None
-                        current['cell_capabilities'].pop('coordinate_method', None)
-                        current['cell_capabilities'].pop('coordinates_inherited', None)
-                    for key in ('coordinate_initialization', 'neighbor_graphs', 'produced_slots', 'retained_slots', 'obs_fields',
-                                'representations', 'batch_label', 'has_tfidf_slot'):
-                        if key not in earlier.get('cell_capabilities', {}):
-                            current.get('cell_capabilities', {}).pop(key, None)
-                if live != descriptions:
-                    raise SessionError('Accepted result descriptions differ from captured scientific metadata.')
-        if not bindings and not descriptions and not task:
-            return None, MappingProxyType({})
-        items = tuple(ActiveContextItem(f'ctx.{index}', binding, labels.get(binding),
-                                      binding in selected_bindings, binding in focused)
-                      for index, binding in enumerate(bindings))
-        locators = MappingProxyType({item.handle: tuple(bindings[item.binding]) for item in items})
-        from .turn_context import result_groups
-        groups = result_groups(captured, state)
-        for group, description in zip(groups, descriptions):
-            selected = next(r for r in state.revisions if r.revision_id == group['canonical']['revision_id'])
-            qualified = {source for output in selected.outputs
-                if output.name in {member['output_name'] for member in group['members']}
-                for source in reusable.get(output, ())}
-            description['reusable_inputs'] = [item.handle for item in items
-                if item.binding in qualified]
-        return ActivePlanningContext(state.session_id, revision_id, interaction.base_generation,
-                                     items, tuple(descriptions), task), locators
+    def _planning_context(self, state, interaction, task, selected, references):
+        """Read only named objects. A citation alone grants no input authority."""
+        from agent.orchestration.active_context import ActiveContextItem, ActivePlanningContext
+        from agent.orchestration.prior_outputs import bindings_for_outputs
+        from .turn_context import result_descriptions, offered_groups, result_steps
+        from .turn_decisions import IntentError
+        handles = dict.fromkeys((*selected, *references))
+        items, locators, descriptions = {}, {}, []
+        if handles:
+            offered = {g['handle']: g for g in offered_groups(self, state, interaction)}
+            if not handles.keys() <= offered.keys():
+                raise IntentError('unavailable_context')
+            groups = [offered[h] for h in handles]
+            app = self._application
+            steps = result_steps(self, [o for group in groups for o in group['outputs']])
+            descriptions = result_descriptions(self, state, interaction.snapshot, groups=groups, accepted=steps,
+                                               offered=offered.values())
+            requested = [(group, row) for group, row in zip(groups, descriptions) if group['handle'] in selected]
+            members = {}
+            for group, row in requested:
+                for output in group['outputs']:
+                    members.setdefault(output, []).append(row.setdefault('reusable_inputs', []))
+            for output, views in bindings_for_outputs(members, app.run_store, app.registry, accepted=steps):
+                for view in views:
+                    if view not in items:
+                        items[view] = ActiveContextItem(f'ctx.{len(items)}', view, output.name, True)
+                    handle = items[view].handle
+                    for reusable in members[output]:
+                        if handle not in reusable:
+                            reusable.append(handle)
+                    locators.setdefault(handle, []).append(output)
+        context = ActivePlanningContext(state.session_id, interaction.base_revision_id, interaction.base_generation,
+                                        tuple(items.values()), tuple(descriptions), task)
+        return context, MappingProxyType({h: tuple(rows) for h, rows in locators.items()})

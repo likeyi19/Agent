@@ -121,11 +121,9 @@ def build_semantic_wire_v4_schema(
         text = {'type': 'string'}
         product = _closed_object_schema(dict(step_id=text, product=text, name=text,
             use=dict(type='array', items={'enum': uses} if uses else text, maxItems=len(uses))))
-        names = tuple(row['name'] for row in active.task['retainable'])
         definitions['plan_decision'] = _closed_object_schema(dict(
             definitions['plan_decision']['properties'],
-            products=dict(type='array', minItems=1, items=product),
-            retain=dict(type='array', maxItems=len(names), items={'enum': names} if names else text)))
+            products=dict(type='array', minItems=1, items=product)))
     definitions["unsupported_decision"] = _closed_object_schema(
         {
             "kind": {"type": "string", "enum": ("unsupported",)},
@@ -455,7 +453,7 @@ def parse_semantic_wire_v4(
     products = active and 'product_uses' in active.task
     _require_fields(
         decision,
-        required=frozenset({'kind', 'steps', 'products', 'retain'} if products else {'kind', 'steps'}),
+        required=frozenset({'kind', 'steps', 'products'} if products else {'kind', 'steps'}),
         context="Wire-v4 plan decision",
     )
     candidate = _parse_steps(
@@ -464,7 +462,7 @@ def parse_semantic_wire_v4(
     if not products:
         return candidate
     try:
-        if not isinstance(decision['products'], list) or not decision['products'] or not isinstance(decision['retain'], list):
+        if not isinstance(decision['products'], list) or not decision['products']:
             raise ValueError
         planned = []
         for row in decision['products']:
@@ -472,13 +470,11 @@ def parse_semantic_wire_v4(
                 raise ValueError
             product = PlannedProduct(**dict(row, use=tuple(row['use'])))
             planned.append(product)
-        if not set(decision['retain']) <= {r['name'] for r in active.task['retainable']}:
-            raise ValueError
         if {use for p in planned for use in p.use} != set(active.task['product_uses']):
             raise ValueError
-        return SemanticPlanCandidate(candidate.steps, tuple(planned), tuple(decision['retain']))
+        return SemanticPlanCandidate(candidate.steps, tuple(planned))
     except (KeyError, ValueError, TypeError) as exc:
-        raise _invalid_output('Invalid planned scientific products or retained results.') from exc
+        raise _invalid_output('Invalid planned scientific products.') from exc
 
 
 __all__ = [

@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from agent.application.local_resources import source_view
+
 from agent.application import ResearchAgentApplication, preparation_state as owner
 from agent.application.session_state import Interaction, SessionConflictError
 from agent.schemas.orchestration import _serialize
@@ -39,7 +41,7 @@ def test_web_shaped_staged_answer_keeps_exact_original_and_new_source(tmp_path,e
     app,model,executor,resources,checked,staged=pending(tmp_path,extra=extra)
     before=app._application.sessions.load('session')
     question=before.interactions[-1]
-    offered=question.snapshot['dialogue']['source_view']['registered_input']
+    offered=source_view(question)['registered_input']
     assert offered['attachment_candidates'] and not offered['roles']
     assert offered['members'][0]['resource_id']==resources['control'].resource_id
     assert question.admitted['registered_input']['members'][0]['resource_id']==resources['treatment'].resource_id
@@ -74,7 +76,7 @@ def staged_question(tmp_path_factory):
     requirement=next(r for r in owner.observation(question)['requirements'] if r['requirement_id']==choice['requirement_id'])
     values={requirement['requirement_id']:_serialize(requirement['offers'][0])}
     submission=dict(clarification_choice=dict(question_turn_id=question.turn_id,handle=choice['handle']),
-        registered_input=_serialize(question.snapshot['dialogue']['source_view']['registered_input']),execution_inputs={})
+        registered_input=_serialize(source_view(question)['registered_input']),execution_inputs={})
     answer=Interaction('answer','',None,0,{},submission=submission)
     return state,question,answer,values
 
@@ -111,6 +113,7 @@ def test_only_neutral_question_catalog_is_an_extra_allowed_identity(staged_quest
     for field,value in [('attachment_candidates',False),('roles',[dict(tool='run_macs3',port='control',source='source.0')]),
                         ('resource_choice',dict(resource='changed'))]:
         snapshot=_serialize(question.snapshot)
+        snapshot['dialogue']['source_view']=_serialize(source_view(question))
         snapshot['dialogue']['source_view']['registered_input'][field]=value
         changed_question=replace(question,snapshot=snapshot)
         received=_serialize(answer.submission)

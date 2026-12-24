@@ -38,8 +38,7 @@ def tool_spec():
         durable_hooks=DurableToolHooks(owner.execute, owner.recover), exception_classifier=classify, recovery_policy_version=owner.POLICY,
         scientific_delivery=delivery_spec(owner, 'scientific_native_result'),
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND, producer_ports=('fragments', 'index'), describe=pub.describe,
-            publication_record=pub.publication_record, reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata,
-            independent_active_publications=True),
+            publication_record=pub.publication_record, reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata),
         planning=_tool_planning(PlanningToolRole.OPERATION,
             'Native Chromap reference indexing and paired FASTQ mapping with barcode correction and duplicate handling.',
             'Group lanes/chunks only from explicit one-library roles. One native map call receives matching ordered read1/read2/barcode lists. '

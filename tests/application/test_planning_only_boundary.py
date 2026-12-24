@@ -107,7 +107,7 @@ class ScriptedPlanningModel:
             steps = wire_steps() if self.steps is None else self.steps
             layout = next(row for row in steps if any(
                 src['source'].get('choice') == 'tl.umap' for src in row['sources']))
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan',steps=steps, retain=[],
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan',steps=steps,
                 products=[dict(name='map',step_id=layout['step_id'],product='dataset',use=[])])))
         if 'dialogue_schema_version' in payload:
             return json.dumps(dict(support='supported',paragraphs=[dict(text='Preparation did not execute science.',kind='limitation',citations=[],comparisons=[])]))

@@ -109,7 +109,7 @@ class ScriptedModel:
             self.output_callback()
         results = {ADOPT: [('matrix','matrix'),('matrix_h5ad','dataset')],
                    IMPORT_FRAGMENTS: [('fragments','fragments')], 'inspect_scATAC': [('inspection','n_cells')]}
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step], retain=[],
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step],
             products=[dict(name=label, step_id=step['step_id'], product=port, use=[])
                       for label,port in results[self.target]])))
 
@@ -395,10 +395,6 @@ def test_interrupted_inspection_cannot_accept_changed_source_on_recovery(local_s
     source, _ = local_source
     service, models, calls, binding = interrupted_inspection_service(source, tmp_path, monkeypatch)
     sessions = service._application.sessions
-    pending = sessions.recover('analysis', 'interrupted')
-    assert pending.turn('interrupted').status == 'run_succeeded'
-    assert pending.turn('interrupted').run_result_sha256 is None
-    assert not sessions.recoverable_outputs(pending, 'interrupted')
     source.write_bytes(b'Source replaced before registered inspection acceptance.\n')
     view = service.recover_turn('analysis', 'interrupted', complete_presentation=True)
     assert view.status == 'failed' and view.revision_id is None, view
@@ -417,13 +413,9 @@ def test_inspection_integrity_failure_survives_interruption_before_facade_presen
     source, _ = local_source
     service, models, calls, binding = interrupted_inspection_service(source, tmp_path, monkeypatch)
     sessions = service._application.sessions
-    pending = sessions.recover('analysis', 'interrupted')
-    assert pending.turn('interrupted').status == 'run_succeeded'
-    assert pending.turn('interrupted').run_result_sha256 is None
-    assert not sessions.recoverable_outputs(pending, 'interrupted')
     source.write_bytes(b'Source replaced before registered inspection acceptance.\n')
     from agent.application.sessions import AnalysisSessions
-    original = AnalysisSessions._record_result
+    original = AnalysisSessions._check_sources
 
     class Interrupted(BaseException):
         pass
@@ -435,7 +427,7 @@ def test_inspection_integrity_failure_survives_interruption_before_facade_presen
             raise Interrupted()
 
     with monkeypatch.context() as stopped:
-        stopped.setattr(AnalysisSessions, '_record_result', interrupt_after_failure)
+        stopped.setattr(AnalysisSessions, '_check_sources', interrupt_after_failure)
         with pytest.raises(Interrupted):
             service.recover_turn('analysis', 'interrupted', complete_presentation=True)
 
@@ -454,10 +446,10 @@ def test_inspection_integrity_failure_survives_interruption_before_facade_presen
 
 
 @pytest.mark.parametrize('public_sessions', [False, True])
-def test_inspection_drift_during_recovery_composition_is_rejected_at_acceptance(
+def test_presentation_does_not_reaccept_the_verified_inspection(
         local_source, tmp_path, monkeypatch, public_sessions):
     source, _ = local_source
-    service, models, calls, _ = interrupted_inspection_service(source, tmp_path, monkeypatch)
+    service, models, calls, binding = interrupted_inspection_service(source, tmp_path, monkeypatch)
     original = service._application._complete
     completions = []
 
@@ -469,21 +461,18 @@ def test_inspection_drift_during_recovery_composition_is_rejected_at_acceptance(
 
     monkeypatch.setattr(service._application, '_complete', changed_during_composition)
     if public_sessions:
-        with pytest.raises(ResourceAdmissionError) as error:
-            service._application.sessions.complete_presentation('analysis', 'interrupted')
-        assert error.value.code == 'LOCAL_RESOURCE_INTEGRITY_INVALID'
+        service._application.sessions.complete_presentation('analysis', 'interrupted')
     else:
         view = service.recover_turn('analysis', 'interrupted', complete_presentation=True)
-        assert view.status == 'failed' and view.revision_id is None, view
-        assert view.error.code == 'LOCAL_RESOURCE_INTEGRITY_INVALID'
+        assert view.status == 'succeeded'
     state = service._application.sessions.load('analysis')
-    assert state.generation == 0 and not state.revisions
-    assert state.turn('interrupted').status == 'failed'
-    assert state.interactions[0].status == 'failed'
+    assert state.generation == 1 and state.results == (state.turn('interrupted'),)
+    with pytest.raises(ResourceAdmissionError):
+        service.resources.validate_binding(binding)
     assert completions == ['SUCCEEDED'] and calls == ['inspect_scATAC'] and len(models) == 1
 
 
-def test_prior_failure_presentation_survives_registered_inspection_recovery_failure(
+def test_report_failure_preserves_verified_inspection_without_requiring_original_file(
         local_source, tmp_path, monkeypatch):
     source, _ = local_source
     service, models = service_for(tmp_path, target='inspect_scATAC')
@@ -501,22 +490,17 @@ def test_prior_failure_presentation_survives_registered_inspection_recovery_fail
         expected_generation=0, registered_input=binding)
     assert view.status == 'finalizing' and view.response.error.code == 'APP_REPORT_FAILED', view
     initial = service._application.sessions.load('analysis')
-    assert initial.turn('inspect').status == 'run_succeeded' and not initial.revisions
+    assert initial.turn('inspect').status == 'run_succeeded' and initial.results == (initial.turn('inspect'),)
     shown = initial.interactions[0].presentation
     assert shown is not None
-    # Older saved failures did not distinguish first acceptance from storage recovery.
-    legacy = replace(initial.turn('inspect'), run_result_sha256=None)
-    service._application.sessions._store._write(replace(initial, turns=(legacy,)))
     monkeypatch.setattr(service_module, '_publish_report', original)
-    source.write_bytes(b'Source changed after immutable failure presentation.\n')
-    with pytest.raises(ResourceAdmissionError) as error:
-        service.recover_turn('analysis', 'inspect', complete_presentation=True)
-    assert error.value.code == 'LOCAL_RESOURCE_INTEGRITY_INVALID'
+    source.unlink()
+    service.recover_turn('analysis', 'inspect', complete_presentation=True)
     state = service._application.sessions.load('analysis')
-    assert state.generation == 0 and not state.revisions and state.turn('inspect').status == 'failed'
-    assert state.interactions[0].presentation == shown
-    assert service.turn('analysis', 'inspect').response == view.response
-    assert len(models) == 1
+    assert state.turn('inspect').outputs == initial.turn('inspect').outputs
+    assert service.evidence('analysis', state.turn('inspect').revision_id,
+                            state.turn('inspect').outputs[0].name).status == 'available'
+    assert service._application.run_store.load(state.turn('inspect').run_id).steps[0].attempt_count == 1
 
 
 def test_inspection_drift_is_preserved_when_application_composition_also_fails(

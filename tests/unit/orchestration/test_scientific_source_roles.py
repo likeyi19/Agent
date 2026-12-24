@@ -121,7 +121,7 @@ def test_retained_groups_share_only_their_verified_locator(registry, monkeypatch
     from dataclasses import asdict, replace
     from types import SimpleNamespace
     from agent.application import scientific_context, turn_context
-    from agent.application.session_state import Interaction, OutputLocator, SessionError
+    from agent.application.session_state import Interaction, OutputLocator
     from agent.application.sessions import AnalysisSessions
 
     binding = source('initial', rep.PT_PREDICT)
@@ -135,24 +135,23 @@ def test_retained_groups_share_only_their_verified_locator(registry, monkeypatch
     snapshot = dict(bases=dict(retained=dict(revision_id='retained', outputs=[asdict(output)])),
                     relations=dict(current='retained'), dialogue=dict(outputs=shown, results=descriptions))
     item = Interaction('request', 'Use the retained prediction.', 'retained', 2, snapshot)
-    state = SimpleNamespace(session_id='s', interactions=(item,), revisions=revisions, scientific_focus={})
+    state = SimpleNamespace(session_id='s', interactions=(item,), results=revisions)
     sessions = AnalysisSessions.__new__(AnalysisSessions)
-    sessions._application = SimpleNamespace(registry=registry)
+    sessions._application = SimpleNamespace(registry=registry, run_store=None)
     sessions.load = lambda _: state
-    monkeypatch.setattr(scientific_context, 'accepted_objects', lambda *_, selected: {output:(binding, (binding,))})
-
-    def describe(*args, legacy_lineage):
-        legacy_lineage.update({row['handle']: [] for row in descriptions})
-        return descriptions
-
-    monkeypatch.setattr(turn_context, 'result_descriptions', describe)
+    from agent.orchestration import prior_outputs
+    monkeypatch.setattr(prior_outputs, 'bindings_for_outputs',
+                        lambda *_, **kw: [(output, (binding,))])
+    monkeypatch.setattr(turn_context, 'result_steps', lambda *_: {})
+    monkeypatch.setattr(turn_context, 'result_descriptions', lambda *_, **kw: descriptions)
     active, _ = sessions.execution_context_for_interaction('s', 'request', admitted=dict(
         operation='plan', context='current', input_results=['g0','g1']))
     assert [i.binding for i in active.items if i.selected] == [binding]
     assert [tuple(r['reusable_inputs']) for r in active.results] == [('ctx.0',), ('ctx.0',)]
-    with pytest.raises(SessionError, match='differ'):
-        sessions.planning_context_for_interaction('s', 'request', selected_outputs=(
-            output, replace(output, accepted_step_sha256='9'*64)))
+    shown[-1]['accepted_step_sha256'] = '9'*64
+    from agent.application.turn_decisions import IntentError
+    with pytest.raises(IntentError):
+        turn_context.result_groups(snapshot, state)
 
 
 @pytest.mark.parametrize('prediction,evaluation', [
@@ -176,8 +175,7 @@ def test_displaced_proposal_is_resolved_before_freezing(registry, monkeypatch, p
     proposed = candidate(tool, predictions='ctx.1', **refs)
     sessions = NS(_application=NS(registry=registry, run_store=object()))
     view = scientific_context.ScientificContext(sessions, NS(submission={}), offered.items,
-                                                dict(context='current'), (), {}, {})
-    monkeypatch.setattr(scientific_context, 'role_for', lambda *_:'dataset')
+                                                dict(context='current'), (), {})
     monkeypatch.setattr(result_reading, 'accepted_parent_source',
                         lambda store, reg, ref:dict(path='original', sha256='a'*64) if ref.binding==recent else None)
     monkeypatch.setattr(source_observations, 'existing_object',
@@ -228,8 +226,7 @@ def test_ambiguous_proposal_keeps_only_independent_operands(registry, monkeypatc
     proposal = candidate(rep.PROJECT, predictions='ctx.0', reference='ctx.2')
     sessions = NS(_application=NS(registry=registry, run_store=object()))
     view = scientific_context.ScientificContext(sessions, NS(submission={}), active.items,
-                                                dict(context='current'), (), {}, {})
-    monkeypatch.setattr(scientific_context, 'role_for', lambda *_:'dataset')
+                                                dict(context='current'), (), {})
     monkeypatch.setattr(prior_outputs, 'validate_binding', lambda *a, **kw:None)
     offers = []
     answer = None
@@ -279,7 +276,7 @@ def test_neutral_attachment_is_an_offer_without_measured_lineage(registry, tmp_p
                   source_path=str(path), input_type='attachment', label='neutral')
     sessions = NS(_application=NS(registry=registry, run_store=object()))
     view = scientific_context.ScientificContext(sessions, NS(submission=dict(attachments=[member])),
-                                               (), dict(context='current'), (member,), {}, {})
+                                               (), dict(context='current'), (member,), {})
     tool = registry.get(rep.PROJECT)
     port = next(p for p in tool.semantic_planning.consumer_ports if p.name == 'reference')
     prediction = PriorOutputRef(source('selected', rep.PT_PREDICT), 'analysis_path')

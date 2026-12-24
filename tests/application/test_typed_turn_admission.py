@@ -79,8 +79,8 @@ def test_same_typed_execute_is_admitted_without_reclassifying_language(app, monk
     assert admitted == dict(kind='execute', operation='plan', tool='inspect_scATAC', revision_id=None,
         request_id='turn-' + digest(dict(session='session', turn='first')), inputs=inputs)
     assert interaction.base_revision_id is None and interaction.base_generation == 0
-    assert interaction.snapshot['relations'] == {} and interaction.snapshot['bases'] == {}
-    assert interaction.snapshot['dialogue']['outputs'] == ()
+    assert interaction.snapshot['relations'] == {} and 'bases' not in interaction.snapshot
+    assert interaction.snapshot['dialogue']['turn_count'] == 0 and 'outputs' not in interaction.snapshot['dialogue']
     state = app.sessions.load('session')
     assert state.generation == 0 and state.active_revision_id is None
     assert not state.revisions and not state.turns and not reached and not forbidden_calls

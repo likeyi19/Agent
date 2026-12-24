@@ -122,7 +122,7 @@ def _bindings(state, app, selected):
     origin = next(i for i in state.interactions if i.turn_id == selected['origin_turn_id'])
     groups = result_groups(origin.snapshot, state)
     for target in selected['targets']:
-        revision = next(r for r in state.revisions if r.revision_id == target['revision_id'])
+        revision = next(r for r in state.results if r.revision_id == target['revision_id'])
         # The canonical discussion alias may be a summary or a sidecar. Offer
         # reusable ports from that exact captured group to ordinary planning.
         members = next(g['members'] for g in groups if any(

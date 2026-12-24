@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 from agent.schemas.orchestration import freeze_json_mapping, _serialize
@@ -45,7 +45,7 @@ PRESENTATION_USES = ('visualization_labels', 'visualization_coordinates', 'compa
 
 @dataclass(frozen=True)
 class OutputSelection:
-    """Explicit result member to retain; never an executable plan input."""
+    """Requested result title and presentation roles; never an executable plan input."""
     name: str
     step_id: str
     output_key: str
@@ -88,27 +88,6 @@ class OutputLocator:
 
 
 @dataclass(frozen=True)
-class AnalysisRevision:
-    revision_id: str
-    parent_revision_id: str | None
-    turn_id: str
-    request_id: str
-    run_id: str
-    run_result_sha256: str
-    outputs: tuple[OutputLocator, ...]
-
-    def __post_init__(self):
-        for value in (self.revision_id, self.turn_id, self.request_id, self.run_id):
-            text(value)
-        if self.parent_revision_id is not None:
-            text(self.parent_revision_id)
-        sha(self.run_result_sha256)
-        _unique(self.outputs, OutputLocator, 'name')
-        if not self.outputs:
-            raise SessionError('Revision requires explicit outputs.')
-
-
-@dataclass(frozen=True)
 class CompletionFile:
     path: str
     sha256: str
@@ -131,8 +110,11 @@ class SessionTurn:
     revision_id: str | None = None
     run_result_sha256: str | None = None
     completion_files: tuple[CompletionFile, ...] = ()
-    retained_outputs: tuple[OutputLocator, ...] = ()
-    published_selections: tuple[OutputSelection, ...] = ()
+    outputs: tuple[OutputLocator, ...] = ()
+
+    @property
+    def parent_revision_id(self):
+        return self.base_revision_id
 
     def __post_init__(self):
         text(self.turn_id)
@@ -144,19 +126,16 @@ class SessionTurn:
             if value is not None:
                 sha(value)
         _unique(self.selections, OutputSelection, 'name')
-        _unique(self.published_selections, OutputSelection, 'name')
-        if self.published_selections and self.status not in {'ready', 'activated', 'stale'}:
-            raise SessionError('Published selections require recorded application completion.')
         _unique(self.completion_files, CompletionFile, 'path')
-        _unique(self.retained_outputs, OutputLocator, 'name')
-        if {o.name for o in self.retained_outputs} & {o.name for o in self.selections}:
-            raise SessionError('Overlapping new and retained active outputs.')
+        _unique(self.outputs, OutputLocator, 'name')
+        if self.outputs and (not self.revision_id or not self.run_result_sha256):
+            raise SessionError('Missing result identity.')
         if self.status not in {'started', 'linked', 'run_succeeded', 'ready', 'activated',
                                'stale', 'failed', 'cancelled', 'planned', 'clarification'}:
             raise SessionError('Unknown turn status.')
         if self.request_id is None:
             if (self.request_sha256 is not None or self.run_id is not None or self.selections
-                    or self.completion_files or self.retained_outputs or self.published_selections
+                    or self.completion_files or self.outputs
                     or self.run_result_sha256 is not None
                     or self.status not in {'activated', 'clarification', 'failed', 'cancelled'}
                     or (self.status != 'activated' and self.revision_id is not None)):
@@ -174,28 +153,11 @@ class SessionTurn:
             if self.status in {'ready', 'activated', 'stale'}:
                 if self.run_result_sha256 is None or not self.completion_files:
                     raise SessionError('Activation requires recorded application completion.')
-            elif (self.completion_files or self.revision_id is not None
-                  or self.run_result_sha256 is not None and self.status != 'run_succeeded'):
+            elif self.completion_files or (self.status not in {'run_succeeded', 'failed', 'cancelled'}
+                    and (self.run_result_sha256 or self.revision_id)):
                 raise SessionError('Premature completion data.')
-        if self.status in {'activated', 'stale'} and self.revision_id is None:
-            raise SessionError('Completed activation decision requires a revision.')
-        if self.status == 'ready' and self.revision_id is not None:
-            raise SessionError('Ready turn cannot already have a revision.')
-
-
-@dataclass(frozen=True)
-class Navigation:
-    turn_id: str
-    from_revision_id: str | None
-    to_revision_id: str
-    generation: int
-
-    def __post_init__(self):
-        text(self.turn_id)
-        text(self.to_revision_id)
-        if self.from_revision_id is not None:
-            text(self.from_revision_id)
-        natural(self.generation)
+            if bool(self.outputs) != bool(self.revision_id):
+                raise SessionError('Invalid result link.')
 
 
 def _unique(values, cls, key):
@@ -348,93 +310,49 @@ class Interaction:
 @dataclass(frozen=True)
 class AnalysisSession:
     session_id: str
-    schema_version: int = 1
+    schema_version: int = 2
     active_revision_id: str | None = None
     generation: int = 0
-    revisions: tuple[AnalysisRevision, ...] = ()
     turns: tuple[SessionTurn, ...] = ()
-    navigation: tuple[Navigation, ...] = ()
     interactions: tuple[Interaction, ...] = ()
-    scientific_focus: Mapping = field(default_factory=dict)
+
+    @property
+    def results(self):
+        """Runs with independently verified products, in reservation order."""
+        return tuple(turn for turn in self.turns if turn.outputs)
+
+    @property
+    def revisions(self):
+        """Public v1 history spelling for the same records."""
+        return self.results
 
     def __post_init__(self):
         text(self.session_id)
-        if type(self.schema_version) is not int or self.schema_version != 1:
+        if type(self.schema_version) is not int or self.schema_version != 2:
             raise SessionError('Unsupported session schema.')
         natural(self.generation)
-        from agent.schemas.prior_output import PriorOutputBinding
-        focus = freeze_json_mapping(self.scientific_focus, 'scientific_focus')
-        for references in focus.values():
-            if not isinstance(references, tuple) or not references:
-                raise SessionError('Invalid scientific focus role.')
-            for reference in references:
-                fields = set(reference)
-                if fields & {'field', 'axis'}:
-                    text(reference.get('field'))
-                    if reference.get('axis') not in ('obs', 'var'):
-                        raise SessionError('Invalid scientific field axis.')
-                    fields -= {'field','axis'}
-                if fields == {'resource_id', 'record_sha256'}:
-                    text(reference['resource_id'])
-                    sha(reference['record_sha256'])
-                elif fields == {'accepted'}:
-                    PriorOutputBinding(**reference['accepted'])
-                else:
-                    raise SessionError('Invalid scientific focus reference.')
-        object.__setattr__(self, 'scientific_focus', focus)
-        _unique(self.revisions, AnalysisRevision, 'revision_id')
         _unique(self.turns, SessionTurn, 'turn_id')
-        _unique(self.navigation, Navigation, 'turn_id')
         _unique(self.interactions, Interaction, 'turn_id')
-        revisions = {}
-        turns = {t.turn_id: t for t in self.turns}
         requests = [t.request_id for t in self.turns if t.request_id is not None]
         if len(requests) != len(set(requests)):
             raise SessionError('Request belongs to multiple session turns.')
-        for r in self.revisions:
-            if r.revision_id != digest({'session_id': self.session_id, 'turn_id': r.turn_id}):
-                raise SessionError('Revision identity does not match its originating turn.')
-            if r.parent_revision_id is not None and r.parent_revision_id not in revisions:
-                raise SessionError('Unknown or nonhistorical revision parent.')
-            t = turns.get(r.turn_id)
-            selections = () if t is None else t.published_selections or t.selections
-            if (t is None or t.status not in {'activated', 'stale'} or t.revision_id != r.revision_id
-                    or t.request_id != r.request_id or t.run_id != r.run_id
-                    or t.base_revision_id != r.parent_revision_id
-                    or t.run_result_sha256 != r.run_result_sha256
-                    or tuple((o.name, o.step_id, o.output_key) for o in r.outputs[:len(selections)])
-                    != tuple((s.name, s.step_id, s.output_key) for s in selections)
-                    or any(o.run_id != r.run_id for o in r.outputs[:len(selections)])
-                    or r.outputs[len(selections):] != t.retained_outputs):
-                raise SessionError('Revision/turn binding mismatch.')
-            revisions[r.revision_id] = r
-        for t in self.turns:
-            if t.retained_outputs:
-                parent = revisions.get(t.base_revision_id)
-                if parent is None or any(o not in parent.outputs for o in t.retained_outputs):
-                    raise SessionError('Retained output was not in the captured base revision.')
-        active = None
-        history = [None]
-        for i, event in enumerate(self.navigation, 1):
-            t = turns.get(event.turn_id)
-            if (event.generation != i or event.from_revision_id != active
-                    or event.to_revision_id not in revisions or t is None
-                    or t.status != 'activated' or t.revision_id != event.to_revision_id
-                    or t.base_generation != i - 1 or t.base_revision_id != active):
-                raise SessionError('Invalid navigation history.')
-            active = event.to_revision_id
-            history.append(active)
-        if self.generation != len(self.navigation) or self.active_revision_id != active:
-            raise SessionError('Active pointer/generation does not match history.')
-        activated = {e.turn_id for e in self.navigation}
-        for t in self.turns:
-            if (t.base_generation > self.generation or history[t.base_generation] != t.base_revision_id
-                    or (t.status == 'activated') != (t.turn_id in activated)
-                    or (t.revision_id is not None and t.revision_id not in revisions)):
-                raise SessionError('Invalid turn base or outcome.')
+        results = {t.revision_id: t for t in self.results}
+        producers = {turn.run_id: turn.outputs for turn in results.values()}
+        if self.active_revision_id is not None and self.active_revision_id not in results:
+            raise SessionError('Unknown conversation reference.')
+        for turn in self.turns:
+            if turn.base_generation > self.generation or (
+                    turn.base_revision_id is not None and turn.base_revision_id not in results):
+                raise SessionError('Unknown submission context.')
+            if turn.outputs and turn.revision_id != digest({'session_id': self.session_id, 'turn_id': turn.turn_id}):
+                raise SessionError('Result identity does not match its originating request.')
+            if any(o.run_id != turn.run_id and o not in producers.get(o.run_id, ()) for o in turn.outputs):
+                raise SessionError('Unknown Session result origin.')
+        if self.generation != sum(t.status == 'activated' for t in self.turns):
+            raise SessionError('Invalid session generation.')
         for interaction_index, interaction in enumerate(self.interactions):
             if (interaction.base_generation > self.generation
-                    or history[interaction.base_generation] != interaction.base_revision_id):
+                    or interaction.base_revision_id is not None and interaction.base_revision_id not in results):
                 raise SessionError('Invalid captured interaction base.')
             captured = _serialize(interaction.snapshot)
             captured.pop('scientific_focus', None)
@@ -449,24 +367,13 @@ class AnalysisSession:
                 from .resource_continuation import catalog
                 if catalog(tuple(ScientificInputSet(**row) for row in resources['catalog'])) != resources['catalog']:
                     raise SessionError('Invalid recaptured scientific resource catalog.')
-            if set(captured) not in ({'relations', 'bases'}, {'relations', 'bases', 'dialogue'},
-                                     {'relations', 'bases', 'dialogue', 'prerequisite'},
-                                     {'relations', 'bases', 'dialogue', 'preparation'},
-                                     {'relations','bases','dialogue','prerequisite','preparation'}):
+            if 'relations' not in captured or set(captured) - {'relations', 'bases', 'dialogue', 'prerequisite', 'preparation'}:
                 raise SessionError('Invalid interaction snapshot.')
             if 'preparation' in captured and 'prerequisite' in captured and not captured['prerequisite'].get('native_failure'):
                 raise SessionError('Dual question capture requires the existing failed-native authority.')
-            expected = {} if interaction.base_revision_id is None else {'current': interaction.base_revision_id}
-            parent = None if interaction.base_revision_id is None else revisions[interaction.base_revision_id].parent_revision_id
-            if parent is not None: expected['parent'] = parent
-            previous = next((e.from_revision_id for e in reversed(self.navigation[:interaction.base_generation])
-                             if e.to_revision_id != e.from_revision_id), None)
-            if previous is not None: expected['previous_active'] = previous
-            if captured['relations'] != expected or set(captured['bases']) != set(expected.values()):
-                raise SessionError('Interaction revision relations changed.')
-            for rid, base in captured['bases'].items():
-                if base.get('revision_id') != rid or base.get('outputs') != [asdict(o) for o in revisions[rid].outputs]:
-                    raise SessionError('Interaction outputs differ from captured revisions.')
+            if (captured['relations'].get('current') != interaction.base_revision_id
+                    or not set(captured['relations'].values()) <= results.keys()):
+                raise SessionError('Unknown conversation result.')
             if 'dialogue' in captured:
                 from .scientific_dialogue import validate_capture
                 validate_capture(self, interaction, self.interactions[:interaction_index])
@@ -478,12 +385,11 @@ class AnalysisSession:
             if failure is not None:
                 origin_id = interaction.prerequisite['origin_turn_id']
                 attempted = next((t for t in self.turns if t.turn_id == origin_id), None)
-                if (attempted is None or attempted.status != 'failed' or attempted.run_id != failure['run_id']
-                        or attempted.revision_id is not None):
+                if (attempted is None or attempted.status != 'failed' or attempted.run_id != failure['run_id']):
                     raise SessionError('Native prerequisite requires its truthful failed scientific turn.')
             edit = (interaction.admitted or {}).get('result_edit')
             if edit is not None:
-                source = revisions.get(edit['revision_id'])
+                source = results.get(edit['revision_id'])
                 if (source is None or edit['run_id'] != source.run_id
                         or edit['run_result_sha256'] != source.run_result_sha256):
                     raise SessionError('Parameter edit accepted-run anchor changed.')
@@ -492,23 +398,17 @@ class AnalysisSession:
         # MappingProxyType in frozen interaction payloads is not deepcopyable.
         from dataclasses import fields
         value = {f.name: tuple(asdict(v) for v in getattr(self, f.name))
-                 if f.name in {'revisions', 'turns', 'navigation'} else getattr(self, f.name)
-                 for f in fields(self) if f.name not in {'interactions','scientific_focus'}}
-        if self.scientific_focus:
-            value['scientific_focus'] = _serialize(self.scientific_focus)
+                 if f.name == 'turns' else getattr(self, f.name)
+                 for f in fields(self) if f.name != 'interactions'}
         if self.interactions:
             value['interactions'] = tuple({f.name: _serialize(getattr(i, f.name)) for f in fields(i)
                 if (f.name != 'failed_attempts' or i.failed_attempts)
                 and (f.name not in {'guidance_candidates', 'submission', 'presentation', 'prerequisite', 'preparation', 'language', 'language_source', 'cluster_review'}
                      or getattr(i, f.name) is not None)} for i in self.interactions)
         for turn in value['turns']:
-            for selection in (*turn['selections'], *turn['published_selections']):
+            for selection in turn['selections']:
                 if selection['use'] is None:
                     del selection['use']
-            if not turn['published_selections']:
-                del turn['published_selections']
-            if not turn['retained_outputs']:
-                del turn['retained_outputs']
         return value
 
     def turn(self, turn_id):
@@ -526,11 +426,6 @@ class AnalysisSession:
             if model is cls and type(data) is dict:
                 data = dict(data)
                 data.setdefault('interactions', [])
-                data.setdefault('scientific_focus', {})
-            if model is SessionTurn and type(data) is dict:
-                data = dict(data)
-                data.setdefault('retained_outputs', [])
-                data.setdefault('published_selections', [])
             if model is Interaction and type(data) is dict:
                 data = dict(data)
                 data.setdefault('failed_attempts', [])
@@ -547,12 +442,49 @@ class AnalysisSession:
                     raise SessionError('Invalid session record array.')
                 data[key] = tuple(decode(child, v, nested) for v in data[key])
             return model(**data)
+        if type(value.get('schema_version')) is int and value['schema_version'] == 1:
+            value = _read_v1(value)
         return decode(cls, value, {
-            'revisions': (AnalysisRevision, {'outputs': (OutputLocator, None)}),
             'turns': (SessionTurn, {'selections': (OutputSelection, None),
                                     'completion_files': (CompletionFile, None),
-                                    'published_selections': (OutputSelection, None),
-                                    'retained_outputs': (OutputLocator, None)}),
-            'navigation': (Navigation, None),
+                                    'outputs': (OutputLocator, None)}),
             'interactions': (Interaction, None),
         })
+
+
+def _read_v1(record):
+    """Read old grouping links once. Preserve aliases used by saved answers and URLs."""
+    value = dict(record, schema_version=2, turns=[dict(t, outputs=[]) for t in record['turns']])
+    value.pop('scientific_focus', None)
+    turns = {t['turn_id']: t for t in value['turns']}
+    history = {}
+    for group in value.pop('revisions'):
+        turn = turns[group['turn_id']]
+        rid = group['revision_id']
+        parent = group['parent_revision_id']
+        requested = turn.get('published_selections') or turn['selections']
+        outputs = group['outputs']
+        inherited = outputs[len(requested):]
+        if (turn['status'] not in ('activated','stale') or not outputs or rid in history
+                or parent != turn['base_revision_id'] or parent is not None and parent not in history
+                or any(turn[k] != group[k] for k in ('request_id','run_id','revision_id','run_result_sha256'))
+                or [(o['name'], o['step_id'], o['output_key'], o['run_id']) for o in outputs[:len(requested)]]
+                != [(s['name'], s['step_id'], s['output_key'], turn['run_id']) for s in requested]
+                or inherited != turn.get('retained_outputs', [])
+                or any(o not in history.get(parent, ()) for o in inherited)):
+            raise SessionError('Invalid historical result links.')
+        history[rid] = turn['outputs'] = outputs
+    previous = None
+    for index, event in enumerate(value.pop('navigation'), 1):
+        turn = turns[event['turn_id']]
+        if (event['generation'] != index or event['from_revision_id'] != previous
+                or turn['revision_id'] != event['to_revision_id'] or turn['base_generation'] != index - 1
+                or turn['status'] != 'activated' or turn['base_revision_id'] != previous):
+            raise SessionError('Invalid historical navigation.')
+        previous = event['to_revision_id']
+    if previous != value['active_revision_id']:
+        raise SessionError('Invalid historical focus.')
+    for turn in turns.values():
+        turn.pop('retained_outputs', None)
+        turn.pop('published_selections', None)
+    return value

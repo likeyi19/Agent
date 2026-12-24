@@ -39,8 +39,7 @@ def tool_spec():
         scientific_delivery=delivery_spec(owner, 'scientific_native_result', h5ad_roles=('subset.h5ad',)),
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND, producer_ports=('dataset',),
             describe=publication.describe, publication_record=publication.publication_record,
-            reuse_result=publication.reuse_result, proof_metadata=publication.proof_metadata,
-            independent_active_publications=True),
+            reuse_result=publication.reuse_result, proof_metadata=publication.proof_metadata),
         result_contract=ResultContract('CellSubsetResult', owner.RESULT_FIELDS, planning_fields={
             'matrix_path': _planning_result('H5AD with selected observations in source order.', bindable=True, artifact=A.RAW_SCATAC),
             'matrix_sha256': _planning_result('Exact subset H5AD digest.', bindable=True, artifact=A.RAW_SCATAC),

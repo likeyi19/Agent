@@ -84,7 +84,7 @@ def test_amended_review_controls_deferral_and_delivery(monkeypatch, enabled):
         admitted=admission, preparation=dict(start, previous='start', amendment=dict(delivery=requested)))
     last = Interaction('choice', 'Use this value', None, 0, {}, admitted=admission, preparation=dict(start, previous='change'))
     state = SimpleNamespace(session_id='s', interactions=(origin, change, last), generation=1,
-        active_revision_id='rev', revisions=(SimpleNamespace(revision_id='rev', outputs=(), run_id='r'),),
+        active_revision_id='rev', results=(SimpleNamespace(revision_id='rev', outputs=(), run_id='r'),),
         turn=lambda _: SimpleNamespace(revision_id='rev'))
     sessions = SimpleNamespace(load=lambda _: state, _interaction_session_id='s')
     task = planning_task(last, state)
@@ -200,7 +200,7 @@ def test_selected_motif_assembly_refusal_becomes_invalid_application_result(tmp_
             if 'turn_schema_version' in value:
                 return json.dumps(dict(turn_schema_version=1,decision=dict(kind='execute_plan',target='run_motifmatchr')))
             if 'semantic_prompt_version' in value:
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],products=[dict(name='Motif matches',product='matches',step_id='motifs',use=[])],steps=[dict(step_id='motifs',tool='run_motifmatchr',sources=[dict(target='dataset',source=dict(kind='input',input='input_path')),dict(target='function_name',source=dict(kind='registered_choice',choice='matchMotifs'))],control_dependencies=[])])))
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',products=[dict(name='Motif matches',product='matches',step_id='motifs',use=[])],steps=[dict(step_id='motifs',tool='run_motifmatchr',sources=[dict(target='dataset',source=dict(kind='input',input='input_path')),dict(target='function_name',source=dict(kind='registered_choice',choice='matchMotifs'))],control_dependencies=[])])))
             return OutcomeModel('Source assembly claims conflict. Scientific execution has not started.').complete(prompt=prompt,response_schema=response_schema)
         def close(self): pass
     registry=build_default_tool_registry(); executor=WithholdScience(registry)

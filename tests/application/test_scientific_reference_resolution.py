@@ -22,7 +22,7 @@ def test_historical_result_and_output_aliases_have_one_exact_source(app, monkeyp
     before = guarded.sessions.load('session')
 
     def choose(prompt):
-        group = next(g for g in prompt['dialogue']['result_groups'] if g['version'] == 1)
+        group = next(g for g in prompt['dialogue']['result_groups'] if g['handle'] == 'g0')
         handle = group['handle'] if selection == 'group' else group['outputs'][1 if selection == 'second_alias' else 0]
         return question(handle)
 
@@ -35,7 +35,7 @@ def test_historical_result_and_output_aliases_have_one_exact_source(app, monkeyp
     assert (after.revisions, after.turns, after.generation) == (before.revisions, before.turns, before.generation)
 
 
-@pytest.mark.parametrize('handle', ['r1', 'g1'])
+@pytest.mark.parametrize('handle', ['r0_1', 'g0_1'])
 def test_exact_offered_independent_result_does_not_require_internal_names(app, monkeypatch, handle):
     accepted(app, 'inspect_scATAC', copies=2)
     guarded = forbid_work(app, monkeypatch)
@@ -106,7 +106,7 @@ def test_answer_and_delivery_resolve_captured_output_aliases_identically(app, mo
     assert result.status == 'answered'
     state = guarded.sessions.load('session')
     interaction = state.interactions[-1]
-    for handle in ('r0', 'r1', 'g0'):
+    for handle in ('r0', 'r0_1', 'g0'):
         output = result_reading._captured_output(guarded.sessions, state, interaction, handle)
         assert output['name'] == interaction.admitted['target']['output_name']
         assert output['accepted_step_sha256'] == interaction.admitted['target']['accepted_step_sha256']

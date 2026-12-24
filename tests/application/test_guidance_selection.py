@@ -68,7 +68,7 @@ def planner_app(app, tmp_path, failure=None):
             class Model:
                 model_id = 'typed-guidance-fixture'
                 def complete(self, *, prompt, response_schema):
-                    return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+                    return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
                         products=[dict(step_id='inspect',product='n_cells',name='cells',use=[])],steps=[
                         dict(step_id='inspect',tool='inspect_scATAC',control_dependencies=[],sources=[
                             dict(target='dataset',source=dict(kind='input',input='input_path'))])])) )
@@ -146,7 +146,7 @@ def test_invalid_selection_fails_before_planner(app,monkeypatch,bad):
     else:
         assert result.status=='clarification',result
         state=app.sessions.load('session')
-        assert state.turns==before.turns and state.revisions==before.revisions
+        assert state.turns==before.turns and state.results==before.revisions
         assert set(app.run_store.root.glob('*.json'))==runs
     assert sum('turn_schema_version' in c for c in model.calls)==1
 
@@ -337,7 +337,7 @@ def test_candidate_sidecar_offers_only_qualified_ports_of_its_captured_group(mon
                     tool=locator.step_id)
     target = dict(captured(summary), subject=None)
     origin = Row(turn_id='offer', snapshot={'dialogue': {'outputs': list(map(captured, revision.outputs))}})
-    state = Row(interactions=[origin], revisions=[revision])
+    state = Row(interactions=[origin], results=[revision])
     selected = dict(origin_turn_id='offer', targets=[target])
     seen = []
     def qualify(locator, store, registry):

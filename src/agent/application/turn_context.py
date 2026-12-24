@@ -1,5 +1,4 @@
 """Metadata-only turn snapshots. Executable trust is checked later by M15.3."""
-from dataclasses import asdict
 from collections.abc import Mapping
 from pathlib import Path
 from agent.schemas.orchestration import _serialize, freeze_json_mapping
@@ -33,10 +32,10 @@ def stored_step(sessions, locator):
     return next(s for s in state.steps if s.step_id == locator.step_id)
 
 
-def result_reference(sessions, state, identity):
+def result_reference(sessions, state, identity, *, step=None):
     """Read a display label from the exact selected Revision and publication."""
     revision_id = identity['revision_id']
-    for number, revision in enumerate(state.revisions, 1):
+    for number, revision in enumerate(state.results, 1):
         if revision.revision_id == revision_id:
             break
     else:
@@ -45,13 +44,13 @@ def result_reference(sessions, state, identity):
                     and o.accepted_step_sha256 == identity['accepted_step_sha256']), None)
     if locator is None:
         return None
-    # Retention copies the exact locator, including its producing Run and step.
-    # Keep the submitted identity intact but attribute the caption to its producer.
-    number, revision = next((n, r) for n, r in enumerate(state.revisions, 1) if locator in r.outputs)
+    if locator.run_id != revision.run_id:  # Historical v1 alias
+        number, revision = next((n, r) for n, r in enumerate(state.results, 1) if r.run_id == locator.run_id)
     from .responses import conversation_language
     label = locator.name
     try:
-        step = stored_step(sessions, locator)
+        if step is None:
+            step = stored_step(sessions, locator)
         spec = sessions._application.registry.get(step.tool_name)
         if any(port.members[0].field_name == locator.output_key for _, port in spec.collection_members(step.result)):
             return dict(revision_id=revision_id, revision_number=number, output_name=locator.name, label=label,
@@ -85,38 +84,113 @@ def result_reference(sessions, state, identity):
 
 
 def result_groups(captured, state):
-    """Group only cooutputs with the same complete captured accepted identity."""
-    revisions = {r.revision_id: r for r in state.revisions}
+    """Stable handles use the immutable reservation and member positions.
+
+    Historical responses keep their original local handles. New interactions
+    only need the boundary of the Session at the time of the decision.
+    """
+    dialogue = captured.get('dialogue', {})
+    legacy = dialogue.get('outputs') if 'turn_count' not in dialogue else None
+    by_id = {r.revision_id: r for r in state.results}
     grouped = {}
-    for item in captured.get('dialogue', {}).get('outputs', ()):
-        revision = revisions[item['revision_id']]
-        locators = [o for o in revision.outputs if o.name == item['output_name']]
-        if len(locators) != 1 or locators[0].accepted_step_sha256 != item['accepted_step_sha256']:
+    if legacy is not None:
+        rows = [(item, next(o for o in by_id[item['revision_id']].outputs if o.name == item['output_name']))
+                for item in legacy]
+    else:
+        rows = []
+        versions = {rid: n for n, rid in enumerate(by_id, 1)}
+        for index, turn in enumerate(state.turns[:dialogue.get('turn_count')]):
+            for pos, output in enumerate(turn.outputs):
+                if output.run_id != turn.run_id:
+                    continue  # v1 alias, already available on its producer
+                rid = turn.revision_id
+                item = dict(handle=f'r{index}' + (f'_{pos}' if pos else ''), revision_id=rid,
+                    output_name=output.name, accepted_step_sha256=output.accepted_step_sha256,
+                    version=versions[rid], relations=[k for k,v in captured.get('relations', {}).items() if v == rid])
+                rows.append((item, output))
+    for item, output in rows:
+        if item['accepted_step_sha256'] != output.accepted_step_sha256:
             raise IntentError('unavailable_context')
-        locator = locators[0]
-        key = (revision.revision_id, locator.run_id, locator.step_id, locator.accepted_step_sha256)
-        if locator.output_key.startswith('dataset_') and locator.output_key.endswith('_path'):
-            key += (locator.output_key,)
-        grouped.setdefault(key, []).append((item, locator))
+        key = (item['revision_id'], output.run_id, output.step_id)
+        if output.output_key.startswith('dataset_') and output.output_key.endswith('_path'):
+            key += (output.output_key,)
+        grouped.setdefault(key, []).append((item, output))
     groups = []
     for members in grouped.values():
-        if len({item['tool'] for item, _ in members}) != 1:
-            raise IntentError('unavailable_context')
-        canonical, _ = min(members, key=lambda pair: (pair[1].name, pair[1].output_key))
-        groups.append(dict(handle=f'g{len(groups)}', members=[item for item, _ in members], canonical=canonical))
+        canonical, locator = min(members, key=lambda pair: (pair[1].name, pair[1].output_key))
+        handle = f'g{len(groups)}' if legacy is not None else 'g' + members[0][0]['handle'][1:]
+        groups.append(dict(handle=handle, members=[item for item, _ in members], canonical=canonical,
+                           locator=locator, outputs=[o for _, o in members]))
     return groups
+
+
+def offered_groups(sessions, state, interaction):
+    """Use this request's offer only for its own interaction."""
+    if getattr(sessions, '_offered_turn', None) == interaction.turn_id:
+        return sessions._offered_groups
+    return result_groups(interaction.snapshot, state)
+
+
+def input_origins(state, groups, files):
+    """Project ordered, direct inputs from recorded argument bindings."""
+    from agent.schemas import StepOutputRef
+    from agent.schemas.prior_output import PriorOutputRef
+    from agent.schemas.orchestration import argument_items
+    from .scientific_context import registered_members
+    products, members = {}, {}
+    for group in groups:
+        for output in group['outputs']:
+            key = output.run_id, output.step_id
+            members[(*key, output.output_key)] = group['handle']
+            if not (output.output_key.startswith('dataset_') and output.output_key.endswith('_path')):
+                products[key] = group['handle']
+    interactions = {i.turn_id: i for i in state.interactions}
+    sources = {}
+    for turn in state.results:
+        origin = interactions.get(turn.turn_id)
+        if origin is None:
+            continue
+        admitted = origin.admitted or {}
+        submission = origin.submission or {}
+        registration = admitted.get('registered_input') or submission.get('registered_input') or {}
+        by_path = {}
+        for m in registered_members(registration):
+            path = m['source_path']
+            # Equal paths alone cannot distinguish separate registrations.
+            by_path[path] = m if path not in by_path else None
+        by_path = {path: files.get(m['resource_id'], dict(label=m['label']))
+                   for path, m in by_path.items() if m is not None}
+        if 'resource_id' in registration:
+            path = submission.get('execution_inputs', {}).get('input_path')
+            if path and registration['resource_id'] in files:
+                by_path[path] = files[registration['resource_id']]
+        sources[turn.run_id] = by_path
+
+    def inputs(run_id, planned):
+        result = []
+        for argument, _, value in argument_items(planned.arguments):
+            if isinstance(value, (StepOutputRef, PriorOutputRef)):
+                parent = (run_id, value.step_id) if isinstance(value, StepOutputRef) else (
+                    value.binding.run_id, value.binding.step_id)
+                handle = members.get((*parent, value.output_key), products.get(parent))
+                if handle:
+                    result.append(dict(argument=argument, result=handle))
+            elif isinstance(value, str) and value in sources.get(run_id, {}):
+                result.append(dict(argument=argument, **sources[run_id][value]))
+        return result
+    return inputs
 
 
 def result_steps(sessions, locators):
     """Load each accepted Run once for the captured set of outputs."""
     from agent.orchestration.verification_authority import _accepted_step
     identities = dict.fromkeys((o.run_id, o.step_id) for o in locators)
-    runs = sessions._validate_locators(locators)
+    runs = sessions._validate_locators(locators, getattr(sessions, '_discovery_runs', None))
     return {(rid, sid): _accepted_step(sessions._application.run_store, rid, sid, state=runs[rid])
             for rid, sid in identities}
 
 
-def result_descriptions(sessions, state, captured, *, legacy_lineage=None, accepted=None):
+def result_descriptions(sessions, state, captured, *, groups, accepted=None, offered=None):
     """One metadata projection for interpretation and planning, never authority.
 
     Accepted metadata and observed field identities describe available inputs.
@@ -126,23 +200,18 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None, accep
     from .dialogue_evidence import _unsafe_fact_value
     from .result_reading import _lineages, observation_choices
     from .structured_parameters import operation_arguments, recorded_native_kwargs
-    from agent.schemas import StepOutputRef
-    from agent.schemas.prior_output import PriorOutputRef
-    groups = result_groups(captured, state)
-    locators = {}
-    for group in groups:
-        item = group['canonical']
-        revision = next(r for r in state.revisions if r.revision_id == item['revision_id'])
-        locator = next(o for o in revision.outputs if o.name == item['output_name'])
-        locators[group['handle']] = locator
+    pending = [g for g in groups if 'details' not in g]
+    if not pending:
+        return [dict(g['details']) for g in groups]
+    locators = {g['handle']:g['locator'] for g in pending}
     if accepted is None:
         accepted = result_steps(sessions, locators.values())
     steps = {handle: accepted[o.run_id, o.step_id][0] for handle, o in locators.items()}
     parameters = scientific_parameters(sessions._application.registry,
                                        dict.fromkeys(step.tool_name for step in steps.values()))
-    result = []
-    for group in groups:
-        item, locator = group['canonical'], locators[group['handle']]
+    inputs = None
+    for group in pending:
+        item, locator = group['canonical'], group['locator']
         step, planned, run = accepted[locator.run_id, locator.step_id]
         spec = sessions._application.registry.get(step.tool_name)
         arguments = operation_arguments(step)
@@ -175,25 +244,10 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None, accep
                 scope = ({'native_function': arguments['function_name']}
                          if spec.native_functions is not None and arguments.get('function_name') else {})
                 values.append(dict(argument=name, value=value, origin=origin, **scope))
-        dependencies = {(locator.run_id, ref.step_id, ref.output_key) for ref in planned.arguments.values()
-                        if isinstance(ref, StepOutputRef)}
-        dependencies.update((ref.binding.run_id, ref.binding.step_id, ref.output_key) for ref in planned.arguments.values()
-                            if isinstance(ref, PriorOutputRef))
-        upstream_steps = {(run_id, step_id) for run_id, step_id, _ in dependencies}
-        derived_from = []
-        previous = []
-        for handle, parent in locators.items():
-            upstream = parent.run_id, parent.step_id
-            if upstream not in upstream_steps:
-                continue
-            previous.append(handle)
-            producer = sessions._application.registry.get(steps[handle].tool_name)
-            if producer.collection_port is None or (*upstream, parent.output_key) in dependencies:
-                derived_from.append(handle)
-        if legacy_lineage is not None:
-            legacy_lineage[group['handle']] = previous
-        revision = next(r for r in state.revisions if r.revision_id == item['revision_id'])
-        names = {m['output_name'] for m in group['members']}
+        if 'derived_from' not in group:
+            if inputs is None:
+                inputs = input_origins(state, offered if offered is not None else groups, {})
+            group['derived_from'] = inputs(locator.run_id, planned)
         from .result_reading import handoff, EVALUATIONS, evaluation_views
         app = sessions._application
         current = accepted[locator.run_id, locator.step_id]
@@ -271,7 +325,7 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None, accep
             manifest = step.verification.artifact_authority['resources']['manifest_identity']
             collections = representation.training_collections(manifest['training'])
         views = evaluation_views(step)
-        result.append(dict(handle=group['handle'], **({'evaluation_views': list(views)} if views else {}), outputs=[m['handle'] for m in group['members']],
+        group['details'] = dict(handle=group['handle'], **({'evaluation_views': list(views)} if views else {}), outputs=[m['handle'] for m in group['members']],
             canonical_output=item['handle'], tool=step.tool_name, version=item['version'],
             relations=list(item['relations']), uses=['reference'],
             result_contract=spec.result_contract.name,
@@ -284,48 +338,37 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None, accep
                 **({'neighbor_graphs': graphs} if graphs else {}),
                 **({'produced_slots': produced} if produced else {}),
                 **({'retained_slots': retained} if retained else {})),
-            available_outputs=sorted({o.output_key for o in revision.outputs if o.name in names}),
+            available_outputs=sorted({o.output_key for o in group['outputs']}),
             **({'collections': collections} if collections else {}),
             parameters=values, **({'observation_choices': observed} if observed else {}),
             **({'collection_member': collection} if collection is not None else {}),
-            derived_from=derived_from))
-    return result
+            derived_from=group['derived_from'])
+    return [dict(g['details']) for g in groups]
 
 
 def revision_results(sessions, state, revision):
-    """Project the existing W1 groups for one exact Revision, without recapture.
-
-    The members remain accepted output locators. This live projection is neither
-    another catalog nor a replacement for an Interaction's captured context.
-    """
-    accepted = result_steps(sessions, revision.outputs)
-    captured = dict(dialogue=dict(outputs=[dict(handle=o.name, revision_id=revision.revision_id,
-        output_name=o.name, accepted_step_sha256=o.accepted_step_sha256,
-        tool=accepted[o.run_id, o.step_id][0].tool_name, version=state.revisions.index(revision) + 1,
-        relations=['current'] if revision.revision_id == state.active_revision_id else [])
-        for o in revision.outputs]))
-    groups = result_groups(captured, state)
-    descriptions = result_descriptions(sessions, state, captured, accepted=accepted)
+    """Read one Run's results with the same identities as discovery."""
+    captured = dict(relations={'current':state.active_revision_id})
+    offered = result_groups(captured, state)
+    groups = [g for g in offered if g['canonical']['revision_id'] == revision.revision_id]
+    descriptions = result_descriptions(sessions, state, captured, groups=groups, offered=offered)
     return tuple(dict(description, canonical=group['canonical'], members=group['members'])
                  for group, description in zip(groups, descriptions))
 
 
 def snapshot(sessions, state):
-    revisions = {r.revision_id:r for r in state.revisions}
-    current = revisions.get(state.active_revision_id)
-    if current is None:
-        if state.active_revision_id is not None: raise IntentError('unavailable_context')
-        return dict(relations={}, bases={})
-    relations = {'current':current.revision_id}
-    if current.parent_revision_id is not None: relations['parent'] = current.parent_revision_id
-    previous = next((e.from_revision_id for e in reversed(state.navigation)
-                     if e.to_revision_id != e.from_revision_id), None)
-    if previous is not None: relations['previous_active'] = previous
-    bases = {}
-    for rid in dict.fromkeys(relations.values()):
-        revision = revisions[rid]
-        bases[rid] = dict(revision_id=rid, outputs=[asdict(o) for o in revision.outputs])
-    return dict(relations=relations, bases=bases)
+    relations = {}
+    if state.active_revision_id:
+        relations['current'] = state.active_revision_id
+        current = next(r for r in state.results if r.revision_id == state.active_revision_id)
+        if current.base_revision_id:
+            relations['parent'] = current.base_revision_id
+        if current.base_generation:
+            previous = next((t.base_revision_id for t in reversed(state.turns)
+                             if t.status == 'activated' and t.base_generation == state.generation - 1), None)
+            if previous:
+                relations['previous_active'] = previous
+    return dict(relations=relations)
 
 
 def public_context(captured):
@@ -336,7 +379,7 @@ def public_context(captured):
 
 def fragment_declaration_quote(state, run_id, *, source_sha256=None):
     """Project original words from one accepted task's exact declared source."""
-    turns = [turn for turn in state.turns if turn.run_id == run_id and turn.status == 'activated']
+    turns = [turn for turn in state.results if turn.run_id == run_id]
     if len(turns) != 1:
         return None
     interactions = {item.turn_id: item for item in state.interactions}

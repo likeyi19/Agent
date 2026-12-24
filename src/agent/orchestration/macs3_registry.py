@@ -41,7 +41,7 @@ def tool_spec():
             for k in owner.RESULT_FIELDS if k.endswith(('_path','_sha256'))}),
         durable_hooks=DurableToolHooks(owner.execute,owner.recover),exception_classifier=classify,recovery_policy_version=owner.POLICY,
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND,producer_ports=('peaks',),describe=owner.describe,
-            publication_record=owner.publication_record,reuse_result=owner.reuse_result,proof_metadata=owner.proof_metadata,independent_active_publications=True),
+            publication_record=owner.publication_record,reuse_result=owner.reuse_result,proof_metadata=owner.proof_metadata),
         planning=_tool_planning(PlanningToolRole.OPERATION,'Discover experimental accessible peaks with native MACS3 from the selected SnapATAC2 fragment-backed H5AD.',
             'Pool the selected fragment-backed H5AD population without a clustering prerequisite.',
             'SnapATAC2 exports its native paired fragments. MACS3 uses FRAG --max-count 1 with no second Tn5 shift. Bind any explicit effective genome size and its optional basis. Preparation determines whether a documented assembly-specific approximation applies or a value is needed. Peak q-values are not differential accessibility.',

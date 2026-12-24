@@ -233,7 +233,7 @@ class TaskPlanner(LLMPlanner):
         class Model:
             model_id = 'fixture/candidate'
             def complete(self, **kwargs):
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, retain=[],
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps,
                     products=[dict(name='dataset', step_id=steps[-1]['step_id'], product='dataset', use=[])])))
         super().__init__(Model())
 
@@ -354,7 +354,7 @@ def test_llm_planner_recovery_path_resolves_inputs_before_reservation(inputs):
         def complete(self,*,prompt,response_schema):
             data=json.loads(prompt)
             if 'semantic_prompt_version' in data:
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
                     products=[dict(name='dataset',step_id='matrix',product='dataset',use=[])],steps=[
                     dict(step_id='import',tool='run_snapatac2',sources=[
                         dict(target='function_name',source=dict(kind='registered_choice',choice='pp.import_fragments')),

@@ -42,10 +42,14 @@ class Replay:
         self.calls.append(value)
         if 'turn_schema_version' in value:
             decision = dict(kind='execute_plan', target=self.tool, context='none')
-            if self.tool == TRAIN or self.use_dataset:
+            if self.tool == TRAIN:
                 decision['roles'] = [dict(tool=self.tool, port='dataset', source='source.0')]
             if self.tool == EMBED:
-                decision['context'] = 'current'
+                d = value['dialogue']
+                files = d.get('current_turn_sources') or [row['source'] for row in d.get('session_files', ())
+                                                        if row['label']=='SCI-1 original H5AD']
+                decision.update(context='current', input_files=files,
+                    input_results=[g['handle'] for g in d['result_groups'] if g['tool']==TRAIN][:1])
             response = dict(turn_schema_version=1, decision=decision)
             if 'language' in response_schema['properties']:
                 response['language'] = 'zh' if self.tool == EMBED else 'en'
@@ -53,12 +57,12 @@ class Replay:
         if 'semantic_prompt_version' in value:
             sources = []
             if self.tool == TRAIN or self.use_dataset:
-                sources.append(request_source('dataset', 'input_path'))
+                sources.append(request_source('dataset', 'input_path' if self.tool == TRAIN else 'source.0'))
             if self.tool == EMBED and self.use_model:
                 sources.append(dict(target='model', source=dict(kind='context', handle='ctx.0')))
             step = dict(step_id='model_step', tool=self.tool, sources=sources, control_dependencies=[])
             port = value['products'][self.tool]['complete']
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step], retain=[],
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step],
                 products=[dict(step_id=step['step_id'], product=port, name='result', use=[])])))
         if value.get('focus') == 'outcome':
             return OutcomeModel('Controlled fixture outcome.').complete(prompt=prompt, response_schema=response_schema)
@@ -199,8 +203,8 @@ def test_training_reuses_source_and_model(lab, planned_dataset, planned_model):
     app, source, model, resource, executed = lab
     initial = app._application.sessions.load('session')
     training = app._application.run_store.load(initial.revisions[0].run_id).steps[0]
-    assert initial.scientific_focus['dataset'][0]['resource_id'] == source.resource_id
-    assert initial.scientific_focus['model'][0]['accepted']['manifest_sha256'] == training.result['manifest_sha256']
+    assert training.resolved_arguments['input_path'] == source.source_path
+    assert training.result['manifest_sha256']
     model.use_dataset, model.use_model = planned_dataset, planned_model
     result = submit_embedding(app)
     assert result.status == 'failed' and len(executed) == 2, result.to_dict()
@@ -217,7 +221,7 @@ def test_training_reuses_source_and_model(lab, planned_dataset, planned_model):
     assert not {'batch_size','learning_rate','warmup_steps','steps'}.intersection(step)
     assert sum('semantic_prompt_version' in p for p in model.calls)==2
     assert state.active_revision_id == initial.active_revision_id and state.generation == 1
-    assert state.scientific_focus == initial.scientific_focus
+    assert state.results == initial.results
     attempt = app._application.run_store.load(state.turn(result.turn_id).run_id)
     planned, = attempt.plan.steps
     model_refs = [planned.arguments[k] for k in ('trained_model_path','trained_model_sha256')]
@@ -262,7 +266,7 @@ def test_explicit_historical_model_beats_current_model(lab):
     second = confirm_settings(app, second)
     assert second.status == 'succeeded', second.to_dict()
     current = app._application.sessions.load('session')
-    assert current.scientific_focus['model'][0]['accepted']['manifest_sha256'] != old_model['manifest_sha256']
+    assert app._application.run_store.load(current.results[-1].run_id).steps[0].result['manifest_sha256'] != old_model['manifest_sha256']
     provider.tool, provider.use_dataset, provider.use_model = EMBED, False, False
     result = app.submit_turn('session','historical','Use the first fine-tuned model with the original dataset.',
         expected_generation=2, selected_results=[dict(revision_id=historical.revision_id,
@@ -272,7 +276,7 @@ def test_explicit_historical_model_beats_current_model(lab):
     assert executed[-1]['args']['input_path'] == source.source_path
     after = app._application.sessions.load('session')
     assert after.active_revision_id == second.revision_id
-    assert after.scientific_focus['model'][0]['accepted']['manifest_sha256'] == old_model['manifest_sha256']
+    assert after.results == current.results
     assert len(after.revisions) == 2
     provider.use_model = True
     continuation = app.submit_turn('session', 'continue-historical', 'Use this model again.', expected_generation=2)
@@ -312,78 +316,6 @@ def test_current_source_remains_available_beyond_interpreter_offer_limit(lab, tm
     assert result.status == 'failed' and len(executed) == 2, result.to_dict()
     _, interaction, requirements = state_and_question(app, result)
     assert not requirements
-    assert len(interaction.submission['scientific_source_inventory']) == 18
+    assert 'scientific_source_inventory' not in interaction.submission
+    assert len([v for v in provider.calls if 'turn_schema_version' in v][-1]['dialogue']['session_files']) == 18
     assert executed[-1]['args']['input_path'] == source.source_path
-
-
-@pytest.mark.parametrize(('ancestor_run', 'ancestor_function', 'advance'), [
-    ('current', 'tl.paga', True),
-    ('current', 'pl.paga', False),
-    ('historical', 'tl.paga', False),
-])
-def test_plot_focus_only_advances_with_new_science_in_the_same_run(monkeypatch, ancestor_run,
-                                                                  ancestor_function, advance):
-    from types import SimpleNamespace as View
-    from agent.application import scientific_context
-    from agent.orchestration.registry import build_default_tool_registry
-
-    def binding(run, step, port):
-        return View(run_id=run, step_id=step, source_port=port, tool_name='run_scanpy',
-                    to_dict=lambda: dict(run_id=run, step_id=step, source_port=port))
-
-    dataset, manifest = (binding('current', 'plot', port) for port in ('dataset', 'matrix'))
-    dependency = binding(ancestor_run, 'parent', 'dataset')
-    output, revision = View(run_id='current'), View(run_id='current', turn_id='turn')
-    result = dict(contract_version='native-scanpy-matrix.v1', function_name='scanpy.pl.paga',
-                  matrix_path='result.h5ad', result_slots=['uns.paga'])
-    plot = View(step_id='plot', tool_name='run_scanpy', result=result,
-                resolved_arguments={'function_name': 'pl.paga'})
-    parent = View(step_id='parent', tool_name='run_scanpy', attempt_count=1,
-                  resolved_arguments={'function_name': ancestor_function})
-    run = View(steps=[parent, plot], plan=View(steps=[
-        View(step_id='parent', depends_on=(), arguments={}, tool_name='run_scanpy'),
-        View(step_id='plot', depends_on=('parent',), arguments={}, tool_name='run_scanpy')]))
-    sessions = View(_application=View(registry=build_default_tool_registry(), run_store=View(load=lambda _: run)))
-    previous = [scientific_context.accepted(dependency)]
-    state = View(interactions=[], scientific_focus={'dataset': previous})
-    monkeypatch.setattr(scientific_context, 'accepted_objects',
-                        lambda *_: View(items=lambda: [(output, (manifest, (manifest, dataset, dependency)))]))
-    monkeypatch.setattr(scientific_context, 'role_for', lambda *_: 'dataset')
-    assert scientific_context.revision_focus(sessions, state, revision)['dataset'] == (
-        [scientific_context.accepted(dataset)] if advance else previous)
-
-
-def test_maximal_coordinate_output_does_not_record_an_empty_grouping_role(monkeypatch):
-    from types import SimpleNamespace as View
-    from agent.application import scientific_context
-    from agent.orchestration.registry import build_default_tool_registry
-
-    def binding(step):
-        return View(run_id='run', step_id=step, source_port='dataset', tool_name='run_scanpy',
-                    to_dict=lambda: dict(run_id='run', step_id=step))
-
-    grouping, coordinates = binding('leiden'), binding('umap')
-    registry = build_default_tool_registry()
-    steps = {
-        'leiden': ('tl.leiden', 'obs.leiden', ()),
-        'umap': ('tl.umap', 'obsm.X_umap', ('leiden',)),
-    }
-    run = View(
-        steps=[View(step_id=step, tool_name='run_scanpy', resolved_arguments={'function_name': function},
-                    result=dict(contract_version='native-scanpy-matrix.v1', function_name='scanpy.' + function,
-                                result_slots=[slot], matrix_path=step + '.h5ad'))
-               for step, (function, slot, _) in steps.items()],
-        plan=View(steps=[View(step_id=step, tool_name='run_scanpy', depends_on=dependencies, arguments={})
-                         for step, (_, _, dependencies) in steps.items()]))
-    sessions = View(_application=View(registry=registry, run_store=View(load=lambda _: run)))
-    revision = View(run_id='run', turn_id='turn')
-    state = View(interactions=[], scientific_focus={
-        'dataset': [{'resource_id': 'old'}], 'grouping': [{'resource_id': 'old'}]})
-    publications = [(View(run_id='run'), (item, (item,))) for item in (grouping, coordinates)]
-    monkeypatch.setattr(scientific_context, 'accepted_objects', lambda *_: View(items=lambda: publications))
-    monkeypatch.setattr(scientific_context, 'role_for',
-                        lambda ref, *_: 'grouping' if ref is grouping else 'representation')
-
-    focus = scientific_context.revision_focus(sessions, state, revision)
-    assert focus == {role: [scientific_context.accepted(coordinates)]
-                     for role in ('dataset', 'representation')}

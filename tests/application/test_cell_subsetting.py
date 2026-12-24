@@ -154,10 +154,12 @@ def test_research_accepts_subset_and_resolves_current_and_explicit_sources(tmp_p
                                 context='new' if self.mode == 'upload' else 'current')
                 if self.mode == 'upload':
                     decision['roles'] = [dict(tool=self.target, port='dataset', source='source.0')]
-                if self.target == 'summarize_cell_observations':
-                    result = public['dialogue']['result_groups'][0]
-                    assert {'sample', 'depth'} <= set(result['cell_capabilities']['obs_fields'])
+                else:
+                    dialogue = public['dialogue']
+                    result = (next(r for r in dialogue['result_groups'] if r['handle'] in dialogue['selected_input_results'])
+                              if dialogue.get('selected_input_results') else dialogue['result_groups'][-1])
                     decision['input_results'] = [result['handle']]
+                if self.target == 'summarize_cell_observations':
                     decision['retain_parameters'] = [
                         dict(result=result['handle'], argument='obs.' + field,
                              consumer_tool=self.target, consumer_argument=argument)
@@ -166,9 +168,10 @@ def test_research_accepts_subset_and_resolves_current_and_explicit_sources(tmp_p
             if 'semantic_prompt_version' in public:
                 inputs = [dict(target='dataset', source=dict(kind='input', input='input_path'))] if self.mode == 'upload' else []
                 if self.target == 'summarize_cell_observations':
+                    assert {'sample', 'depth'} <= set(public['research_context']['results'][0]['cell_capabilities']['obs_fields'])
                     inputs.append(dict(target='statistic', source=dict(kind='registered_choice', choice='mean')))
                 step = dict(step_id='subset', tool=self.target, sources=inputs, control_dependencies=[])
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
                 products=[dict(name='cells',step_id='subset',product='statistics' if self.target == 'summarize_cell_observations' else 'dataset',use=[])], steps=[step])))
             raise AssertionError('Prose is outside this test')
 
@@ -244,7 +247,7 @@ def test_research_accepts_subset_and_resolves_current_and_explicit_sources(tmp_p
     assert statistics.resolved_arguments['input_path'] == original_step.result['matrix_path']
     assert (statistics.resolved_arguments['groupby'], statistics.resolved_arguments['value_field']) == ('sample', 'depth')
     after = sessions.load('session')
-    assert after.scientific_focus['dataset'][0]['accepted']['run_id'] == original.run_id
+    assert original in after.results
 
 
 @pytest.mark.parametrize('mode', ['in', 'out'])

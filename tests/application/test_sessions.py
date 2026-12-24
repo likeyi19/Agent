@@ -108,7 +108,7 @@ def test_session_history_navigation_branch_restart(app, monkeypatch):
     forbid_work(app, monkeypatch)
     switched = app.sessions.switch('session', 'back-again', r2, expected_generation=4)
     assert switched.generation == 5
-    assert switched.navigation[-1].from_revision_id == three.active_revision_id
+    assert switched.turn('back-again').base_revision_id == three.active_revision_id
     assert ResearchAgentApplication(app.workspace_root).sessions.load('session') == switched
     assert before == {p: p.read_bytes() for p in before}
     assert app.sessions.switch('session', 'back-again', r2, expected_generation=4) == switched
@@ -128,11 +128,13 @@ def test_generation_aba_and_preserved_stale_revision(app, monkeypatch):
     r1 = execute(app, 'one', 0).active_revision_id
     r2 = execute(app, 'two', 1).active_revision_id
     app.sessions.switch('session', 'back', r1, expected_generation=2)
-    ready(app, 'stale', 3)
+    app.sessions.start_turn('session', 'stale', request('stale'), OUTPUTS, expected_generation=3)
+    app.sessions.link_run('session', 'stale')
+    result = app.run(request('stale'))
     app.sessions.switch('session', 'forward', r2, expected_generation=3)
     app.sessions.switch('session', 'again', r1, expected_generation=4)
     forbid_work(app, monkeypatch)
-    state = app.sessions.recover('session', 'stale')
+    state = app.sessions._record_result('session', 'stale', result)
     assert state.generation == 5 and state.active_revision_id == r1
     assert state.turn('stale').status == 'stale'
     assert state.revisions[-1].parent_revision_id == r1
@@ -156,7 +158,7 @@ app._complete = forbidden
 first = app.sessions.recover('session', 'one')
 assert first.turn('one').status == 'activated'
 assert app.sessions.recover('session', 'one') == first
-assert len(first.revisions) == len(first.navigation) == first.generation == 1
+assert len(first.revisions) == first.generation == 1
 print(first.active_revision_id)
 '''
     completed = subprocess.run([sys.executable, '-c', code, str(app.workspace_root)],
@@ -203,8 +205,8 @@ def test_revision_immutable(app):
     app.sessions.create('session')
     state = execute(app, 'one', 0)
     with pytest.raises(SessionConflictError):
-        app.sessions._store._update('session', lambda s: replace(s, revisions=(
-            replace(s.revisions[0], outputs=(replace(s.revisions[0].outputs[0], accepted_step_sha256='0'*64),)),)))
+        app.sessions._store._update('session', lambda s: replace(s, turns=(
+            replace(s.turns[0], outputs=(replace(s.turns[0].outputs[0], accepted_step_sha256='0'*64),)),)))
     assert app.sessions.load('session') == state
 
 
@@ -221,7 +223,7 @@ def test_corruption_fails_closed(app, mutation):
     else:
         record = value['record']
         if mutation == 'generation': record['generation'] = 3
-        if mutation == 'parent': record['revisions'][0]['parent_revision_id'] = 'missing'
+        if mutation == 'parent': record['turns'][0]['base_revision_id'] = 'missing'
         if mutation == 'unknown': record['extra'] = None
         if mutation == 'version': record['schema_version'] = True
         value['sha256'] = digest(record)
@@ -229,13 +231,13 @@ def test_corruption_fails_closed(app, mutation):
     with pytest.raises(SessionError): app.sessions.load('session')
 
 
-def test_presentation_mutation_prevents_activation(app):
+def test_presentation_mutation_does_not_erase_science(app):
     app.sessions.create('session')
     ready(app, 'one', 0)
     state = app.sessions.load('session')
     Path(state.turn('one').completion_files[0].path).write_text('mutated')
-    with pytest.raises(SessionError): app.sessions.recover('session', 'one')
-    assert app.sessions.load('session') == state
+    assert app.sessions.recover('session', 'one') == state
+    assert state.results[0].outputs[0].name == 'result'
 
 
 def test_missing_linked_run_never_reexecutes(app, monkeypatch):
@@ -328,8 +330,7 @@ def test_presentation_failure_preserves_active_and_can_complete(app, monkeypatch
     assert turn.status == 'run_succeeded' and turn.run_result_sha256 and not turn.completion_files
     assert state.active_revision_id == previous.active_revision_id
     with pytest.raises(SessionError, match='anchor changed'):
-        app.sessions.recoverable_outputs(replace(state, turns=(
-            state.turn('one'), replace(turn, run_result_sha256='0'*64))), 'two')
+        app.sessions._run(replace(turn, run_result_sha256='0'*64))
     with monkeypatch.context() as patch:
         forbid_work(app, patch)
         assert app.sessions.recover('session', 'two') == state
@@ -346,7 +347,7 @@ def test_concurrent_activation_idempotence(app, monkeypatch):
     with ThreadPoolExecutor(2) as pool:
         states = list(pool.map(lambda _: app.sessions.recover('session', 'one'), range(2)))
     assert states[0] == states[1]
-    assert len(states[0].revisions) == len(states[0].navigation) == 1
+    assert len(states[0].revisions) == 1
 
 
 def test_legacy_no_run_outcomes_remain_readable(app, monkeypatch):
@@ -384,7 +385,9 @@ def test_existing_run_wrong_request_rejected(app):
 
 def test_atomic_activation_commit_then_lost_acknowledgement(app, monkeypatch):
     app.sessions.create('session')
-    ready(app, 'one', 0)
+    app.sessions.start_turn('session', 'one', request('one'), OUTPUTS, expected_generation=0)
+    app.sessions.link_run('session', 'one')
+    result = app.run(request('one'))
     store = app.sessions._store
     write = store._write
     def lost(state):
@@ -393,11 +396,11 @@ def test_atomic_activation_commit_then_lost_acknowledgement(app, monkeypatch):
     monkeypatch.setattr(store, '_write', lost)
     sessions = app.sessions
     sessions._store = store
-    with pytest.raises(OSError): sessions.recover('session', 'one')
+    with pytest.raises(OSError): sessions._record_result('session', 'one', result)
     forbid_work(app, monkeypatch)
     state = app.sessions.recover('session', 'one')
     assert state.generation == 1
-    assert len(state.revisions) == len(state.navigation) == 1
+    assert len(state.revisions) == 1
 
 
 @pytest.mark.parametrize('failure', ['execution', 'verification'])
@@ -432,8 +435,8 @@ def test_turn_roundtrip_and_no_authority_payload(app):
     value = json.loads(json.dumps(state.to_dict()))
     assert AnalysisSession.from_dict(value) == state
     assert set(value) == {'schema_version', 'session_id', 'active_revision_id', 'generation',
-                          'revisions', 'turns', 'navigation'}
-    assert set(value['revisions'][0]['outputs'][0]) == {
+                          'turns'}
+    assert set(value['turns'][0]['outputs'][0]) == {
         'name', 'run_id', 'step_id', 'output_key', 'accepted_step_sha256'}
     assert 'artifact_authority' not in json.dumps(value)
     assert 'synthetic-output' not in json.dumps(value)

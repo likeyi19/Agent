@@ -122,8 +122,7 @@ def test_accepted_sequence_continuation_retains_independent_prediction(tmp_path,
         sequence_path=PriorOutputRef(binding,'sequences_path'),sequence_sha256=PriorOutputRef(binding,'sequences_sha256'),
         head='binary',output_dir=str(tmp_path/'second'))
     second=app.sessions.run('sequences','second',AgentRequest('second','Reuse accepted DNA',{}),
-        (OutputSelection('new scores','prediction','manifest_path'),),expected_generation=1,retain=('DNA',),
-        use_active_context=True)
+        (OutputSelection('new scores','prediction','manifest_path'),),expected_generation=1)
     assert second.turn('second').status == 'activated',app.run_store.load('second:run').errors
     assert native == [1,1]
     assert {o.name for o in second.revisions[-1].outputs} == {'new scores','DNA'}

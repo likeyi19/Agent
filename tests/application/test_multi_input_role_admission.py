@@ -64,7 +64,7 @@ class TransferBindingModel:
                       control_dependencies=[])]
         if self.variant == 'repeat_consumer':
             steps.append(deepcopy(steps[0]) | dict(step_id='transfer-again'))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, retain=[],
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps,
             products=[dict(step_id=steps[0]['step_id'], product='annotation', name='annotation', use=[])])))
 
 
@@ -165,7 +165,6 @@ def test_transfer_lineages_and_consumers_reject_substitution(tmp_path, variant):
 
 @pytest.mark.parametrize('roles', [
     ROLES + [ROLES[0]],
-    [ROLES[0], ROLES[1] | dict(source='source.0')],
     [ROLES[0], ROLES[1] | dict(source='source.2')],
     [ROLES[0], ROLES[1] | dict(port='ground_truth_dataset')],
 ])
@@ -176,14 +175,20 @@ def test_transfer_duplicate_conflicting_unselected_and_wrong_roles_are_rejected(
     assert not app._application.sessions.load('session').revisions
 
 
-def test_new_consumption_detects_replaced_registered_source_before_interpretation(tmp_path):
+def test_explicitly_using_one_source_for_two_ports_reaches_scientific_owner(tmp_path):
+    roles = [ROLES[0], ROLES[1] | dict(source='source.0')]
+    app, records, group, executor, _, _ = transfer_binding_harness(tmp_path, roles=roles)
+    app.submit_turn('session', 'transfer', UTTERANCE, expected_generation=0, registered_input=group)
+    assert len(executor.plans) == 1
+    assert str(records[1].source_path) not in str(executor.plans[0])
+
+
+def test_new_consumption_detects_replaced_registered_source_before_execution(tmp_path):
     app, records, group, executor, calls, _ = transfer_binding_harness(tmp_path)
     Path(records[1].source_path).write_bytes(b'replaced after exact source selection')
-    with pytest.raises(ResourceAdmissionError) as rejected:
-        app.submit_turn('session', 'transfer', UTTERANCE, expected_generation=0, registered_input=group)
-    assert rejected.value.code == 'LOCAL_RESOURCE_INTEGRITY_INVALID'
-    assert not calls and not executor.plans
-    assert not app._application.sessions.load('session').interactions
+    result = app.submit_turn('session', 'transfer', UTTERANCE, expected_generation=0, registered_input=group)
+    assert result.error.code == 'LOCAL_RESOURCE_INTEGRITY_INVALID'
+    assert calls and not executor.plans
 
 
 def test_selection_metadata_cannot_be_changed_after_capture(tmp_path):

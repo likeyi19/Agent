@@ -64,7 +64,7 @@ class ScriptedModel:
             plan = json.loads(_semantic_planning_response())
             step, = plan['decision']['steps']
             assert 'n_cells' in value['products'][step['tool']]['choices']
-            plan['decision'].update(retain=[], products=[dict(step_id=step['step_id'], product='n_cells',
+            plan['decision'].update(products=[dict(step_id=step['step_id'], product='n_cells',
                                                             name='inspection', use=[])])
             return json.dumps(plan)
         if 'dialogue_schema_version' in value:

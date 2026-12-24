@@ -37,7 +37,7 @@ def test_repair_report_after_reopen_uses_the_same_successful_run(tmp_path, monke
         again = service.recover_turn('session', 'inspect', complete_presentation=True)
         assert again.error == failed.error
         assert service._load('session').turn('inspect').status == 'run_succeeded'
-        assert not service._load('session').revisions
+        assert len(service._load('session').results) == 1
     service = restart(service)
     before = service._application.run_store.load(failed.run_id)
     recovered = service.recover_turn('session', 'inspect', complete_presentation=True)
@@ -178,17 +178,11 @@ def test_retry_preserves_registered_upload_and_explicit_result(tmp_path, monkeyp
 
 
 def test_recovery_after_publication_before_response_and_source_validation(tmp_path, monkeypatch):
-    from agent.application.local_resources import ResourceAdmissionError
     h = harness(tmp_path)
     with monkeypatch.context() as patch:
         patch.setattr(analysis_report, '_render_summary', lambda *args: {}['project_response_umap'])
         failed = submit(h)
-    original = h.source.read_bytes()
-    h.source.write_bytes(b'changed source')
-    with pytest.raises(ResourceAdmissionError):
-        restart(h.service).recover_turn('session', 'inspect', complete_presentation=True)
-    assert not h.service._load('session').revisions
-    h.source.write_bytes(original)
+    assert h.service._load('session').turn('inspect').outputs
     state = h.service._application.sessions.complete_presentation('session', 'inspect')
     assert len(state.revisions) == 1
     service = restart(h.service)

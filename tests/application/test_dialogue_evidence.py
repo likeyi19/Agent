@@ -81,11 +81,18 @@ def accepted(app, tool, *, name='initial', overrides=None, extra_facts=None, cop
     completed = ApplicationResult(name, run.run_id, ApplicationStatus.SUCCEEDED, run.status,
         str(paths.root), run, ArtifactReference(ev.ANALYSIS_EVIDENCE_ARTIFACT_TYPE, str(evidence), digest(payload)),
         report=ArtifactReference('fixture', str(report), digest({})))
-    app.sessions._record_result('session', name, completed)
     if activate:
-        state = app.sessions.recover('session', name)
+        state = app.sessions._record_result('session', name, completed)
         revision = state.turn(name).revision_id
     else:
+        # Fixture for a historical interruption before Session completion.
+        from dataclasses import replace
+        from agent.application.sessions import _replace_turn
+        def ready(current):
+            return _replace_turn(current, replace(current.turn(name), status='ready',
+                run_result_sha256=digest(run.to_dict()),
+                completion_files=app.sessions._completion_files(completed, native=False)))
+        app.sessions._store._update('session', ready)
         revision = None
     return revision, evidence, payload
 
@@ -97,7 +104,7 @@ def test_completion_reads_only_consumed_steps_from_one_pinned_evidence(app, monk
     state = app.sessions.load('session')
     revision, = state.revisions
     assert revision.revision_id == revision_id
-    output, = revision.outputs
+    output = next(o for o in revision.outputs if o.step_id == 'step2')
     target = dict(revision_id=revision_id, output_name=output.name,
                   accepted_step_sha256=output.accepted_step_sha256, subject=None)
     opened = []
@@ -115,7 +122,7 @@ def test_completion_reads_only_consumed_steps_from_one_pinned_evidence(app, monk
     assert [view.source.output_locator['step_id'] for view in views] == ['step2', 'step0']
     assert [t['revision_id'] for t in selected] == [revision_id] * 2
     assert views[1].source.step_pointer == '/steps/0'
-    assert 'name' not in views[1].source.output_locator
+    assert views[1].source.output_locator['name'] == next(o.name for o in revision.outputs if o.step_id == 'step0')
 
 
 @pytest.fixture
@@ -298,7 +305,7 @@ def test_invalid_source_anchors(app, monkeypatch, mutation):
     else:
         record = state.to_dict()
         if mutation == 'locator':
-            record['revisions'][0]['outputs'][0]['accepted_step_sha256'] = '0' * 64
+            record['turns'][0]['outputs'][0]['accepted_step_sha256'] = '0' * 64
         else:
             record['turns'][0]['completion_files'] = [f for f in record['turns'][0]['completion_files']
                                                     if f['path'] != str(path)]

@@ -129,7 +129,7 @@ def test_saved_answer_is_reused_and_result_edit_uses_shared_completion(monkeypat
 def test_native_effective_parameters_and_exact_repeated_steps(app,monkeypatch,tool,function,parameters):
     rid,_,_=accepted(app,tool,overrides={'function_name':function,'parameters':parameters},copies=2)
     app=forbid_work(app,monkeypatch)
-    model=Model(question('r1'),['parameters'])
+    model=Model(question('r0_1'),['parameters'])
     result=ask(app,'q','这个步骤实际使用了什么参数？',model)
     assert result.status=='answered',result
     assert result.scientific.claims[0].value==parameters

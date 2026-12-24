@@ -182,7 +182,7 @@ class AnnotationDeclaration:
         if self.generate_umap is not None and type(self.generate_umap) is not bool:
             raise ValueError('UMAP visualization choice must be boolean.')
         if self.context_result is not None and (
-                type(self.context_result) is not str or re.fullmatch(r'g[0-9]{1,3}', self.context_result) is None):
+                type(self.context_result) is not str or re.fullmatch(r'g[0-9]+(?:_[0-9]+)?', self.context_result) is None):
             raise ValueError('Invalid accepted result handle for specimen anatomy.')
         if self.grouping_strategy not in (None, 'reuse_only', 'compute_if_needed'):
             raise ValueError('Invalid grouping strategy.')

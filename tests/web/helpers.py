@@ -45,7 +45,7 @@ class ScriptedModel:
             claim = next(c['claim_id'] for c in value['evidence']['claims'] if c['field'] == 'n_cells')
             return json.dumps(dict(support='supported', paragraphs=[dict(text='The accepted evidence records ' + str(next(c['value'] for c in value['evidence']['claims'] if c['claim_id'] == claim)) + '.', kind='finding', citations=[claim], comparisons=[])]))
         assert 'n_cells' in value['products']['inspect_scATAC']['choices']
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
             products=[dict(name='inspection',step_id='inspect',product='n_cells',use=[])],steps=[
             dict(step_id='inspect', tool='inspect_scATAC', sources=[], control_dependencies=[])])))
 

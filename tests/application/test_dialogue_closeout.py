@@ -10,12 +10,12 @@ from test_dialogue_evidence import app, accepted, forbid_work
 from test_scientific_dialogue import Model, question, annotation, ask
 
 
-@pytest.mark.parametrize('reference', ['7','cluster 7'])
+@pytest.mark.parametrize('reference', ['7'])
 def test_offered_subject_references_persist_canonical_identity(app, reference):
     annotation(app)
     def decide(prompt):
         candidates=prompt['dialogue']['outputs'][0]['subjects']['candidates']
-        assert next(c for c in candidates if c['id']=='7')['references']==['7','cluster 7']
+        assert next(c for c in candidates if c['id']=='7')['references']==['7']
         return question('r0',reference)
     result=ask(app,'canonical','What does cluster 7 show?',Model(decide,['label']))
     assert result.status=='answered'
@@ -33,14 +33,11 @@ def test_resolver_uses_only_offered_candidates_and_rejects_collisions():
         sd.resolve_subject('7',offered+[dict(id='third',references=['7'])])
 
 
-def test_subject_reference_forms_are_literal_bounded_and_domain_neutral():
-    for noun in ('donor','sample','cluster'):
-        c=sd.subject_candidates(['7','70'],f'Explain {noun} 7')
-        assert sd.resolve_subject(f'{noun} 7',c)=='7'
-        assert c[1]['references']==['70']
-    c=sd.subject_candidates([str(i) for i in range(100)],'sample 99')
-    assert len(c)==32
-    with pytest.raises(IntentError):sd.resolve_subject('99',c)
+def test_subject_ids_are_complete_and_exact():
+    c=sd.subject_candidates([str(i) for i in range(100)])
+    assert len(c)==100 and sd.resolve_subject('99',c)=='99'
+    with pytest.raises(IntentError):
+        sd.resolve_subject('sample 99',c)
 
 
 def test_new_claim_parts_bind_without_magic_text_or_duplicate_id_lists(app,monkeypatch):
@@ -49,7 +46,7 @@ def test_new_claim_parts_bind_without_magic_text_or_duplicate_id_lists(app,monke
         claim=next(c for c in prompt['evidence']['claims'] if c['field']=='label')
         assert claim['subject']=='7'
         return dict(support='supported',paragraphs=[dict(text='The accepted assignment for group 7 is B cell.', kind='finding', citations=[claim['claim_id']], comparisons=[])])
-    result=ask(forbid_work(app,monkeypatch),'parts','Explain cluster 7',Model(question(subject='cluster 7'),response=response))
+    result=ask(forbid_work(app,monkeypatch),'parts','Explain cluster 7',Model(question(subject='7'),response=response))
     assert result.status=='answered' and 'group 7' in result.text and 'B cell' in result.text
     assert result.scientific.claims[0].field=='label'
 

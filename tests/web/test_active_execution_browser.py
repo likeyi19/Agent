@@ -44,7 +44,8 @@ def editable_result(tmp_path, monkeypatch, before_native):
             if 'turn_schema_version' in payload:
                 decision = dict(kind='execute_plan', target='run_scanpy')
                 if 'current matrix' in payload['utterance'].lower():
-                    decision['context'] = 'current'
+                    decision.update(context='current',
+                        input_results=[payload['dialogue']['result_groups'][-1]['handle']])
                 return json.dumps(dict(turn_schema_version=1, decision=decision))
             if payload.get('focus') == 'outcome':
                 return json.dumps(dict(language='en', support='supported', paragraphs=[dict(
@@ -58,7 +59,7 @@ def editable_result(tmp_path, monkeypatch, before_native):
             dataset = dict(kind='context', handle=active[0]['handle']) if active else dict(kind='input', input='input_path')
             sources = [dict(target='dataset', source=dataset),
                        dict(target='function_name', source=dict(kind='registered_choice', choice='pp.scale'))]
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
                 products=[dict(name='scaled',step_id='scale',product='dataset',use=[])], steps=[
                 dict(step_id='scale', tool='run_scanpy', sources=sources, control_dependencies=[])])))
 

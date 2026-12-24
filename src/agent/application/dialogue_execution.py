@@ -41,8 +41,10 @@ def captured_input_group(interaction, preceding=()):
     files. Only current received companion values belong to a fresh task; typed
     continuation separately retains its original declarations and associations.
     """
-    from .local_resources import LocalResourceAdmission, available_input_view
-    view = interaction.snapshot.get('dialogue', {}).get('source_view')
+    from .local_resources import LocalResourceAdmission, available_input_view, source_view
+    if 'input_files' in (interaction.admitted or {}):
+        return LocalResourceAdmission._submission_binding(available_input_view(interaction).submission)
+    view = source_view(interaction)
     if view is not None:
         return LocalResourceAdmission._submission_binding(view)
     current = available_input_view(interaction, allow_empty=True)
@@ -68,7 +70,7 @@ def captured_input_group(interaction, preceding=()):
             if intake_owner in ('resources', None):
                 # A Candidate's external-input Requirements use the same exact
                 # registered-member append contract, without legacy role intake.
-                offered = source.snapshot.get('dialogue', {}).get('source_view')
+                offered = source_view(source)
                 if offered is None and (source.admitted.get('registered_input') or {}).get('composition') != 'scientific-role-selection.v1':
                     # A direct-source scalar question has no attachment catalog
                     # to merge. New captured files are offers, never replacements.
@@ -118,10 +120,12 @@ def validate_source_fields(interaction, preceding=()):
     from .session_state import SessionError
     dialogue = interaction.snapshot.get('dialogue', {})
     choices, view = dialogue.get('source_fields'), dialogue.get('source_view')
+    if 'input_files' in (interaction.admitted or {}):
+        interaction = replace(interaction, admitted={k:v for k,v in interaction.admitted.items() if k != 'input_files'})
     if choices is None and view is None:
         return
     try:
-        if view is not None:
+        if view is not None and view != 'submission':
             snapshot = _serialize(interaction.snapshot)
             for key in ('source_view', 'source_fields'):
                 snapshot['dialogue'].pop(key, None)
@@ -145,9 +149,10 @@ def _argument_fields(registry, interaction, binding=None, roles=None, *, declara
                _parameter_input(registry, d.tool, d.argument)[1].planning.observation_source is not None
                for d in declarations):
         return {}
-    if 'source_fields' not in interaction.snapshot.get('dialogue', {}):
-        return {}
     admitted = interaction.admitted or {}
+    fields = admitted.get('source_fields') or interaction.snapshot.get('dialogue', {}).get('source_fields')
+    if not fields:
+        return {}
     if binding is None:
         metadata = admitted.get('registered_input')
         if metadata is not None and metadata.get('composition') == 'scientific-role-selection.v1':
@@ -167,8 +172,7 @@ def _argument_fields(registry, interaction, binding=None, roles=None, *, declara
             if index >= len(binding.members) or binding.members[index]['input_type'] not in ('h5ad','attachment'):
                 raise IntentError('invalid_reference', diagnostic_reason='unoffered_source_field',
                                   operand='parameter.field')
-    return source_field_inputs(registry, binding, selected,
-        interaction.snapshot.get('dialogue', {}).get('source_fields', ()))
+    return source_field_inputs(registry, binding, selected, fields)
 
 
 def _source_field_roles(registry, roles, declarations):
@@ -430,7 +434,7 @@ def _retained_field_roles(sessions, interaction, retained, roles):
             continue  # A supplied input is never replaced by accepted context.
         if row['result'] not in accepted:
             output = outputs[groups[row['result']]['canonical_output']]
-            revision = next(r for r in state.revisions if r.revision_id == output['revision_id'])
+            revision = next(r for r in state.results if r.revision_id == output['revision_id'])
             locator = next(o for o in revision.outputs if o.name == output['output_name'])
             step = stored_step(sessions, locator)
             origin = origins.get(locator.run_id)
@@ -459,34 +463,6 @@ def _retained_field_roles(sessions, interaction, retained, roles):
         if role not in selected:
             selected.append(role)
     return tuple(selected)
-
-
-def _validate_research_intent(interaction):
-    from .turn_decisions import Execute, RetainedParameter
-    admitted = interaction.admitted or {}
-    keys = ('input_results', 'references', 'delivery', 'retained_parameters', 'unfulfilled', 'visualization', 'export')
-    if not any(k in admitted for k in keys) and not ('left' in (admitted.get('comparison') or {})):
-        return
-    if admitted.get('intent') == 'scientific':
-        expected = _research_intent(interaction, admitted)
-        if any(_serialize(admitted.get(k, ())) != _serialize(expected.get(k, [])) for k in keys):
-            raise ValueError('Captured research intention changed.')
-        return
-    retained = admitted.get('retained_parameters', ())
-    decision = Execute(admitted['tool'],
-        arguments=_scientific_arguments(_serialize(admitted.get('arguments', ()))),
-        references=tuple(admitted.get('references', ())), delivery=tuple(admitted.get('delivery', ())),
-        input_results=tuple(admitted.get('input_results', ())),
-        retain_parameters=tuple(RetainedParameter(row['result'], row['collection'], row['tool'],
-            row['argument'], True, row['requested_count']) if 'collection' in row else
-            RetainedParameter(row['result'], row['argument'],
-            row['tool'] if 'observation' in row else None, row.get('observation_argument')) for row in retained),
-        unfulfilled=tuple(admitted.get('unfulfilled', ())), visualization=admitted.get('visualization'),
-        comparison=admitted.get('comparison'))
-    expected = _research_intent(interaction, decision)
-    if any(_serialize(admitted.get(k, ())) != expected.get(k, [])
-           for k in (*keys, 'comparison')):
-        raise ValueError('Captured research intention changed.')
 
 
 def _bind_arguments(registry, utterance, inputs, declarations, *, replace_existing=False,
@@ -577,7 +553,7 @@ def _bind_arguments(registry, utterance, inputs, declarations, *, replace_existi
 def _replay_initial_inputs(registry, interaction, declarations):
     """Replay captured application policy; it grants no scientific authority."""
     from .local_resources import (LocalResourceAdmission, RegisteredInputGroup, group_role_inputs)
-    if (interaction.admitted or {}).get('roles'):
+    if (interaction.admitted or {}).get('roles') or 'input_files' in (interaction.admitted or {}):
         from .local_resources import available_input_view
         interaction = available_input_view(interaction)
     admitted = _serialize(interaction.admitted)
@@ -691,7 +667,7 @@ def _validate_argument_record(interaction):
 def _validate_input_role_record(interaction):
     """Replay captured associations without current sources or scientific reads."""
     from .session_state import SessionError
-    if (interaction.admitted or {}).get('roles'):
+    if (interaction.admitted or {}).get('roles') or 'input_files' in (interaction.admitted or {}):
         from .local_resources import available_input_view
         interaction = available_input_view(interaction)
     admitted = interaction.admitted or {}
@@ -1574,7 +1550,6 @@ def validate_prerequisite(interaction, preceding):
                     k: v for k, v in expected.items() if k != 'predecessor_turn_id'}):
             raise SessionError('Pending context changed its captured scientific prerequisite.')
         return
-    _validate_research_intent(interaction)
     reference = interaction.snapshot.get('prerequisite') or {}
     raw_fields = {'fastq', 'bam', 'fragments', 'annotation'}
     fresh_task = ('source_view' in interaction.snapshot.get('dialogue', {})
@@ -1687,7 +1662,7 @@ def execution_submission(interaction):
         return interaction.submission
     submission = dict(_serialize(interaction.submission) or {}, execution_inputs=_serialize(admitted['inputs']))
     if 'registered_input' in admitted:
-        if admitted['registered_input'] is None:
+        if admitted['registered_input'] is None or 'input_files' in admitted and not admitted.get('roles'):
             submission.pop('registered_input', None)
         else:
             submission['registered_input'] = _serialize(admitted['registered_input'])
@@ -1765,7 +1740,7 @@ def _execution_objective(interaction, interactions):
 def delivery_source(state, interaction):
     """Return the execution and received request that own the delivery intent."""
     by_id = {row.turn_id: row for row in state.interactions}
-    revisions = {row.revision_id: row for row in state.revisions}
+    revisions = {row.revision_id: row for row in state.results}
     origin = _received_origin(interaction, by_id)
     while (edit := (origin.admitted or {}).get('result_edit')) is not None:
         interaction = by_id[revisions[edit['revision_id']].turn_id]
@@ -1828,43 +1803,12 @@ def planning_task(interaction, state, registry=None):
         task['parameter_binding'] = 'Exact researcher settings. Application binds these to matching operations; do not change values or introduce extra operations solely for settings.'
     if origin.turn_id == interaction.turn_id or not task:
         return task
-    rebind_references(task, origin, interaction, state)
-    return task
-
-
-def rebind_references(task, origin, interaction, state):
-    """Translate captured result handles by their accepted identities, in either direction."""
-    from .turn_context import result_groups
-    old = {g['handle']: g for g in result_groups(origin.snapshot, state)}
-    current = result_groups(interaction.snapshot, state)
-    def identity(group):
-        return tuple(group['canonical'][key] for key in ('revision_id', 'output_name', 'accepted_step_sha256'))
-    def rebind(handle):
-        if handle not in old:
-            raise IntentError('unavailable_context')
-        matches = [g['handle'] for g in current if identity(g) == identity(old[handle])]
-        if len(matches) != 1:
-            raise IntentError('unavailable_context')
-        return matches[0]
-    if 'references' in task:
-        task['references'] = [rebind(h) for h in task['references']]
-    if 'input_results' in task:
-        task['input_results'] = [rebind(h) for h in task['input_results']]
-    if task.get('visualization'):
-        for operand, key, _ in visualization_operands(task['visualization']):
-            if operand[key].startswith('g'):
-                handle, separator, slot = operand[key].partition(':')
-                operand[key] = rebind(handle) + separator + slot
-    if task.get('comparison'):
-        for side in ('left', 'right'):
-            if task['comparison'][side] != 'new':
-                task['comparison'][side] = rebind(task['comparison'][side])
     if 'retained_parameters' in task:
         changed = {(d['tool'], d['argument'], d.get('native_function')) for record,record_owner in parameter_record_owners(interaction.admitted, state.interactions,interaction=interaction)
                    if record_owner is not None and record_owner.turn_id!=origin.turn_id for d in record.get('arguments', ())}
-        task['retained_parameters'] = [dict(row, candidates=[rebind(h) for h in row['candidates']])
-            if 'candidates' in row else dict(row, result=rebind(row['result']))
+        task['retained_parameters'] = [row
             for row in task['retained_parameters'] if (row['tool'], row['argument'], row.get('native_function')) not in changed]
+    return task
 
 
 def admit(sessions, interaction, decision, inputs):
@@ -1966,17 +1910,10 @@ def product_context(interaction, context):
         uses.append('comparison_result')
     if task.get('annotation_umap', {}).get('generate'):
         uses.extend(('visualization_coordinates', 'visualization_labels'))
-    return dict(task, product_uses=list(dict.fromkeys(uses)), retainable=retention_choices(interaction, context))
+    return dict(task, product_uses=list(dict.fromkeys(uses)))
 
 
-def retention_choices(interaction, context):
-    groups = {member: group['handle'] for group in context.results for member in group['outputs']}
-    return [dict(name=row['output_name'], result=groups[row['handle']])
-            for row in interaction.snapshot.get('dialogue', {}).get('outputs', ())
-            if row['revision_id'] == interaction.base_revision_id and row['handle'] in groups]
-
-
-def planned_outputs(candidate, task, plan, registry, base):
+def planned_outputs(candidate, task, plan, registry):
     """Realize only planned scientific products against prepared operations."""
     from agent.orchestration.registry import scientific_products
     from agent.tools.analysis.cell_result import planned_coordinates
@@ -2008,8 +1945,7 @@ def planned_outputs(candidate, task, plan, registry, base):
         multiple = coordinate_plot and use == 'visualization_coordinates'
         if not members or len(members) != (len(set(members)) if multiple else 1):
             raise ValueError('The prepared plan cannot supply the requested presentation.')
-    available = {o.name: o for o in base.outputs} if base else {}
-    return tuple(selections), tuple(available[name] for name in candidate.retain)
+    return tuple(selections)
 
 
 def execute(sessions, interaction, admitted, *, prepared_plan=None, prepared=None, state=None):
@@ -2046,17 +1982,14 @@ def execute(sessions, interaction, admitted, *, prepared_plan=None, prepared=Non
             from agent.tools.analysis import ccre_evolution as evo
             names = {evo.MERGE: 'refined cCRE landscape', evo.MACRO: 'Candidate macro-cCRE pairs'}
             return tuple(OutputSelection(names[step.tool_name], step.step_id, 'manifest_path')
-                         for step in plan.steps), ()
+                         for step in plan.steps)
         if 'native_failure' in admitted:
             attempted = state.turn(admitted['continuation']['origin_turn_id'])
-            return attempted.selections, attempted.retained_outputs
+            return attempted.selections
         if 'result_edit' in admitted:
-            from .session_state import OutputLocator
-            return (tuple(OutputSelection(**row) for row in admitted['outputs']),
-                    tuple(OutputLocator(**row) for row in admitted['retained_outputs']))
-        base = next((r for r in state.revisions if r.revision_id == interaction.base_revision_id), None)
+            return tuple(OutputSelection(**row) for row in admitted['outputs'])
         try:
-            return planned_outputs(candidate, delivery, plan, app.registry, base)
+            return planned_outputs(candidate, delivery, plan, app.registry)
         except (KeyError, ValueError) as exc:
             raise PlannerError('PLANNER_OUTPUT_INVALID', 'The prepared plan cannot deliver the selected products.',
                 category=ErrorCategory.INTERNAL_AGENT_ERROR,
@@ -2074,7 +2007,7 @@ def execute(sessions, interaction, admitted, *, prepared_plan=None, prepared=Non
                         'Please identify one unambiguous operation for the scoped scientific parameters.',
                         category=ErrorCategory.USER_INPUT_ERROR) from exc
                 raise
-        selections, retained = select_outputs(plan)
+        selections = select_outputs(plan)
         if selected:
             from .guidance_selection import execution_context
             try:
@@ -2082,10 +2015,6 @@ def execute(sessions, interaction, admitted, *, prepared_plan=None, prepared=Non
             except IntentError as exc:
                 raise PlannerError('INTERACTIVE_REFERENCE_INVALID', 'The selected scientific context changed.',
                                    category=ErrorCategory.USER_INPUT_ERROR) from exc
-        # The executor authenticates consumed PriorOutputRefs. Only retained
-        # locators need an additional check after a semantic selection.
-        if retained:
-            sessions._validate_locators(retained)
         if registered or interaction.preparation is not None:
             # The last provider call has completed. Check application byte identity
             # before execution; scientific compatibility still belongs to the tools.
@@ -2109,12 +2038,8 @@ def execute(sessions, interaction, admitted, *, prepared_plan=None, prepared=Non
             captured = next(i for i in state.interactions if i.turn_id == interaction.turn_id)
             if captured.preparation is not None:
                 from .preparation_state import head, observation
-                from .scientific_context import combine_focus
-                expected_focus = captured.snapshot.get('scientific_focus', state.scientific_focus)
-                expected_focus = combine_focus(expected_focus, admitted.get('scientific_explicit_focus', {}))
                 if (state.active_revision_id != captured.base_revision_id
                         or state.generation != captured.base_generation
-                        or expected_focus != _serialize(state.scientific_focus)
                         or head(state.interactions, captured.preparation['task_id']) != captured
                         or captured.status != 'admitted'
                         or (observation(captured) or {}).get('status') != 'READY'):
@@ -2134,8 +2059,7 @@ def execute(sessions, interaction, admitted, *, prepared_plan=None, prepared=Non
             if any(t.turn_id == interaction.turn_id for t in state.turns):
                 raise SessionConflictError('Turn already submitted.')
             turn = SessionTurn(interaction.turn_id, interaction.base_revision_id, interaction.base_generation,
-                request.request_id, digest(effective.to_dict()), request.request_id + ':run', 'linked', tuple(selections),
-                retained_outputs=retained)
+                request.request_id, digest(effective.to_dict()), request.request_id + ':run', 'linked', tuple(selections))
             return replace(state, turns=state.turns+(turn,), interactions=tuple(
                 replace(i, status='submitted') if i.turn_id == interaction.turn_id else i
                 for i in state.interactions))

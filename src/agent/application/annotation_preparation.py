@@ -154,8 +154,6 @@ def umap_available(sessions, interaction, admitted):
     observed = admitted['annotation_source_evidence']
     if observed.get('compatible_umap'):
         return True
-    if interaction.base_revision_id is None:
-        return False
     from .result_reading import handoff
     from agent.tools.analysis.local_subdivision import _metadata
     from agent.tools.analysis.embedding_analysis import _cell_order_digest
@@ -381,20 +379,13 @@ def _explicit_parameter(context, argument):
 def _explicit_activity_results(context):
     """Project the exact accepted datasets the researcher selected in this request."""
     from agent.orchestration.active_context import current_context
-    from .turn_context import result_groups
 
     active = current_context()
     if active is None or not active.task.get('input_results') or context.sessions is None:
         return ()
-    state = context.sessions.load(context.sessions._interaction_session_id)
-    groups = {g['handle']: g for g in result_groups(context.interaction.snapshot, state)}
-    revision = next(r for r in state.revisions if r.revision_id == context.interaction.base_revision_id)
-    output_names = {member['output_name'] for handle in active.task['input_results']
-                    for member in groups[handle]['members']}
-    selected = {(out.run_id, out.step_id) for out in revision.outputs if out.name in output_names}
     return tuple(PriorOutputRef(item.binding, 'matrix_path') for item in active.items
                  if item.binding.semantic_type == 'native_matrix_h5ad.v1' and item.binding.source_port == 'dataset'
-                 and (item.binding.run_id, item.binding.step_id) in selected)
+                 and item.selected)
 
 
 def _check_activity_population(source, activity, context):
@@ -746,7 +737,7 @@ def verified_specimen_quote(state, interaction, declared, accepted):
     if group is None:
         return None
     selected = group['canonical']
-    revision = next(r for r in state.revisions if r.revision_id == selected['revision_id'])
+    revision = next(r for r in state.results if r.revision_id == selected['revision_id'])
     output = next(o for o in revision.outputs if o.name == selected['output_name'])
     if output.run_id != origin['run_id']:
         return None

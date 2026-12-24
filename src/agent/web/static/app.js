@@ -643,7 +643,7 @@ async function loadRevision(revisionId, read = null) {
 }
 
 function renderRevisionContext(revision) {
-  const outputs = revision.outputs.filter(name => !revision.retained_outputs.includes(name));
+  const outputs = revision.outputs;
   element("result-title").lang = "";
   const names = outputs.map(name => {
     const group = revision.result_groups?.find(g => g.outputs.some(output => output.name === name));
@@ -1270,8 +1270,6 @@ function renderResultSelection() {
   const language = state.session?.language;
   const wording = (id) => uiMessage(language, id);
   const groups = state.revision.result_groups || [];
-  const retained = new Set(state.revision.retained_outputs || []);
-  const visible = groups.filter((g) => g.outputs.some((o) => !retained.has(o.name)));
   element("result-method").textContent = wording("results.title");
   const nodes = [];
   const summaryFacts = state.revision.summary || [];
@@ -1293,9 +1291,9 @@ function renderResultSelection() {
     }
     nodes.push(values);
   }
-  const outputs = (state.revision.outputs || []).filter(name => !retained.has(name));
-  const soleOutput = outputs.length === 1 && visible.length === 1 ? outputs[0] : null;
-  for (const group of visible) {
+  const outputs = state.revision.outputs || [];
+  const soleOutput = outputs.length === 1 && groups.length === 1 ? outputs[0] : null;
+  for (const group of groups) {
     const section = document.createElement("section");
     section.className = "scientific-result";
     const fn = group.evidence?.facts.find((f) => f.field === "function_name" && f.status === "available");
@@ -17442,18 +17440,10 @@ async function continueFromResult(revisionId, preserveDraft = false) {
   }
   const sessionId = state.session.session_id;
   const previousSelections = state.selectedResults || [];
-  if (state.session.active_revision_id !== revisionId) {
-    const view = await api(`${sessionPath(sessionId)}/activate`, "POST", {
-      turn_id: newTurnId(), revision_id: revisionId, expected_generation: state.session.generation,
-    });
-    if (state.session?.session_id !== sessionId) return false;
-    displaySession(view, revisionId, false, preserveDraft);
-  } else {
-    displaySession(state.session, revisionId, false, preserveDraft);
-  }
+  displaySession(state.session, revisionId, false, preserveDraft);
   if (!preserveDraft) {
     const options = await refreshRequestOptions(sessionId);
-    if (!options || state.session?.session_id !== sessionId || state.session.active_revision_id !== revisionId
+    if (!options || state.session?.session_id !== sessionId
         || options.generation !== state.session.generation) return false;
     state.selectedResults = previousSelections.filter(selected => options.results.some(({identity}) =>
       sameSelectedResult(identity, selected)));
@@ -18768,20 +18758,19 @@ function collectedParameters() {
 
 async function refreshRequestOptions(sessionId = state.session?.session_id) {
   if (!sessionId) return;
-  const query = new URLSearchParams();
-  const ids = [...new Set([...selectedResourceIds(), ...state.attachments.filter((a) => a.resource).map((a) => a.resource.resource_id)])];
-  ids.forEach((id) => query.append("resource_ids", id));
-  const key = JSON.stringify([sessionId, state.session?.generation, ids]);
+  const key = JSON.stringify([sessionId, state.session?.generation]);
   if (state.requestOptionsKey === key) return state.requestOptions;
   const epoch = ++state.optionsEpoch;
   try {
-    const view = await api(`${sessionPath(sessionId)}/interaction-options?${query}`);
+    const view = await api(`${sessionPath(sessionId)}/interaction-options`);
     if (epoch !== state.optionsEpoch || state.session?.session_id !== sessionId) return;
     const selector = element("input-choice");
     const previousModel = selector.value;
     for (const option of selector.querySelectorAll("option[data-trained-model]")) option.remove();
     state.inputSets = state.inputSets.filter(choice => !choice.input_set_id.startsWith("session-model-"));
-    for (const model of view.trained_models || []) {
+    for (const result of view.results) {
+      if (!result.model) continue;
+      const model = {...result, input_set_id: "session-model-" + result.identity.accepted_step_sha256};
       state.inputSets.push(model);
       const option = bindLocaleText(nativeOption(model.input_set_id, ""), model.reference.language,
         () => referenceLabel(model.reference));
@@ -18831,7 +18820,6 @@ element("parameter-form").addEventListener("submit", async (event) => {
     const overrides = collectedParameters();
     if (!overrides.length) throw new Error(chromeMessage("editor.noChanges"));
     element("run-parameters").disabled = true;
-    if (editor.revisionId && !await continueFromResult(editor.revisionId, true)) return;
     if (state.parameterEditor !== editor) return;
     const body = {turn_id: newTurnId(), expected_generation: state.session.generation, utterance: "",
       ...selectedModelConfiguration(), parameter_overrides: overrides};
@@ -18859,13 +18847,11 @@ function startSubmission(body, answer = "") {
     correction: consumesText && body.clarification_choice ? composer.correctionQuestion : null,
   };
   const selections = body.selected_results || [];
-  const trainedModel = state.inputSets.find(({input_set_id, identity}) => identity && input_set_id === body.input_set_id);
   const files = [
     ...attached.map(a => ({resource_id: a.resource.resource_id, label: a.label})),
     ...registered.map(id => ({resource_id: id, label: state.resources.find(resource => resource.resource_id === id).label})),
     ...selections.map(selectedResultReference),
   ];
-  if (trainedModel && !selections.some(identity => sameSelectedResult(identity, trainedModel.identity))) files.push(trainedModel.reference);
   state.submission = Object.freeze({ sessionId: state.session.session_id, body: Object.freeze(body),
     answer, files, draftInputs });
   state.activeTurn = { session_id: state.session.session_id, turn_id: body.turn_id, status: "submitting", steps: [] };
@@ -18908,6 +18894,11 @@ function submitRequest(utterance, predecessorTurnId = null, clarificationChoice 
   }
   if (state.selectedResults?.length) body.selected_results = [...state.selectedResults];
   if (predecessorTurnId !== null) body.predecessor_turn_id = predecessorTurnId;
+  const model = state.inputSets.find(choice => choice.identity && choice.input_set_id === element("input-choice").value);
+  if (model) {
+    const selected = body.selected_results ||= [];
+    if (!selected.some(item => sameSelectedResult(item, model.identity))) selected.push(model.identity);
+  }
   const selectedIds = selectedResourceIds();
   const h5ads = state.attachments.filter((a) => a.resource.input_type === "h5ad").map((a) => a.resource.resource_id);
   if (state.attachments.length) body.attachment_ids = Object.freeze(state.attachments.map((a) => a.resource.resource_id));
@@ -18931,6 +18922,10 @@ function submitRequest(utterance, predecessorTurnId = null, clarificationChoice 
   }
   else if (element("input-choice").value && !selectedCompanion()) body.input_set_id = element("input-choice").value;
   if (document.activeElement === element("submit-turn")) element("utterance").focus({preventScroll: true});
+  if (model) {
+    delete body.input_set_id;
+    element("input-choice").value = "";
+  }
   startSubmission(body, answer);
 }
 
@@ -19702,13 +19697,18 @@ function nativeField(spec) {
   return {spec, enabled, mode, value, files, weights, embeddings, construct, upload, browse, showError, genomeChoice, goOntology, goAnnotation, goOptions, boolean, choice, source, separator, column, sparseFormat, orientation, members, save, saveLabel, modelChoice};
 }
 function nativeRefreshSource({source, upload, browse}) {
-  const resources = nativeView.resources;
+  const results = (nativeView.session?.calls || []).flatMap(call =>
+    (call.downloads || []).map(file => ({
+      resource_id: `result.${call.revision_id}.${file.handle}`,
+      label: `${call.function} · ${file.filename}`
+    })));
+  const resources = [...nativeView.resources, ...results];
   source.hidden = browse.hidden || upload.multiple || !resources.length;
   if (source.hidden) return;
-  if (!source.options.length) source.append(nativeMessageOption('', 'native.chooseAnUploadedFile'));
-  // Uploads are appended for the lifetime of this form.
-  for (let i = source.options.length - 1; i < resources.length; i++)
-    source.append(nativeOption(resources[i].resource_id, (i + 1) + '. ' + resources[i].label));
+  const value = source.value;
+  source.replaceChildren(nativeMessageOption('', 'native.chooseAnUploadedFile'),
+    ...resources.map((r, i) => nativeOption(r.resource_id, (i + 1) + '. ' + r.label)));
+  source.value = value;
 }
 function nativeValue(row) {
   if (row.spec.choices?.length) return JSON.parse(row.choice.value);
@@ -19810,6 +19810,7 @@ async function nativePoll() {
     if (sessionId !== nativeView.session.session_id || callId !== nativeView.active) return;
     const calls = nativeView.session.calls.filter(call => call.call_id !== callId);
     nativeView.session = {...session, calls:[...calls, ...session.calls]};
+    for (const field of nativeView.fields) field.files.forEach(nativeRefreshSource);
     element('native-progress-error').textContent = '';
     const call = session.calls.find(r => r.call_id === callId);
     const status = element('native-status');

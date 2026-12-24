@@ -267,10 +267,9 @@ def contributing_outcomes(sessions, state, revision, outputs, contributing_runs)
     return dependencies
 
 
-def revision_summary(groups, retained, selected):
+def revision_summary(groups, selected):
     """Use ordered response references with a bounded, role-based fallback."""
-    visible = [g for g in groups if g['evidence'] and not g.get('factual_report')
-               and (g.get('dependency') or any(o['name'] not in retained for o in g['outputs']))]
+    visible = [g for g in groups if g['evidence'] and not g.get('factual_report')]
     offered = {g['canonical_output']: candidates(g['evidence']) for g in visible}
     # Keep declared member order within collections and prefer later
     # workflow results for independent outcomes of the same rank.
@@ -310,7 +309,8 @@ def revision_summary(groups, retained, selected):
     def ancestry(group):
         parents, seen = list(group['derived_from']), set()
         while parents:
-            handle = parents.pop()
+            parent = parents.pop()
+            handle = parent.get('result') if isinstance(parent, Mapping) else parent
             if handle not in seen and handle in by_handle:
                 seen.add(handle)
                 parents.extend(by_handle[handle]['derived_from'])

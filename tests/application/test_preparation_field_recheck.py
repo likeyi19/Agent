@@ -8,6 +8,8 @@ import json
 
 import pytest
 
+from agent.application.local_resources import source_view
+
 from agent.application import ResearchAgentApplication
 from test_preparation_source_contracts import app_fixture, source_file
 
@@ -62,7 +64,7 @@ def test_field_answer_recheck_ready_and_exact_authorization(tmp_path, monkeypatc
     assert len({i.preparation['candidate_id'] for i in state.interactions}) == 1
     assert len({i.preparation['task_id'] for i in state.interactions}) == 1
     assert not executor.plans and not state.turns and len(model.calls) == calls
-    members = state.interactions[-1].snapshot['dialogue']['source_view']['registered_input']['members']
+    members = source_view(state.interactions[-1])['registered_input']['members']
     assert len(members) == (0 if attachment == 'none' else 1)
     if members:
         assert members[0]['resource_id'] == added.resource_id

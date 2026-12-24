@@ -108,7 +108,7 @@ def test_application_publication_exact_reuse_and_restart(tmp_path,native,monkeyp
     values=dict(sequence_path=PriorOutputRef(binding,'sequences_path'),sequence_sha256=PriorOutputRef(binding,'sequences_sha256'),
         condition='CD4_T_cell',max_changes=1,output_dir=str(tmp_path/'second'))
     second=app.sessions.run('design','second',AgentRequest('second','Change target',{}),selections,
-        expected_generation=1,use_active_context=True)
+        expected_generation=1)
     assert second.turn('second').status=='activated', app.run_store.load('second:run').errors
     assert len(native)==2 and Path(previous['manifest_path']).read_bytes()==frozen
     monkeypatch.setattr(owner,'native_optimize',lambda *a:pytest.fail('native replay'))

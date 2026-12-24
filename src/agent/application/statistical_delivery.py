@@ -16,7 +16,7 @@ TOOLS = {
 }
 
 
-def accepted_statistical_result(service, session_id, revision, origin, output, *, step_id=None, step=None, binding=None):
+def accepted_statistical_result(service, session_id, revision, origin, output, *, step_id=None, step=None):
     from agent.orchestration.verification_authority import _accepted_step
     from agent.orchestration.prior_outputs import accepted_step_digest
     from .interactive import _ScientificMatrixArtifact
@@ -30,8 +30,7 @@ def accepted_statistical_result(service, session_id, revision, origin, output, *
             raise ValueError('No accepted statistical result.')
         anchor = accepted_step_digest(step)
     else:
-        # The caller checked the Revision locator or recovery binding.
-        source = binding or output
+        source = output
         anchor = source.accepted_step_sha256 if source else accepted_step_digest(step)
     key, checksum, filename, label = TOOLS[step.tool_name]
     if output is not None and (output.accepted_step_sha256 != anchor or output.output_key not in (key, checksum)):

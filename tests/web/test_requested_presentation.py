@@ -465,19 +465,25 @@ def test_nested_summary_labels_localize_without_changing_scientific_identity():
 
 
 def test_retained_groups_and_duplicate_numeric_summary_are_not_new_outputs():
-    values = functions('function evidenceValueNode', 'function captureConversationUi')
-    result = run_render(values + '''
-      document.createTextNode=text=>({textContent:text});
+    result = run_render('''
+      renderResultArtifacts = () => [];
+      renderResultTables = () => {};
       const group=(handle,n)=>({handle,label:handle,outputs:[{name:handle}],
         parameters:[],derived_from:[],
         evidence:{facts:[{field:'n_cells',status:'available',value:n}],field_labels:{},coverage:[],limitations:[]}});
-      state.revision.retained_outputs=['old'];
-      state.revision.result_groups=[group('old',900),group('new',128)];
+      const old = {...state.revision,revision_id:'older',result_groups:[group('old',900)],
+        summary:[{field:'n_cells',key:'n_cells',label:'Cells',value:900,sources:['old']}]};
+      state.session.revisions=[old,state.revision];
+      state.revision.result_groups=[group('new',128)];
       state.revision.summary=[{field:'n_cells',key:'n_cells',label:'Cells',value:128,sources:['new']}];
       renderResultSelection();
-      return dom['result-facts'].nodes;
+      const current = dom['result-facts'].nodes;
+      state.revision = old;
+      renderResultSelection();
+      return {current,older:dom['result-facts'].nodes};
     ''')
-    text = json.dumps(result)
+    assert json.dumps(result['older']).count('900') == 1
+    text = json.dumps(result['current'])
     assert '900' not in text
     assert text.count('128') == 1
     assert 'undefined' not in text

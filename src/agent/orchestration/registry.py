@@ -729,7 +729,6 @@ class ScientificAuthorityHooks:
     proof_metadata: Callable
     runtime_compatibility: Callable | None = None
     verify_sources: bool = True
-    independent_active_publications: bool = False
 
     @property
     def native_publication(self):
@@ -755,8 +754,6 @@ class ScientificAuthorityHooks:
             raise TypeError('Scientific authority runtime callback must be callable or None.')
         if type(self.verify_sources) is not bool:
             raise TypeError('Scientific authority source verification policy must be boolean.')
-        if type(self.independent_active_publications) is not bool:
-            raise TypeError('Scientific authority active-publication policy must be boolean.')
 
 
 @dataclass(frozen=True)

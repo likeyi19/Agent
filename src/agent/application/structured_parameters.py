@@ -152,35 +152,8 @@ def resolve_sources(rows, binding):
     return resolved
 
 
-def artifact_reference_as_resource(declaration, interaction, *, selected_results=()):
-    """Distinguish a language reference to a selected artifact from a named resource."""
-    from .turn_decisions import ScopedArgument
-    if interaction is None or not isinstance(declaration, ScopedArgument):
-        return False
-    field = declaration.argument
-    if field not in ('model_resource_id', 'reference_model_resource_id'):
-        return False
-    submission = interaction.submission or {}
-    model_selected = field == 'model_resource_id' and (submission.get('execution_inputs') or {}).get('trained_model_path')
-    if not (model_selected or selected_results or submission.get('selected_results')):
-        return False
-    # ScientificResourceLibrary issues 56 hex digits per entry and also accepts
-    # the named EpiAgent classifiers. An explicitly named parameter stays exact,
-    # including an invalid ID, so its scientific owner can report the conflict.
-    import re
-    from .shared_resources import EPIAGENT_CLASSIFIER_SCOPES
-    literal = declaration.literal.strip("\"'“”‘’`")
-    assigned = re.search(rf"\b{field}\s*[=:]\s*[\"'“‘`]?$", interaction.utterance[:declaration.start].rstrip())
-    return not (assigned or re.fullmatch('[0-9a-f]{56}', literal) or literal in EPIAGENT_CLASSIFIER_SCOPES)
-
-
 def merge_decision(decision, interaction, registry):
     """Bind researcher settings before building Planner request inputs."""
-    if hasattr(decision, 'arguments'):
-        arguments = tuple(d for d in decision.arguments if not artifact_reference_as_resource(
-            d, interaction, selected_results=getattr(decision, 'input_results', ())))
-        if arguments != decision.arguments:
-            decision = replace(decision, arguments=arguments)
     rows = (interaction.submission or {}).get('parameter_overrides', ())
     if not rows:
         return decision
@@ -317,8 +290,6 @@ def bound_records(admitted, interactions, registry, *, current_utterance=None, i
             original = next(i for i in interactions if i.turn_id == source['scope_selection'])
             source = original.admitted
         for declaration in _scientific_arguments(_serialize(record.get('arguments', ()))):
-            if artifact_reference_as_resource(declaration, original, selected_results=source.get('input_results', ())):
-                continue
             if isinstance(declaration, ExplicitArgument) or declaration.argument == 'function_name':
                 continue
             scope = {k:getattr(declaration,k) for k in ('tool','argument','native_function','port','source','step_id')
@@ -647,25 +618,30 @@ def validate_scope(interaction, preceding):
 
 def interaction_options(sessions, state):
     """Offer exact existing result/source identities for an ordinary request."""
-    from .turn_context import snapshot, result_groups, result_reference
-    from .scientific_dialogue import capture
-    captured = snapshot(sessions, state)
-    captured['dialogue'] = capture(sessions, state, captured, None)
+    from .turn_context import result_groups, result_reference
     results = []
-    produced = {(r.revision_id, o.name) for r in state.revisions for o in r.outputs if o.run_id == r.run_id}
-    for group in result_groups(captured, state):
+    turns = {t.revision_id: t for t in state.results}
+    runs = {}
+    for group in result_groups({}, state):
         item = group['canonical']
-        if (item['revision_id'], item['output_name']) not in produced:
-            continue
-        identity = {k: group['canonical'][k] for k in ('revision_id', 'output_name', 'accepted_step_sha256')}
-        results.append(dict(identity=identity, reference=result_reference(sessions, state, identity),
-            tool=group['canonical']['tool'], current=identity['revision_id'] == state.active_revision_id))
+        identity = {k: item[k] for k in ('revision_id', 'output_name', 'accepted_step_sha256')}
+        turn = turns[item['revision_id']]
+        locator = group['locator']
+        if turn.run_id not in runs:
+            runs.update(sessions._validate_revision(turn))
+        step = next(s for s in runs[turn.run_id].steps if s.step_id == locator.step_id)
+        spec = sessions._application.registry.get(step.tool_name)
+        ports = spec.semantic_planning.producer_ports if spec.semantic_planning else ()
+        model = any((port.name == 'model' or 'model' in port.semantic_type
+                     and any(m.name == 'manifest_path' for m in port.members))
+                    and all(step.result.get(m.field_name) is not None for m in port.members)
+                    for port in ports)
+        results.append(dict(identity=identity, reference=result_reference(sessions, state, identity, step=step),
+            tool=step.tool_name, current=item['revision_id'] == state.active_revision_id, model=model))
     return dict(generation=state.generation, results=results)
 
 
-def selected_groups(captured, state, selections):
-    from .turn_context import result_groups
-    groups = result_groups(captured, state)
+def selected_groups(groups, selections):
     result = []
     for selection in selections:
         matches = [g for g in groups if all(g['canonical'][k] == value for k, value in selection.items())]
@@ -678,11 +654,10 @@ def selected_groups(captured, state, selections):
 def accepted_analysis(sessions, session_id, revision_id):
     """Read the selected Revision's actual accepted plan, never Registry inventory."""
     state = sessions.load(session_id)
-    revision = next((r for r in state.revisions if r.revision_id == revision_id), None)
+    revision = next((r for r in state.results if r.revision_id == revision_id), None)
     if revision is None:
         raise ValueError('Unknown accepted analysis.')
-    sessions._validate_revision(revision)
-    run = sessions._application.run_store.load(revision.run_id)
+    run = sessions._validate_revision(revision)[revision.run_id]
     return state, revision, run
 
 
@@ -885,8 +860,6 @@ def prepare_result_edit(sessions, interaction):
     rid = interaction.submission['rerun_revision_id']
     state, revision, run = accepted_analysis(sessions, sid, rid)
     from agent.tools.analysis.cell_representation import PT_DECLARATIONS, PT_TRAIN
-    if rid != interaction.base_revision_id:
-        raise ParameterEditUnavailable('Continue from the selected result before running its changes.')
     rows = _serialize(interaction.submission.get('parameter_overrides', ()))
     if not rows or any(not row.get('step_id') or row.get('source') or row.get('resource_id') for row in rows):
         raise ParameterEditUnavailable('Select parameters on exact recorded steps.')
@@ -1169,14 +1142,11 @@ def prepare_result_edit(sessions, interaction):
     outputs.extend(dict(name=selection.name, step_id=selection.step_id, output_key=selection.output_key)
                    for selection in origin.selections
                    if selection.step_id in affected and deferred_source(stored[selection.step_id]))
-    retained = [dict(name=o.name, run_id=o.run_id, step_id=o.step_id, output_key=o.output_key,
-                     accepted_step_sha256=o.accepted_step_sha256) for o in revision.outputs
-                if not (o.run_id == run.run_id and o.step_id in affected)]
     if not outputs:
         raise ParameterEditUnavailable('The edited steps do not supply a selected output of this result.')
     return dict(kind='execute', operation='plan', tool=steps[0].tool_name, request_id=request_id,
         revision_id=rid, result_edit=dict(revision_id=rid, run_id=run.run_id, run_result_sha256=revision.run_result_sha256),
-        inputs=values, arguments=rows, native_plan=plan.to_dict(), outputs=outputs, retained_outputs=retained,
+        inputs=values, arguments=rows, native_plan=plan.to_dict(), outputs=outputs,
         objective=run.request.prompt)
 
 
@@ -1184,7 +1154,6 @@ def validate_result_edit(interaction):
     """Replay the structured capture; accepted RunStore checks remain at execution."""
     record = interaction.admitted
     validate_capture(interaction)
-    if (record['result_edit']['revision_id'] != interaction.base_revision_id
-            or record['revision_id'] != interaction.submission.get('rerun_revision_id')
+    if (record['revision_id'] != interaction.submission.get('rerun_revision_id')
             or record['result_edit']['revision_id'] != record['revision_id']):
         raise ValueError('Parameter edits differ from their captured result.')

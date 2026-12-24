@@ -2,7 +2,7 @@
 
 Agent now separates **AI Research** (natural-language scientific planning and
 answers) from **Native Functions** (a structured, zero-provider function runner).
-Both share the existing scientific Executor, RunStore, accepted Revisions and
+Both share the existing scientific Executor, RunStore, Session results and
 downloads. Native-only Web configuration needs no model profile or OpenAI key.
 See the [native function guide](docs/guides/native-functions.md) for inputs,
 installed API discovery, parameter omission, explicit input saving and downloads.
@@ -76,18 +76,18 @@ The [scientific storage guide](docs/guides/scientific-storage.md) records the FS
 resource deployment, FS-3 development retirement, explicit EpiZoo location
 configuration and fresh UAT workspace.
 
-[UA3.6.5-R7](docs/architecture/ua3.6.5-r7-agent-internal-state-lifecycle-simplification.md)
-simplifies ongoing research Sessions. Clarifications and questions are interactions;
-only scientific execution reserves a Run, and accepted results publish immutable
-Revisions with exact parentage. Atomic Session files reuse an already validated
-snapshot only when their complete bytes are unchanged. Scientific success remains
-separate from report/answer completion. Interrupted response processing is visible,
-and **Recover saved progress** reconciles existing work without restarting science.
-The two-panel browser offers local recent conversations and earlier-message paging.
-Private inputs/results remain reusable within their Session; explicit reference
-sharing continues through the existing ScientificResourceLibrary. The linked record
-owns bounded validation and remaining limitations; historical milestone descriptions
-of superseded Session mechanics are not current implementation requirements.
+A Session contains private registrations and the verified products of its Runs.
+AI Research presents concise file and result descriptions with the tool catalog.
+The model can request more information and select exact inputs across Runs.
+History and downloads work directly, including for a successful upstream step
+when a later step fails or is cancelled. Scientific success remains separate
+from report and answer completion. **Recover saved progress** reconciles an
+interrupted write or response without restarting science. Explicit reference
+sharing continues through the ScientificResourceLibrary. See the
+[scientific binding guide](docs/guides/scientific-binding.md).
+The [earlier Session design](docs/architecture/ua3.6.5-r7-agent-internal-state-lifecycle-simplification.md)
+describes the historical state and navigation format.
+
 The Agent-wide R7 follow-up reviews all internal owners. Supported requests with
 missing files use the existing durable role prerequisites, including an initially
 empty source set. Uploading the file in a later reply continues the original
@@ -162,7 +162,7 @@ replaces the single production annotation operation with deterministic iterative
 native science and hierarchical H5AD publication. See the
 [cell-type annotation guide](docs/guides/cell-type-annotation.md) for exact source
 binding, SnapATAC2 Gene Activity, S0-M4 and D3 identity evidence, Q3 comparisons, figures, downloads, child progress
-and result-scoped editing. Runtime, RunStore, Revision and native scientific
+and result-scoped editing. Runtime, RunStore, Session and native scientific
 owners remain shared. The MAESTRO executable route is retired; historical R6
 acceptance records retain their original meanings and files.
 

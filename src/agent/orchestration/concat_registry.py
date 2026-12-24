@@ -173,8 +173,7 @@ def tool_spec():
         scientific_delivery=delivery_spec(owner, 'scientific_native_result', h5ad_roles=('combined.h5ad',)),
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND, producer_ports=('dataset',),
             describe=publication.describe, publication_record=publication.publication_record,
-            reuse_result=publication.reuse_result, proof_metadata=publication.proof_metadata,
-            independent_active_publications=True),
+            reuse_result=publication.reuse_result, proof_metadata=publication.proof_metadata),
         result_contract=ResultContract('CellConcatenationResult', owner.RESULT_FIELDS, planning_fields={
             'matrix_path': _planning_result('Combined H5AD.', bindable=True, artifact=A.RAW_SCATAC),
             'matrix_sha256': _planning_result('Combined H5AD digest.', bindable=True, artifact=A.RAW_SCATAC)}),

@@ -103,7 +103,7 @@ class MultiInputModel:
         steps = [clustering, evaluation]
         if self.variant == 'repeat_consumer':
             steps.insert(1, deepcopy(clustering) | dict(step_id='other_clustering'))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
                 products=[dict(name='evaluation',step_id='evaluation',product='clustering_evaluation',use=[])], steps=steps)))
 
 

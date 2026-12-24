@@ -42,7 +42,7 @@ def test_revision_browsing_is_read_only_and_has_one_selector():
     viewing = source[source.index('async function loadRevision'):source.index('async function loadRevision') + 1200]
     assert '/activate' not in viewing
     continuation = source[source.index('async function continueFromResult'):source.index('async function openResultParameters')]
-    assert '/activate`, "POST"' in continuation
+    assert '/activate' not in continuation
     assert 'element("utterance").value = ""' not in continuation
     assert 'postSubmission' not in continuation
     assert 'Continue from this result.' not in source

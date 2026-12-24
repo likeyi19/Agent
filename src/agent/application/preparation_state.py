@@ -72,7 +72,6 @@ def amended_products(candidate, interactions, interaction):
     """A presentation edit leaves the immutable scientific candidate intact."""
     from agent.orchestration.semantic_compiler import PlannedProduct
     products = {p.name:p for p in candidate.products}
-    retained = dict.fromkeys(candidate.retain)
     for turn in amendments(interactions, interaction):
         record = turn.preparation
         if record['candidate_origin'] != interaction.preparation['candidate_origin'] or 'candidate' in record:
@@ -80,14 +79,12 @@ def amended_products(candidate, interactions, interaction):
         change = record['amendment']
         for name in change.get('omit', ()):
             products.pop(name, None)
-            retained.pop(name, None)
         for item in change.get('products', ()):
             product = PlannedProduct(**dict(item, use=tuple(item['use'])))
             products[product.name] = product
-        retained.update(dict.fromkeys(change.get('retain', ())))
-    if tuple(products.values()) == candidate.products and tuple(retained) == candidate.retain:
+    if tuple(products.values()) == candidate.products:
         return candidate
-    return replace(candidate, products=tuple(products.values()), retain=tuple(retained))
+    return replace(candidate, products=tuple(products.values()))
 
 
 def head(interactions, task_id):
@@ -836,7 +833,8 @@ def validate_exact_submission(interactions, interaction, previous):
     if received.get('registered_input') is not None:
         original = next(i for i in interactions if i.turn_id == record['task_origin'])
         identities = [admitted.get('registered_input'), (original.submission or {}).get('registered_input')]
-        offered = previous.snapshot.get('dialogue', {}).get('source_view', {}).get('registered_input')
+        from .local_resources import source_view
+        offered = (source_view(previous) or {}).get('registered_input')
         if (offered is not None and offered.get('composition') == 'scientific-role-selection.v1'
                 and offered.get('attachment_candidates') is True and _serialize(offered.get('roles')) == []
                 and offered.get('resource_choice') is None):
@@ -986,8 +984,9 @@ def continued_admission(interactions, record, request_id):
             raise SessionError('Scope answer requires one originating declaration.')
         rows[0]['step_id'] = answer['value']
     from .source_observations import apply_source_choices
+    from .local_resources import source_view
     admitted = apply_source_choices(admitted, record['answers'], requirements, None,
-        captured_group=previous.snapshot.get('dialogue', {}).get('source_view', {}).get('registered_input'))
+        captured_group=(source_view(previous) or {}).get('registered_input'))
     if withdrawn := record.get('amendment', {}).get('withdraw'):
         from .structured_parameters import withdraw_requirements
         withdraw_requirements(admitted, previous, interactions, withdrawn)
@@ -1032,11 +1031,12 @@ def validate_record(session_id, interaction, preceding):
             raise SessionError('Preparation changed task identity.')
     if 'candidate' in record:
         if (record['candidate_origin'] != interaction.turn_id
-                or candidate_identity(candidate_from_record(record['candidate'])) != record['candidate_id']
+                or digest(_serialize(record['candidate'])) != record['candidate_id']
                 or not isinstance(record.get('contract_identity'), str)):
             raise SessionError('Canonical candidate identity changed.')
     elif record['candidate_origin'] is not None:
-        if candidate_identity(candidate_for(preceding, record)) != record['candidate_id']:
+        owner = next((i.preparation for i in preceding if i.turn_id == record['candidate_origin']), None)
+        if not owner or 'candidate' not in owner or owner['candidate_id'] != record['candidate_id']:
             raise SessionError('Candidate reference changed.')
     elif record['candidate_id'] is not None:
         raise SessionError('Candidate has no canonical origin.')

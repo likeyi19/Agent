@@ -16,7 +16,6 @@ class ActiveContextItem:
     binding: PriorOutputBinding
     label: str | None = None
     selected: bool = False
-    focused: bool = False
 
 
 @dataclass(frozen=True)
@@ -55,22 +54,15 @@ class ActivePlanningContext:
                       'producer_tool': i.binding.tool_name, 'source_port': i.binding.source_port,
                       'verification_mode': i.binding.verification_mode,
                       **({'label': i.label} if i.label else {}),
-                      **({'explicitly_selected': True} if i.selected else {}),
-                      **({'focused': True} if i.focused else {})}
+                      **({'explicitly_selected': True} if i.selected else {})}
                      for i in self.items
-                     if not self.results or i.focused or i.selected or i.handle in referenced)
+                     if not self.results or i.selected or i.handle in referenced)
 
     def public_research_context(self):
         selected = set(self.task.get('references', ()))
         selected.update(self.task.get('input_results', ()))
         for row in self.task.get('retained_parameters', ()):
             selected.update(row.get('candidates', (row['result'],)))
-        selected.update(row['handle'] for row in self.results if 'current' in row['relations'])
-        while True:
-            dependencies = {h for row in self.results if row['handle'] in selected for h in row['derived_from']}
-            if dependencies <= selected:
-                break
-            selected.update(dependencies)
         results = [_serialize(row) for row in self.results if row['handle'] in selected]
         available = {item.handle for item in self.items}
         for row in results:

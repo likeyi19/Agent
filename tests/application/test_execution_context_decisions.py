@@ -186,7 +186,7 @@ def test_planning_result_projection_includes_recorded_dependencies_without_unrel
     results = (dict(handle='g0', relations=['current'], derived_from=['g1']),
                dict(handle='g1', relations=['parent'], derived_from=[]),
                dict(handle='g2', relations=['previous_active'], derived_from=[]))
-    context = ActivePlanningContext('session', 'captured', 2, (), results)
+    context = ActivePlanningContext('session', 'captured', 2, (), results, dict(input_results=['g0'], references=['g1']))
     payload = context.public_research_context()
     assert [r['handle'] for r in payload['results']] == ['g0', 'g1']
     assert payload['results'][0]['reusable_inputs'] == []

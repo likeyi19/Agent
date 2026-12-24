@@ -26,4 +26,4 @@ def tool_spec():
             SemanticProducerPortSpec('result', owner.CONTRACT, (SemanticPortMember('path', 'manifest_path'), SemanticPortMember('sha256', 'manifest_sha256'))),)),
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND, producer_ports=('result',),
             describe=pub.describe, publication_record=pub.publication_record, reuse_result=pub.reuse_result,
-            proof_metadata=pub.proof_metadata, independent_active_publications=True))
+            proof_metadata=pub.proof_metadata))

@@ -269,7 +269,7 @@ def test_empty_evidence_is_unknown_not_impossible(app, monkeypatch):
     assert candidate.explanation.support == 'insufficient_evidence'
     assert 'group_value' in candidate.readiness['required_ports_without_supplied_request_source']
     assert result.text == '' and candidate.readiness['request_scope'] == 'no_execution_inputs_bound'
-    assert model.calls[-1]['context']['captured_output_count'] == 1
+    assert 'captured_output_count' not in model.calls[-1]['context']
 
 
 def test_catalog_is_shared_projection_and_no_recommendation_rule(app, monkeypatch):
@@ -305,7 +305,7 @@ def test_evidence_mutation_during_answer_rejected(app, monkeypatch):
 def test_offered_historical_evidence_needs_no_literal_internal_reference(app, monkeypatch):
     original, _, _ = accepted(app,'inspect_scATAC')
     accepted(app,'inspect_scATAC',name='second')
-    result = ask(guard(app,monkeypatch),model=Model(decision('r1')))
+    result = ask(guard(app,monkeypatch),model=Model(decision('r0')))
     assert result.status == 'answered'
     assert result.guidance.candidates[0].reference['targets'][0]['revision_id'] == original
 
@@ -427,7 +427,9 @@ def test_guidance_schema_remains_strict_and_source_scoped(app,monkeypatch):
     assert ask(app,model=ValidatingModel()).status=='answered'
     state=app.sessions.load('session')
     captured=_serialize(state.interactions[-1].snapshot)
-    public=dialogue.public(captured,state,app.registry,sessions=app.sessions,utterance='What next?')
+    from agent.application.turn_context import result_groups
+    public=dialogue.public(captured,state,app.registry,sessions=app.sessions,
+                           groups=result_groups(captured,state),files={})
     assert 'guidance_predecessor' in public
     # Registry descriptions and precise input requirements, not a runnable flag.
     c=guidance.capability_details(app.registry, {'run_replicate_differential_accessibility':None})['tools']['run_replicate_differential_accessibility']

@@ -135,7 +135,7 @@ def test_registry_composes_analysis_and_evaluation():
 
 @pytest.mark.parametrize('fail', [True, False])
 def test_durable_evaluation_and_delivery(tmp_path, monkeypatch, fail, download_h5ad):
-    from agent.orchestration.prior_outputs import failed_step_inputs, bind_output
+    from agent.orchestration.prior_outputs import bind_output
     from agent.report.evidence import build_analysis_evidence
     from agent.report.analysis_report import build_analysis_report
 
@@ -160,7 +160,6 @@ def test_durable_evaluation_and_delivery(tmp_path, monkeypatch, fail, download_h
     assert file_sha256(publication['analysis_path']) == publication['analysis_sha256']
     if fail:
         assert run.status is RunStatus.FAILED
-        assert failed_step_inputs(store.load(run.run_id), registry) == {('first', 'dataset'): 'analysis_path'}
         assert bind_output(store, registry, run.run_id, 'first', 'dataset').manifest_sha256 == publication['manifest_sha256']
     else:
         assert run.status is RunStatus.SUCCEEDED

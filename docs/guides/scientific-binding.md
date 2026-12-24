@@ -11,6 +11,19 @@ exact original attachment in its captured raw declaration. Its derived native
 registration does not replace that identity or extend the parameter to a
 downstream matrix, another file, or another input port.
 
+## Selecting Session objects
+
+The first research decision sees tools, files and products together. Current
+uploads and UI selections accompany the researcher's words. The model chooses
+the operands for the operation or question. For example, a researcher may
+highlight three results and ask to compare two of them. Only those two results
+belong in the comparison. An explicitly empty file selection uses no uploads.
+
+Result descriptions include ordered direct inputs from recorded arguments.
+The model can inspect a file's fields or a product's properties in the same
+request as tool details. Field names are read on demand and reused during the
+request. A missing role can still be answered through clarification.
+
 ## Defining and selecting capabilities
 
 Start at ToolRegistry. For a trusted keyword callable that consumes ordinary
@@ -76,15 +89,18 @@ types. A single exact string and structured form submissions remain supported.
 
 ## Reusing scientific objects in a Session
 
-AI Research derives available scientific objects from the Session's input
-registrations, accepted Revisions and scientific publications. A Session holds
-working references by role alongside its active Revision. Each continuation uses
-these same captured objects for interpretation, planning, and preparation.
-When a required role has one suitable candidate, preparation binds it. When
-several choices fit, it offers their exact identities. Selecting a historical
-object can supply a new operation without changing the recorded history of the
-source result. Reading or previewing a historical result preserves the working
-references.
+AI Research shows concise Session file and verified result descriptions alongside
+the tool overview. The model identifies the relevant tools, files and results.
+The planning decision receives their definitions and the selected scientific
+details together. A shared inspection request can also ask for more information.
+Current uploads, explicit selections and previous use are separate facts.
+
+Select files by their offered references and prior products by their originating
+Run and verified step. Operations can consume part of a group and mix uploaded
+and generated inputs in the requested order. Reading an older product requires
+no switch. Each producing Run keeps its own outputs. A completed upstream step
+remains accessible when later work fails or is cancelled. The Session stores
+the result links. The Run and actual artifacts supply the scientific facts.
 
 A dataset's confirmed species, assembly, and measurement apply to its exact
 recorded source. The model publication supplies its method and preprocessing
@@ -188,9 +204,8 @@ source pins are checked against their recorded bytes. Changed consumed authority
 returns INVALID. Restoring exact bytes permits a new explicit recheck. Missing external-input
 Requirements can recapture explicitly supplied offers. Resume never acquires another
 candidate or executes science, even when preparation becomes READY. It cannot
-retry a task already submitted through SessionTurn. A consumed active Revision
-change requires selecting the original scientific context under the existing
-Revision owner; preparation does not grant a historical-context bypass.
+retry a task already submitted through SessionTurn. Recheck the identities
+of consumed inputs when resuming the task.
 
 An explicit resume captures newly available configured/shared references through
 the existing resource discovery owner. It preserves prior definitions and selected
@@ -225,7 +240,7 @@ READY does not erase a later output-selection or execution-admission failure;
 the status retains that error and states that scientific execution has not started.
 If first acceptance rejects source drift after native execution, its saved failure
 response is reused exactly. Response preparation does not regenerate or overwrite
-that durable rejection, and no Revision is accepted by retrying presentation.
+that durable rejection, and retrying presentation leaves scientific results unchanged.
 
 Strict compilation and preflight still precede atomic scientific reservation.
 Accepted parameter evidence follows the same task ancestry and active answer

@@ -392,7 +392,7 @@ def test_prediction_continuation_replay(registry, monkeypatch, tmp_path, explici
     from types import SimpleNamespace as NS
     import anndata as ad
     import pandas as pd
-    from agent.application.dialogue_execution import _research_intent, _validate_research_intent
+    from agent.application.dialogue_execution import _research_intent
     from agent.orchestration.active_context import ActiveContextItem, ActivePlanningContext, planning_context
     from agent.orchestration.scientific_inputs import ScientificDiagnostic
     from agent.schemas.prior_output import PriorOutputBinding, PriorOutputRef
@@ -428,11 +428,10 @@ def test_prediction_continuation_replay(registry, monkeypatch, tmp_path, explici
     decision = interpret_value(wire,text,public)
     intent = _research_intent(interaction, decision)
     interaction.admitted = dict(tool=tool, arguments=[asdict(d) for d in decision.arguments], **intent)
-    _validate_research_intent(interaction)
     settings = _bind_arguments(registry, text, {}, decision.arguments)
     binding = PriorOutputBinding('r3','train',rep.PT_TRAIN,'model','epiagent_pt_model.v1','a'*64,'b'*64,'c'*64)
     model = PriorOutputRef(binding,'manifest_path')
-    item = ActiveContextItem('ctx.0',binding,selected=explicit,focused=True)
+    item = ActiveContextItem('ctx.0',binding,selected=explicit)
     entries = [dict(id='base',kind='representation_model',resource=dict(method='epiagent',species='human',
                 assembly='hg38',files=dict(checkpoint=base)))]
     monkeypatch.setattr(rep,'library',lambda:NS(entries=lambda:entries, check=lambda e:e['resource']))
@@ -463,9 +462,9 @@ def test_prediction_continuation_replay(registry, monkeypatch, tmp_path, explici
             choice = _research_intent(interaction,interpret_value(ambiguous,text,public))
             second = ActiveContextItem('ctx.1',replace(binding,run_id='r4'))
             menu = replace(active,items=(replace(item,selected=False),second),results=(*active.results,other),task=choice)
-            from agent.application.scientific_context import ScientificContext, accepted
+            from agent.application.scientific_context import ScientificContext
             view = ScientificContext(NS(_application=NS(registry=registry, run_store=None)),
-                NS(submission=None),menu.items,dict(context='current'),(),dict(model=[accepted(binding)]),{})
+                NS(submission=None),menu.items,dict(context='current'),(),{})
             spec=registry.get(tool)
             port=next(p for p in spec.semantic_planning.consumer_ports if p.name=='model')
             with planning_context(menu):
@@ -508,7 +507,7 @@ def test_multiple_models_scoped_to_consumer_and_exact_answer(registry):
         return ActiveContextItem(f'ctx.{i}', binding)
     items = (item(0,rep.PT_TRAIN),item(1,rep.PT_TRAIN),item(2,rep.CLASSIFIER))
     ctx = ScientificContext(NS(_application=NS(registry=registry,run_store=None)), NS(submission=None),
-                            items,dict(context='current'),(),{}, {})
+                            items,dict(context='current'),(),{})
     def model(tool):
         spec=registry.get(tool)
         return spec, next(p for p in spec.semantic_planning.consumer_ports if p.name=='model')

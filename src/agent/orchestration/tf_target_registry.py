@@ -121,5 +121,4 @@ def tool_spec():
         durable_hooks=DurableToolHooks(owner.execute, publication.recover), recovery_policy_version=owner.CONTRACT,
         exception_classifier=classify, scientific_authority=ScientificAuthorityHooks(kind=owner.KIND,
             producer_ports=('enrichment',), describe=publication.describe, publication_record=publication.publication_record,
-            reuse_result=publication.reuse_result, proof_metadata=publication.proof_metadata,
-            independent_active_publications=True))
+            reuse_result=publication.reuse_result, proof_metadata=publication.proof_metadata))

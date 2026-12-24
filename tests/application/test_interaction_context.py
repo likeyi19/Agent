@@ -129,7 +129,7 @@ def test_group_alias_evidence_mismatch_fails_closed(app, monkeypatch):
     model = Model(question('g0'))
     result = ask(app, 'mismatch', 'Explain this result.', model)
     assert result.status == 'unavailable' and result.error.code == 'INTERACTIVE_REFERENCE_INVALID'
-    assert not model.calls and result.scientific is None
+    assert len(model.calls) == 1 and result.scientific is None
 
 
 @pytest.mark.parametrize('role', ['@current_result', '@most_recently_created'])
@@ -157,34 +157,20 @@ def test_current_and_latest_creation_remain_distinct_after_rollback(app, monkeyp
     assert app.sessions.load('session').active_revision_id == old
 
 
-def test_creation_scope_excludes_retained_old_run_outputs(app, monkeypatch):
-    accepted(app, 'compute_scATAC_qc')
+def test_creation_scope_does_not_inherit_old_run_outputs(app, monkeypatch):
+    accepted(app, 'inspect_scATAC')
     pending(app, 'selection')
-    original = AnalysisSessions.start_turn
-    from agent.application import OutputSelection
-    def retaining(self, session_id, turn_id, request, outputs, **options):
-        return original(self, session_id, turn_id, request,
-            (OutputSelection('selection', outputs[0].step_id, outputs[0].output_key),),
-            **dict(options, retain=('output0',)))
-    with monkeypatch.context() as patch:
-        patch.setattr(AnalysisSessions, 'start_turn', retaining)
-        # The accepted() helper records scripted metadata without reusable
-        # scientific authority. This test checks the read-only result scope;
-        # executable retained-output authority is covered by its owner suite.
-        from agent.orchestration import prior_outputs
-        patch.setattr(prior_outputs, 'validate_active_outputs', lambda *args: None)
-        rid = accepted(app, 'select_scATAC_cells', name='selection',
-            arguments={'min_qc_fragment_records': 1, 'min_tss_enrichment': '4'})[0]
+    rid = accepted(app, 'inspect_scATAC', name='selection', overrides={'n_cells':7})[0]
     app = forbid_work(app, monkeypatch)
     def check(prompt):
         roles = prompt['dialogue']['result_referents']
-        assert roles['@current_result']['status'] == 'ambiguous'
+        assert roles['@current_result']['status'] == 'available'
         assert roles['@most_recently_created']['status'] == 'available'
         assert roles['@previous_turn_result']['status'] == 'available'
-    result, _ = role_answer(app, 'created', '@previous_turn_result', callback=check, fields=('n_selected',))
+    result, _ = role_answer(app, 'created', '@previous_turn_result', callback=check, fields=('n_cells',))
     assert result.status == 'answered'
     assert result.scientific.claims[0].source['revision_id'] == rid
-    assert result.scientific.claims[0].source['output_locator']['name'] == 'selection'
+    assert result.scientific.claims[0].source['output_locator']['name'] == 'output0'
 
 
 def test_previous_answer_preserves_subject_and_comparison_ambiguity(app, monkeypatch):
@@ -345,10 +331,11 @@ def test_active_analysis_focus_after_conversation_navigation_and_selection(app, 
             dialogue = prompt['dialogue']
             choice, = dialogue['result_referents']['@active_analysis']['targets']
             group, = (g for g in dialogue['result_groups'] if g['handle'] == choice['group'])
-            assert group['is_active'] and group['evidence_status'] == 'available'
+            assert group['handle'] == choice['group'] and 'evidence_status' not in group
             if selected:
                 chosen, = dialogue['selected_input_results']
                 assert chosen != group['handle']
+                return question(chosen)
             else:
                 assert not dialogue.get('selected_input_results')
             return question('@active_analysis')
@@ -393,7 +380,7 @@ def test_active_analysis_does_not_substitute_for_damaged_evidence(app, monkeypat
     path.write_bytes(path.read_bytes() + b' ')
     guarded = forbid_work(app, monkeypatch)
     def unavailable(prompt):
-        assert prompt['dialogue']['result_referents']['@active_analysis']['status'] == 'unavailable'
+        assert prompt['dialogue']['result_referents']['@active_analysis']['status'] == 'available'
     out, _ = role_answer(guarded, 'read', '@active_analysis', callback=unavailable)
     assert out.status in ('failed','unavailable')
     assert len(guarded.sessions.load('session').turns) == 1
@@ -409,7 +396,7 @@ def test_active_analysis_is_read_only_at_scientific_preparation(app, monkeypatch
     def decide(prompt):
         dialogue = prompt['dialogue']
         target, = dialogue['result_referents']['@active_analysis']['targets']
-        group, = dialogue['result_groups']
+        group, = [g for g in dialogue['result_groups'] if g['handle'] == target['group']]
         assert target['group'] == group['handle'] and group['tool'] == 'map_query_data'
         assert not dialogue.get('selected_input_results')
         return dict(kind='execute_plan', target='inspect_scATAC', context='none')

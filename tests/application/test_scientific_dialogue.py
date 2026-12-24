@@ -250,7 +250,7 @@ def test_new_science_routes_to_existing_planner_and_executor(app, tmp_path):
                 step = dict(step_id='inspect', tool='inspect_scATAC', sources=[], control_dependencies=[])
                 product = dict(name='inspection', step_id=step['step_id'], product='n_cells', use=[])
                 return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step],
-                    products=[product], retain=[])))
+                    products=[product])))
             return super().complete(prompt=prompt,response_schema=response_schema)
     model = ScientificModel(dict(kind='execute_plan',target='inspect_scATAC'))
     class Planner(LLMPlanner):
@@ -322,7 +322,7 @@ def test_historical_target_uses_exact_offered_identity_without_lexical_gate(app,
     accepted(app,'inspect_scATAC',overrides={'n_cells':2})
     accepted(app,'inspect_scATAC',name='next',overrides={'n_cells':4})
     app = forbid_work(app,monkeypatch)
-    correct = ask(app,'old','Explain the earlier assay result.',Model(question('r1'),['n_cells']))
+    correct = ask(app,'old','Explain the earlier assay result.',Model(question('r0'),['n_cells']))
     assert correct.status == 'answered' and any('historical' in text for text in correct.scientific.limitations)
     follow = ask(app,'old-follow','Why?',Model(question('@focus'),['n_cells']))
     assert follow.status == 'answered' and follow.scientific.claims[0].value == 2
@@ -390,7 +390,7 @@ def test_comparison_context_allows_exact_partial_fact_without_comparison(app, mo
     def omit(value):
         c=next(c['claim_id'] for c in value['evidence']['claims'] if c['field']=='n_cells' and c['target']=='t0')
         return dict(support='supported',paragraphs=[dict(text='The accepted cell count is recorded.', kind='finding', citations=[c], comparisons=[])])
-    model=Model(question('r0',comparison=dict(output='r1',subject=None)),response=omit)
+    model=Model(question('r1',comparison=dict(output='r0',subject=None)),response=omit)
     result = ask(forbid_work(app,monkeypatch),'partial','Compare with the parent.',model)
     assert result.status == 'answered'
     assert len(result.scientific.claims) == 1
@@ -418,7 +418,7 @@ def test_evidence_changed_during_generation_is_rejected(app, monkeypatch):
         path.write_bytes(path.read_bytes()+b' ')
         c=next(c['claim_id'] for c in value['evidence']['claims'] if c['field']=='n_cells')
         return dict(support='supported',paragraphs=[dict(text='The accepted cell count is recorded.', kind='finding', citations=[c], comparisons=[])])
-    result=ask(forbid_work(app,monkeypatch),'a','Explain this result.',Model(question(),response=response))
+    result=ask(forbid_work(app,monkeypatch),'a','Explain this result.',Model(question('r0'),response=response))
     assert result.status=='unavailable' and result.scientific is None
 
 
@@ -430,7 +430,7 @@ def test_navigation_during_generation_marks_captured_result_historical(app, monk
         app.sessions.switch('session','back',original,expected_generation=2)
         c=next(c['claim_id'] for c in value['evidence']['claims'] if c['field']=='n_cells')
         return dict(support='supported',paragraphs=[dict(text='The accepted cell count is recorded.', kind='finding', citations=[c], comparisons=[])])
-    result=ask(app,'a','Explain this result.',Model(question(),response=response))
+    result=ask(app,'a','Explain this result.',Model(question('r1'),response=response))
     assert result.status=='answered' and any('historical' in text for text in result.scientific.limitations)
     assert result.scientific.claims[0].value==4
     assert result.scientific.claims[0].source['revision_id']==newer

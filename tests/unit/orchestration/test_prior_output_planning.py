@@ -1,6 +1,5 @@
 """Bounded context wire/compiler and backwards-compatible plan identity."""
 from dataclasses import replace
-from itertools import permutations
 import json
 from types import SimpleNamespace
 
@@ -9,7 +8,7 @@ import pytest
 from agent.schemas import AgentRequest, AgentPlan, PlanStep, StepOutputRef, StepStatus
 from agent.schemas.prior_output import PriorOutputBinding, PriorOutputRef
 from agent.schemas.run_state import RunLifecycleStatus, _decode_plan, fingerprint_plan
-from agent.orchestration.prior_outputs import failed_step_inputs
+from agent.orchestration.prior_outputs import _available
 from agent.orchestration import build_default_tool_registry
 from agent.orchestration.active_context import ActiveContextItem, ActivePlanningContext, planning_context
 from agent.orchestration.semantic_prompt import build_semantic_planning_prompt
@@ -152,95 +151,8 @@ def test_unicode_step_anchor_matches_existing_session_locator_contract():
     assert accepted_step_digest(step) == locator_digest(step.to_dict())
 
 
-def test_failed_step_offers_only_its_verified_independent_input_port():
-    registry = build_default_tool_registry()
-    source = SimpleNamespace(step_id='first', tool_name='run_scanpy', status=StepStatus.SUCCEEDED,
-        resolved_arguments={'input_path': '/data/raw'},
-        verification=SimpleNamespace(passed=True, artifact_authority={'schema_version': 2}),
-        result=dict(matrix_path='/data/a', matrix_sha256='a'*64, manifest_path='/data/m', manifest_sha256='b'*64))
-    failed = SimpleNamespace(step_id='next', tool_name='run_scanpy', status=StepStatus.FAILED,
-                             resolved_arguments={'input_path': '/data/a'})
-    first = PlanStep('first', 'run_scanpy', source.resolved_arguments)
-    planned = PlanStep('next', 'run_scanpy', {'input_path': StepOutputRef('first', 'matrix_path')}, ('first',))
-    plan = AgentPlan('p', 'r', 'fixture', (planned, first))
-    state = SimpleNamespace(lifecycle_status=RunLifecycleStatus.FAILED, plan=plan, steps=[source, failed])
-    assert failed_step_inputs(state, registry) == {('first', 'dataset'): 'matrix_path'}
-    for item, key, value in (
-        (state, 'lifecycle_status', RunLifecycleStatus.RUNNING),
-        (failed, 'resolved_arguments', {'input_path': '/data/other'}),
-        (failed, 'resolved_arguments', {}),
-        (state, 'plan', replace(plan, steps=(first, replace(planned, arguments={'input_path': '/data/a'})))),
-        (source, 'status', StepStatus.FAILED),
-        (source, 'verification', None),
-        (source.verification, 'passed', False),
-        (source.verification, 'artifact_authority', None),
-        (source.verification, 'artifact_authority', {'schema_version': 1}),
-        (source, 'result', dict(matrix_path='/data/a')),
-    ):
-        previous = getattr(item, key)
-        setattr(item, key, value)
-        assert failed_step_inputs(state, registry) == {}
-        setattr(item, key, previous)
-
-
-@pytest.mark.parametrize('fork', [False, True])
-def test_failed_step_recovery_follows_consumed_edges_in_every_plan_order(fork):
-    registry = build_default_tool_registry()
-    train = PlanStep('train', 'train_rdi_model', {'input_path': '/reference'})
-    infer = PlanStep('infer', 'infer_reference_embeddings', {
-        'trained_model_path': StepOutputRef('train', 'manifest_path'),
-        'trained_model_sha256': StepOutputRef('train', 'manifest_sha256'),
-    }, ('train',))
-    evaluate = PlanStep('evaluate', 'evaluate_reference_integration', {
-        'input_path': StepOutputRef('infer', 'analysis_path'),
-    }, ('infer',))
-
-    def published(step, arguments, **outputs):
-        return SimpleNamespace(step_id=step.step_id, tool_name=step.tool_name, status=StepStatus.SUCCEEDED,
-            resolved_arguments=arguments, verification=SimpleNamespace(passed=True, artifact_authority={'schema_version': 2}),
-            result=dict(manifest_path='/' + step.step_id, manifest_sha256='a'*64, **outputs))
-
-    model = published(train, train.arguments)
-    linked = {'trained_model_path': '/train', 'trained_model_sha256': 'a'*64}
-    reference = published(infer, linked, analysis_path='/integrated', analysis_sha256='b'*64)
-    failed = SimpleNamespace(step_id='evaluate', tool_name=evaluate.tool_name, status=StepStatus.FAILED,
-                             resolved_arguments={'input_path': '/integrated'})
-    planned = [train, infer, evaluate]
-    steps = [model, reference]
-    if fork:
-        # Neither the other inference from this model nor an unrelated matrix was consumed.
-        sibling = replace(infer, step_id='sibling')
-        other = PlanStep('unrelated', 'run_scanpy', {'input_path': '/other'})
-        planned.extend((sibling, other))
-        steps.append(published(sibling, linked, analysis_path='/sibling', analysis_sha256='c'*64))
-        steps.append(published(other, other.arguments, matrix_path='/other', matrix_sha256='d'*64))
-    state = SimpleNamespace(lifecycle_status=RunLifecycleStatus.FAILED, steps=[*steps, failed])
-    views = {('infer', 'model'): 'manifest_path', ('infer', 'dataset'): 'analysis_path'}
-    for order in permutations(planned):
-        state.plan = AgentPlan('p', 'r', 'fixture', order)
-        assert failed_step_inputs(state, registry) == {**views, ('train', 'model'): 'manifest_path'}
-    reference.resolved_arguments = {}
-    assert failed_step_inputs(state, registry) == views
-    reference.resolved_arguments = linked
-    reference.verification.passed = False
-    assert failed_step_inputs(state, registry) == {}
-
-
-def test_selected_sibling_survives_unrelated_failure_only_with_its_own_proof():
-    registry = build_default_tool_registry()
-    model = PlanStep('train', 'train_rdi_model', {'input_path': '/reference'}, materialize=True)
-    failed = PlanStep('other', 'run_scanpy', {'input_path': '/other'})
-    verified = SimpleNamespace(passed=True, artifact_authority={'schema_version': 2})
-    stored = SimpleNamespace(step_id=model.step_id, tool_name=model.tool_name, status=StepStatus.SUCCEEDED,
-        resolved_arguments=model.arguments, verification=verified,
-        result=dict(manifest_path='/train', manifest_sha256='a'*64))
-    state = SimpleNamespace(lifecycle_status=RunLifecycleStatus.FAILED,
-        plan=AgentPlan('p', 'r', 'fixture', (model, failed)), steps=[stored, SimpleNamespace(
-            step_id=failed.step_id, tool_name=failed.tool_name, status=StepStatus.FAILED,
-            resolved_arguments=failed.arguments)])
-    assert failed_step_inputs(state, registry) == {('train', 'model'): 'manifest_path'}
-    verified.passed = False
-    assert failed_step_inputs(state, registry) == {}
-    verified.passed = True
-    state.plan = replace(state.plan, steps=(replace(model, materialize=False), failed))
-    assert failed_step_inputs(state, registry) == {}
+@pytest.mark.parametrize('status', [RunLifecycleStatus.FAILED, RunLifecycleStatus.CANCELLED,
+                                    RunLifecycleStatus.INTERRUPTED, RunLifecycleStatus.SUCCEEDED])
+def test_completed_products_do_not_require_a_failed_consumer(status):
+    assert _available(SimpleNamespace(lifecycle_status=status))
+    assert not _available(SimpleNamespace(lifecycle_status=RunLifecycleStatus.RUNNING))

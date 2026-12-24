@@ -221,7 +221,7 @@ def test_qc_result_edit_uses_native_defaults_without_refitting(native,sample):
             if 'turn_schema_version' in payload:
                 return json.dumps(dict(turn_schema_version=1,decision=dict(kind='execute_plan',target='run_snapatac2')))
             if 'semantic_prompt_version' in payload:
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan', retain=[],
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
                 products=[dict(name='filtered',step_id='filter',product='dataset',use=[])], steps=[dict(step_id='filter',
                     tool='run_snapatac2',control_dependencies=[],sources=[
                         dict(target='function_name',source=dict(kind='registered_choice',choice='pp.filter_cells')),

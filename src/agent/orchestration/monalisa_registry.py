@@ -50,7 +50,7 @@ def tool_spec():
             for k in ('manifest_path', 'manifest_sha256', 'table_path', 'table_sha256')}),
         durable_hooks=DurableToolHooks(owner.execute, owner.recover), exception_classifier=classify, recovery_policy_version=owner.POLICY,
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND, producer_ports=('publication', 'table'), describe=pub.describe,
-            publication_record=pub.publication_record, reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata, independent_active_publications=True),
+            publication_record=pub.publication_record, reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata),
         planning=_tool_planning(PlanningToolRole.OPERATION, owner.guidance,
             'Requires actual genomic coordinates, matching genome, motifs and supplied per-region bins. Never infer bins, expression or biological truth. Native sequence-composition correction and tests remain upstream. Genome-background sampling is unsupported. No automatic figure.'),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports), producer_ports=(

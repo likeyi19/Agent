@@ -90,7 +90,7 @@ class StringModel:
         assert port in value['products'][self.tool]['choices']
         product = dict(name='evaluation', step_id=steps[0]['step_id'], product=port, use=[])
         return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps,
-                                                               products=[product], retain=[])))
+                                                               products=[product])))
 
 
 @dataclass

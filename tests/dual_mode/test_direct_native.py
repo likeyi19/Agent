@@ -88,6 +88,14 @@ def test_explicit_save_after_axis_change(app, monkeypatch):
     snapshot=app.prepare_scientific_artifact('native',row['revision_id'],file.handle)
     try: assert b''.join(snapshot.iter_chunks())[:8]==b'\x89HDF\r\n\x1a\n'
     finally: snapshot.close()
+    install(monkeypatch, lambda data: data.n_obs)
+    selected = dict(adapter='anndata', resource_id=f"result.{row['revision_id']}.{file.handle}")
+    reused = call(app, 'reuse', inputs={'data':selected})
+    assert reused['preview']['return_value']['value'] == 2
+    app.create_session('other')
+    from agent.application.interactive import InteractiveBoundaryError
+    with pytest.raises(InteractiveBoundaryError):
+        bind(app, 'other', dict(package='scanpy', function='function', inputs={'data':selected}))
 
 
 def test_no_live_anndata_serialization(tmp_path, monkeypatch):

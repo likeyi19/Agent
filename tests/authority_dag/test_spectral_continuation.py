@@ -72,7 +72,10 @@ def test_spectral_authority_report_and_restart_graph_reuse(tmp_path,monkeypatch,
     captured['dialogue']=capture(later.sessions,current,captured,None)
     interaction=Interaction('future','Cluster the same graph.',current.active_revision_id,current.generation,captured)
     later.sessions._store._update('analysis',lambda state:replace(state,interactions=(*state.interactions,interaction)))
-    context,_=later.sessions.planning_context_for_interaction('analysis','future')
+    from agent.application.turn_context import result_groups
+    selected = [g['handle'] for g in result_groups(captured, current)]
+    context,_=later.sessions.execution_context_for_interaction('analysis','future',
+        admitted=dict(operation='plan', input_results=selected))
     model.graph_handle=next(i.handle for i in context.items if i.binding.step_id=='umap' and i.binding.source_port=='dataset')
     # Only downstream native Leiden is allowed: native code cannot be invoked
     # for feature selection, Spectral or KNN during accepted-result reuse.

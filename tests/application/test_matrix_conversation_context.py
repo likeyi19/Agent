@@ -1,5 +1,5 @@
 """Historical matrix cooutputs retain exact output identities without an execution recipe."""
-from dataclasses import asdict, replace
+from dataclasses import replace
 import pytest
 from agent.application.turn_context import snapshot
 from test_dialogue_evidence import app, accepted
@@ -18,8 +18,7 @@ def test_matrix_cooutputs_capture_one_exact_source(app, monkeypatch, reverse):
         outputs = tuple(reversed(outputs))
     turn = state.turn('initial')
     selections = tuple(replace(turn.selections[0], name=o.name, output_key=o.output_key) for o in outputs)
-    state = replace(state, revisions=(replace(revision, outputs=outputs),),
-                    turns=(replace(turn, selections=selections),))
+    state = replace(state, turns=(replace(turn, selections=selections, outputs=outputs),))
     from agent.application.scientific_dialogue import capture
     reads = []
     load = app.run_store.load
@@ -31,17 +30,16 @@ def test_matrix_cooutputs_capture_one_exact_source(app, monkeypatch, reverse):
     monkeypatch.setattr(app.run_store, 'load', observe)
     captured = snapshot(app.sessions, state)
     dialogue = capture(app.sessions, state, captured, None)
-    assert set(captured['bases'][revision_id]) == {'revision_id', 'outputs'}
-    assert captured['bases'][revision_id]['outputs'] == [asdict(o) for o in outputs]
-    assert [item['tool'] for item in dialogue['outputs']] == ['inspect_scATAC'] * 3
-    assert len(dialogue['results']) == 1
-    assert reads == [revision.run_id]
+    assert 'bases' not in captured and 'results' not in dialogue and not reads
+    from agent.application.turn_context import result_groups
+    group, = result_groups(dict(captured, dialogue=dialogue), state)
+    assert [o['output_name'] for o in group['members']] == [o.name for o in outputs]
 
 
 def test_independent_historical_matrix_sources_are_preserved_without_arbitrary_selection(app):
     accepted(app, 'inspect_scATAC', copies=2)
     captured = snapshot(app.sessions, app.sessions.load('session'))
-    base, = captured['bases'].values()
+    base, = app.sessions.load('session').to_dict()['turns']
     assert len(base['outputs']) == 2
     assert {o['step_id'] for o in base['outputs']} == {'step0', 'step1'}
     assert 'matrix_source' not in base

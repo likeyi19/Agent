@@ -70,7 +70,7 @@ def _publication(app, revision, origin, output, step_id=None, accepted=None):
     return store, run_id, step_id, step, authority, anchor, root, manifest, sha, record, spec
 
 
-def accepted_artifacts(app, session_id, revision, origin, output, *, step_id=None, publication=None, accepted=None, binding=None, handle=None):
+def accepted_artifacts(app, session_id, revision, origin, output, *, step_id=None, publication=None, accepted=None, handle=None):
     from agent.orchestration.verification_authority import _accepted
     from agent.orchestration.prior_outputs import accepted_step_digest
     from .interactive import _ScientificMatrixArtifact
@@ -78,8 +78,8 @@ def accepted_artifacts(app, session_id, revision, origin, output, *, step_id=Non
     from .session_state import digest
     store, run_id, step_id, step, authority, anchor, root, manifest, sha, record, spec = publication or _publication(
         app, revision, origin, output, step_id, accepted)
-    step_digest = (binding or output).accepted_step_sha256 if binding or output else accepted_step_digest(step)
-    authority_digest = binding.authority_sha256 if binding else authority.identity_sha256
+    step_digest = output.accepted_step_sha256 if output else accepted_step_digest(step)
+    authority_digest = authority.identity_sha256
     items = []
     definitions = spec.file_definitions(manifest)
     delivery = dict(manifest, tool_name=step.tool_name)

@@ -275,9 +275,10 @@ def test_verified_bulk_survives_presentation_failure_without_reexecution(tmp_pat
         state = app.sessions.run("analysis", "first", AgentRequest("work", "Build counts", _inputs(source)),
             [OutputSelection("counts", "bulk", "pseudobulk_path")], expected_generation=0)
     turn = state.turn("first")
-    assert turn.status == "run_succeeded" and not state.revisions
+    assert turn.status == "run_succeeded" and state.results == (turn,)
     assert production.call_count == check.call_count == prepare.call_count == 1
-    binding, = app.sessions.recoverable_outputs(state, turn.turn_id)
+    from agent.orchestration.prior_outputs import bindings_for_outputs
+    binding, = {b for _, ports in bindings_for_outputs(turn.outputs, app.run_store, app.registry) for b in ports}
     step = validate_binding(binding, store=app.run_store, registry=app.registry)
     assert step.step_id == "bulk"
     handle, = reader.scientific_artifacts_for_turn("analysis", "first")

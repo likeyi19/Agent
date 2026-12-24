@@ -232,3 +232,24 @@ def test_large_selection_preserves_final_source_identity_on_submit_and_history(c
     assert [item['resource_id'] for item in result['attachments']] == ids
     assert result['attachments'][-1]['use'] == 'consumed'
     assert backend.science_calls == ['inspect_scATAC']
+
+
+def test_session_listing_reads_own_and_legacy_records_only(chat, monkeypatch):
+    client, backend, uploads = chat
+    owner = uploads.resources
+    old = upload(client, 'a.tsv', b'legacy').json()['resource_id']
+    own = upload(client, 'b.tsv', b'current', token='next').json()['resource_id']
+    other = upload(client, 'c.tsv', b'private', session='other').json()['resource_id']
+    path = owner._path(old)
+    path.rename(owner._directory() / path.name)
+    opened = []
+    read = owner._read
+    def tracking(path):
+        opened.append(path.stem)
+        return read(path)
+    monkeypatch.setattr(owner, '_read', tracking)
+    assert {r.resource_id for r in owner.session_records('session')} == {own, old}
+    assert sorted(opened) == sorted([own, old])
+    assert owner.load(old).session_id == 'session'
+    response = client.get('/api/v1/sessions/session/interaction-options', params={'resource_ids': other})
+    assert response.status_code == 400 and 'c.tsv' not in response.text

@@ -183,7 +183,7 @@ def test_field_selection_structured_table_and_bound_citations(app, monkeypatch):
     def decision(payload):
         rows=payload['dialogue']['result_groups']
         assert len(rows)==1
-        assert 'source:treatment' in {f['field'] for f in rows[0]['categorical']['fields']}
+        assert rows[0]['categorical'] is True
         return dict(question(rows[0]['handle']),detail=selected())
     def reply(payload):
         c=next(c for c in payload['evidence']['claims'] if c['field']=='detail.category_counts')
@@ -231,7 +231,7 @@ def test_independent_sources_keep_counts_without_correspondence(app, monkeypatch
     # Make the source identities genuinely different, not just filenames.
     def decision(payload):
         groups=payload['dialogue']['result_groups']
-        return dict(question(groups[0]['handle'],comparison=dict(output=groups[1]['handle'],subject=None)),
+        return dict(question(groups[-1]['handle'],comparison=dict(output=groups[-2]['handle'],subject=None)),
             detail=selected('category_association','result:cell_type_final','result:cell_type_final'))
     # Use a third accepted source with a different experimental observation.
     root=app.workspace_root/'fixture';source=root/'third-source.h5ad'
@@ -357,7 +357,7 @@ def test_later_fields_are_paged_and_exact_user_selection_is_not_first_page_limit
     assert listing.scientific.claims[0].value['offset']==32
     def from_page(payload):
         inventory=payload['dialogue']['result_groups'][0]['categorical']
-        assert inventory['offset']==32 and 'source:condition_38' in {r['field'] for r in inventory['fields']}
+        assert inventory is True
         return dict(question('g0'),detail=selected(field='source:condition_38'))
     follow=ask(guarded,'from-page','Count condition_38 from that page.',Model(from_page,response=reply))
     assert follow.status=='answered',follow
@@ -390,11 +390,8 @@ def test_direct_independent_counts_bind_each_field_to_its_result(app,monkeypatch
         monkeypatch.setattr(AnalysisSessions,'evidence',read)
     def decision(payload):
         groups=payload['dialogue']['result_groups']
-        def result(field):
-            matches=[g['handle'] for g in groups if field in {r['field'] for r in g['categorical']['fields']}]
-            assert len(matches)==1
-            return matches[0]
-        return dict(question(result('source:treatment'),comparison=dict(output=result('source:cohort'),subject=None)),
+        assert all(g['categorical'] for g in groups)
+        return dict(question(groups[0]['handle'],comparison=dict(output=groups[1]['handle'],subject=None)),
             detail=selected('category_counts','source:treatment','source:cohort'))
     def reply(payload):
         evidence=payload['evidence']

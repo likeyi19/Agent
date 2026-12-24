@@ -134,7 +134,7 @@ def _present(outcome, state=None, *, turn_id=None):
             targets = tuple(dict.fromkeys((t['revision_id'], t['output_name'], t['subject']) for t in selected))
         if outcome.kind == 'execute' and state is not None:
             turn = state.turn(turn_id)
-            revision = next(r for r in state.revisions if r.revision_id == turn.revision_id)
+            revision = next(r for r in state.results if r.revision_id == turn.revision_id)
             grouped = {}
             for output in revision.outputs:
                 grouped.setdefault((output.run_id, output.step_id, output.accepted_step_sha256), []).append(output)
@@ -172,8 +172,8 @@ def _present(outcome, state=None, *, turn_id=None):
         if current is not None:
             locale = conversation_language(state.interactions, through_turn=turn_id)
             group = preparation.grouped_requirements(item)
-            labels = (dict(items=[preparation.capture_labels(item, row, locale, state.revisions) for row in group])
-                      if group else preparation.capture_labels(item, current, locale, state.revisions))
+            labels = (dict(items=[preparation.capture_labels(item, row, locale, state.results) for row in group])
+                      if group else preparation.capture_labels(item, current, locale, state.results))
     return PresentedResponse(kind=outcome.kind, status=status, text=text,
                              clarification=clarification, preparation_labels=labels, scientific=scientific, guidance=guidance,
                              error=None if outcome.error is None else ClientError(outcome.error.code, outcome.error.message),
@@ -350,7 +350,7 @@ def _request_contributors(state, interaction, turn, response, status):
         return None, ()
     admitted = {} if interaction is None else interaction.admitted or {}
     continuation = admitted.get('visualization_continuation')
-    revisions = {r.turn_id: r for r in state.revisions}
+    revisions = {r.turn_id: r for r in state.results}
     revision = revisions.get(turn.turn_id) if turn is not None else None
     if continuation is not None:
         revision = revisions.get(continuation['source_turn_id'])
@@ -377,15 +377,14 @@ def _result_actions(sessions, state, contributors, response):
                      if response else ())}
         return {'details': next(iter(discussed))} if len(discussed) == 1 else None
     actions = {'details': contributors[-1].revision_id}
-    from agent.orchestration.prior_outputs import optional_binding_for_locator, qualified_dependencies_for_locator
+    from agent.orchestration.prior_outputs import bindings_for_outputs
     from .structured_parameters import result_parameters
     app = sessions._application
     for candidate in reversed(contributors):
         if 'continue' not in actions:
             try:
-                if any(optional_binding_for_locator(o, app.run_store, app.registry)
-                       or qualified_dependencies_for_locator(o, app.run_store, app.registry)
-                       for o in candidate.outputs if o.run_id == candidate.run_id):
+                if any(ports for _, ports in bindings_for_outputs(
+                        candidate.outputs, app.run_store, app.registry)):
                     actions['continue'] = candidate.revision_id
             except (ValueError, RuntimeError, OSError):
                 pass
@@ -548,8 +547,8 @@ def _conversation_title(state, turns):
     description = ' · '.join(operations[:2])
     if not description and first is not None:
         description = ' '.join(first.utterance.split())
-    if not description and state.revisions and state.revisions[0].outputs:
-        description = ' '.join(state.revisions[0].outputs[0].name.split())
+    if not description and state.results and state.results[0].outputs:
+        description = ' '.join(state.results[0].outputs[0].name.split())
     return (description if len(description) <= 80 else description[:79].rstrip() + '…') or None
 
 
@@ -664,19 +663,15 @@ class InteractiveAgentApplication:
         return self.reopen_session(session_id)
 
     def reopen_session(self, session_id, *, limit=100, before_turn_id=None):
-        if type(limit) is not int or not 1 <= limit <= 1000:
+        if type(limit) is not int or limit < 1:
             raise _fail('INTERACTIVE_INPUT_INVALID')
         _identifier(session_id)
         if session_id in {'.', '..'} or '/' in session_id or '\\' in session_id:
             raise _fail('INTERACTIVE_SESSION_INVALID')
         state = self._load(session_id, distinguish_missing=True)
         try:
-            selected = state.revisions[-limit:]
-            if state.active_revision_id is not None and not any(
-                    r.revision_id == state.active_revision_id for r in selected):
-                active = next(r for r in state.revisions if r.revision_id == state.active_revision_id)
-                selected = (active,) + selected[-(limit - 1):] if limit > 1 else (active,)
-            positions = {r.revision_id: index for index, r in enumerate(state.revisions, 1)}
+            selected = state.results
+            positions = {r.revision_id: index for index, r in enumerate(state.results, 1)}
             revisions = tuple(RevisionView(r.revision_id, r.parent_revision_id, r.turn_id,
                 r.revision_id == state.active_revision_id, tuple(o.name for o in r.outputs),
                 number=positions[r.revision_id]) for r in selected)
@@ -691,15 +686,15 @@ class InteractiveAgentApplication:
                 ids = ids[:ids.index(before_turn_id)]
             turns = tuple(self._view(state, key) for key in ids[-limit:])
             latest = self._load(session_id)
-            if (latest.generation, latest.active_revision_id, latest.revisions) != (
-                    state.generation, state.active_revision_id, state.revisions):
+            if (latest.generation, latest.active_revision_id, latest.results) != (
+                    state.generation, state.active_revision_id, state.results):
                 # A turn projection may observe acceptance while checking its
                 # publisher. Keep the enclosing revision list and generation
                 # from that same accepted Session snapshot.
                 return self.reopen_session(session_id, limit=limit, before_turn_id=before_turn_id)
             from .preparation_state import capture_intake
             pending = capture_intake(state.interactions, state.generation, state.active_revision_id, {})
-            earliest = state.revisions[0].turn_id if state.revisions else None
+            earliest = state.results[0].turn_id if state.results else None
             title_turns = turns
             if earliest is not None and not any(t.turn_id == earliest for t in turns):
                 title_turns = (self._view(state, earliest), *turns)
@@ -718,7 +713,7 @@ class InteractiveAgentApplication:
         """Project one exact accepted revision, never reconstruct its science."""
         _identifier(revision_id)
         state = self._load(session_id)
-        revision = next((r for r in state.revisions if r.revision_id == revision_id), None)
+        revision = next((r for r in state.results if r.revision_id == revision_id), None)
         if revision is None:
             raise _fail('INTERACTIVE_REFERENCE_INVALID')
         try:
@@ -761,16 +756,15 @@ class InteractiveAgentApplication:
                     report_language = 'zh' if resolve_locale(language) == 'zh-CN' else 'en'
                     groups[-1]['factual_report'] = render_annotation_facts(facts, language=report_language)
             from .result_summary import contributing_outcomes, revision_summary
-            retained = {o.name for o in turn.retained_outputs}
             by_id = {i.turn_id: i for i in state.interactions}
             contributing_runs = {revision.run_id}
             if turn.turn_id in by_id:
                 origin = _request_origin(by_id[turn.turn_id], by_id)
-                contributing_runs.update(r.run_id for r in state.revisions[:state.revisions.index(revision)]
+                contributing_runs.update(r.run_id for r in state.results[:state.results.index(revision)]
                     if r.turn_id in by_id and _request_origin(by_id[r.turn_id], by_id) == origin)
             dependencies = contributing_outcomes(self._application.sessions, state, revision,
-                [g['canonical_output'] for g in groups if g['canonical_output'] not in retained], contributing_runs)
-            summary = revision_summary(groups + dependencies, retained,
+                [g['canonical_output'] for g in groups], contributing_runs)
+            summary = revision_summary(groups + dependencies,
                 () if view.response is None else view.response.summary_refs or ())
             run = self._application.run_store.load(revision.run_id)
             artifacts = self.artifact_handles(session_id, revision_id)
@@ -787,7 +781,7 @@ class InteractiveAgentApplication:
             return RevisionView(revision.revision_id, revision.parent_revision_id, revision.turn_id,
                 revision.revision_id == state.active_revision_id, tuple(o.name for o in revision.outputs),
                 run_id=revision.run_id, base_generation=turn.base_generation, session_generation=state.generation,
-                status='succeeded', retained_outputs=tuple(o.name for o in turn.retained_outputs),
+                status=run.lifecycle_status.value.lower(),
                 result=view.response, steps=view.steps, artifacts=artifacts,
                 evidence_outputs=tuple(o.name for o in revision.outputs),
                 scientific_artifacts=scientific_artifacts, result_groups=tuple(groups), language=language,
@@ -848,7 +842,7 @@ class InteractiveAgentApplication:
             if comparison_output_name is not None:
                 if comparison is not None:
                     raise ValueError('Select one comparison source.')
-                revision = next(r for r in state.revisions if r.revision_id == revision_id)
+                revision = next(r for r in state.results if r.revision_id == revision_id)
                 output = next(o for o in revision.outputs if o.name == comparison_output_name)
                 comparison = dict(revision_id=revision_id, output_name=output.name,
                                   accepted_step_sha256=output.accepted_step_sha256, subject=None)
@@ -958,10 +952,10 @@ class InteractiveAgentApplication:
             execution_inputs = registered_input.execution_inputs
         # Attachment capture is a candidate offer, never a format or role inference.
         # Explicit operator/scientific selections retain their existing binding.
-        self._attachment_records(session_id, attachment_ids, registered_input)
+        attachments = self._attachment_records(session_id, attachment_ids, registered_input)
         if attachment_ids and registered_input is None and not execution_inputs:
             registered_input = self.resources.compose_group(attachment_ids,
-                attachment_candidates=True, verify_source=False)
+                attachment_candidates=True)
             execution_inputs = registered_input.execution_inputs
         inputs = _inputs(execution_inputs)
         submission = self._submission(profile, expected_generation, inputs, predecessor_turn_id, registered_input)
@@ -1011,7 +1005,6 @@ class InteractiveAgentApplication:
             if any(not isinstance(row, Mapping) or set(row) != {'revision_id', 'output_name', 'accepted_step_sha256'} for row in selected_results):
                 raise _fail('INTERACTIVE_INPUT_INVALID')
             submission['selected_results'] = _serialize(list(selected_results))
-        attachments = self._attachment_records(session_id, attachment_ids, registered_input)
         if attachments:
             submission['attachments'] = attachments
         if existing is None and not utterance.strip() and not resume_task_id and not rerun_revision_id and not clarification_choice:
@@ -1022,52 +1015,17 @@ class InteractiveAgentApplication:
                 raise _fail('INTERACTIVE_INPUT_INVALID')
         single_h5ad = (type(registered_input) is RegisteredInput and registered_input.tool_name == 'inspect_scATAC'
             and set(inputs) == {'input_path'} and registered_input.resource_choice is None)
-        candidate_group = (type(registered_input) is RegisteredInputGroup
-            and registered_input.attachment_candidates and not registered_input.roles and not inputs
-            and registered_input.resource_choice is None)
         if single_h5ad:
             if existing is None:
+                submitted_ids = dict.fromkeys([registered_input.resource_id, *(a['resource_id'] for a in attachments)])
                 submission['candidate_input'] = self.resources.compose_group(
-                    [registered_input.resource_id], attachment_candidates=True, verify_source=False).attribution()
+                    tuple(submitted_ids), attachment_candidates=True).attribution()
             elif 'candidate_input' in (existing.submission or {}):
                 submission['candidate_input'] = _serialize(existing.submission['candidate_input'])
-        if single_h5ad or candidate_group or (not registered_input and not inputs):
-            if existing is not None:
-                # Retry the original offer, even after later uploads or navigation.
-                for key in ('available_input', 'available_input_overflow', 'scientific_source_inventory'):
-                    if key in (existing.submission or {}):
-                        submission[key] = _serialize(existing.submission[key])
-            elif not state.interactions or (state.interactions[-1].prerequisite is None
-                    and (state.interactions[-1].admitted or {}).get('preparation_result', {}).get('status') != 'NEEDS_INPUT'):
-                # Current offers keep their exact positions; history only adds
-                # candidates. A selected H5AD remains the selected primary source.
-                current = ([dict(resource_id=registered_input.resource_id,
-                    record_sha256=registered_input.record_sha256)] if single_h5ad
-                    else list(registered_input.members) if candidate_group else [])
-                current += attachments
-                captured = {item['resource_id']: (item['resource_id'], item['record_sha256']) for item in current}
-                current_ids = set(captured)
-                if single_h5ad and len(current_ids) > 1:
-                    submission['candidate_input'] = self.resources.compose_group(tuple(captured),
-                        attachment_candidates=True, verify_source=False).attribution()
-                from .scientific_context import capture_sources
-                try:
-                    inventory = capture_sources(state, submission, self.resources)
-                except SessionConflictError as exc:
-                    raise _fail('INTERACTIVE_REFERENCE_INVALID') from exc
-                captured.update((row['resource_id'], (row['resource_id'], row['record_sha256']))
-                                for row in inventory)
-                offered = tuple(captured)
-                if set(offered) - current_ids:
-                    for resource_id in offered:
-                        _, record_sha = captured[resource_id]
-                        record = self.resources.load(resource_id)
-                        if ((resource_id not in current_ids and record.session_id not in (None, session_id))
-                                or record.record_sha256 != record_sha):
-                            raise _fail('INTERACTIVE_REFERENCE_INVALID')
-                    candidates = self.resources.compose_group(offered,
-                        attachment_candidates=True, verify_source=False)
-                    submission['candidate_input' if single_h5ad else 'available_input'] = candidates.attribution()
+        if existing is not None:
+            for key in ('available_input', 'available_input_overflow', 'scientific_source_inventory'):
+                if key in (existing.submission or {}):
+                    submission[key] = _serialize(existing.submission[key])
         duplicate = self._duplicate(state, turn_id, utterance, submission)
         if not duplicate and state.generation != expected_generation:
             raise _fail('INTERACTIVE_GENERATION_CONFLICT')
@@ -1171,9 +1129,6 @@ class InteractiveAgentApplication:
                         return current
                     if 'registered_input' in submission:
                         self.resources.validate_submission(submission)
-                    for selection in submission.get('selected_results', ()):
-                        revision = next(r for r in state.revisions if r.revision_id == selection['revision_id'])
-                        sessions._validate_revision(revision)
                 elif self._duplicate(state, turn_id, utterance, submission):
                     return self.turn(session_id, turn_id)
                 if state.generation != expected_generation:
@@ -1576,19 +1531,18 @@ class InteractiveAgentApplication:
                             for i in current.interactions))
                     state = sessions._store._update(session_id, close_interaction)
                 if any(t.turn_id == turn_id for t in state.turns):
-                    state = sessions.recover(session_id, turn_id)
-                    if complete_presentation:
-                        try:
-                            state = sessions.complete_presentation(session_id, turn_id)
-                        except ResourceAdmissionError as exc:
-                            failed = self._load(session_id)
-                            interaction = next((i for i in failed.interactions if i.turn_id == turn_id), None)
-                            from .turns import TurnOutcome
-                            outcome = TurnOutcome('execute', 'failed', text=exc.message, error=exc.error)
-                            if interaction is None or _serialize(interaction.presentation) not in (
-                                    _present(outcome, failed, turn_id=turn_id).to_dict(), _present(outcome).to_dict()):
-                                raise  # Preserve a different immutable historical display.
-                            return self.turn(session_id, turn_id)
+                    try:
+                        state = (sessions.complete_presentation(session_id, turn_id) if complete_presentation
+                                 else sessions.recover(session_id, turn_id))
+                    except ResourceAdmissionError as exc:
+                        failed = self._load(session_id)
+                        interaction = next((i for i in failed.interactions if i.turn_id == turn_id), None)
+                        from .turns import TurnOutcome
+                        outcome = TurnOutcome('execute', 'failed', text=exc.message, error=exc.error)
+                        if interaction is None or _serialize(interaction.presentation) not in (
+                                _present(outcome, failed, turn_id=turn_id).to_dict(), _present(outcome).to_dict()):
+                            raise  # Preserve a different immutable historical display.
+                        return self.turn(session_id, turn_id)
                     interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
                     if (interaction is not None and finalization_failed(interaction.presentation)
                             and state.turn(turn_id).status in {'activated', 'stale'}):
@@ -1597,7 +1551,7 @@ class InteractiveAgentApplication:
                         from .scientific_dialogue import completion, status_outcome
                         from .turns import TurnOutcome
                         turn = state.turn(turn_id)
-                        sessions._validate_revision(next(r for r in state.revisions if r.revision_id == turn.revision_id))
+                        sessions._validate_revision(next(r for r in state.results if r.revision_id == turn.revision_id))
                         outcome = TurnOutcome('execute', turn.status)
                         try:
                             model = self._factory.create(self._saved_profile(interaction.submission))
@@ -1698,18 +1652,6 @@ class InteractiveAgentApplication:
             available.setdefault(identity, item.reference)
         return tuple(available.values())
 
-    def _turn_products(self, session_id, state, turn_id, *, handle=None):
-        try:
-            turn = state.turn(turn_id)
-            for step, views, accepted in self._application.sessions._recoverable_publications(turn):
-                try:
-                    yield from step_artifacts(self, session_id, turn, turn, step, accepted=accepted,
-                                              binding=next(iter(views)), handle=handle)
-                except (ValueError, RuntimeError, OSError, LookupError, TypeError, StopIteration):
-                    continue  # A missing sibling cannot withdraw this turn's other products.
-        except (SessionError, ValueError, RuntimeError, OSError, LookupError, TypeError):
-            return
-
     def scientific_artifacts_for_turn(self, session_id, turn_id):
         """Offer this execution's files or an exact saved Answer export recipe.
 
@@ -1730,22 +1672,8 @@ class InteractiveAgentApplication:
             turn = state.turn(turn_id)
         except SessionError:
             return ()
-        if turn.status in {'failed', 'run_succeeded'}:
-            return tuple(item.reference for item in self._turn_products(session_id, state, turn_id))
-        if (turn.request_id is None or turn.status not in {'activated', 'stale'}
-                or turn.revision_id is None or turn.run_id is None):
+        if not turn.outputs:
             return ()
-        if (interaction is None or interaction.presentation is None or interaction.admitted is None
-                or interaction.admitted.get('kind') != 'execute'
-                or interaction.admitted.get('request_id') != turn.request_id):
-            return ()
-        response = PresentedResponse.from_dict(_serialize(interaction.presentation))
-        if (response.kind != 'execute' or response.status not in {'activated', 'stale'}):
-            return ()
-        revisions = [r for r in state.revisions if r.revision_id == turn.revision_id]
-        if (len(revisions) != 1 or revisions[0].turn_id != turn_id
-                or revisions[0].run_id != turn.run_id):
-            raise _fail('INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE')
         return self.scientific_artifact_handles(session_id, turn.revision_id, turn_id=turn_id)
 
     def prepare_turn_scientific_artifact(self, session_id, turn_id, handle):
@@ -1753,9 +1681,9 @@ class InteractiveAgentApplication:
         _identifier(turn_id)
         _identifier(handle)
         state = self._load(session_id)
-        for item in self._turn_products(session_id, state, turn_id, handle=handle):
-            if item.reference.handle == handle:
-                return self._prepare_download(session_id, item)
+        turn = next((t for t in state.results if t.turn_id == turn_id), None)
+        if turn is not None:
+            return self.prepare_scientific_artifact(session_id, turn.revision_id, handle)
         interaction = next((i for i in state.interactions if i.turn_id == turn_id), None)
         if interaction is None or interaction.presentation is None:
             raise _fail('INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE')
@@ -1772,28 +1700,19 @@ class InteractiveAgentApplication:
         if turn_id is not None:
             _identifier(turn_id)
         state = self._load(session_id)
-        revisions = [r for r in state.revisions if r.revision_id == revision_id]
+        revisions = [r for r in state.results if r.revision_id == revision_id]
         if len(revisions) != 1:
             raise _fail('INTERACTIVE_REFERENCE_INVALID')
         revision = revisions[0]
         try:
             runs = self._application.sessions._validate_revision(revision)
-            origin = state.turn(revision.turn_id)
-            if (origin.request_id is None or origin.status not in {'activated', 'stale'}
-                    or origin.revision_id != revision_id or origin.run_id != revision.run_id
-                    or origin.run_result_sha256 != revision.run_result_sha256
-                    or origin.request_id != revision.request_id):
-                raise ValueError('Revision is not an accepted scientific result.')
+            origin = revision
             if turn_id is not None and turn_id != origin.turn_id:
                 raise ValueError('Turn does not identify this created result.')
-            selections = {(s.name, s.step_id, s.output_key) for s in origin.selections}
             from .statistical_delivery import TOOLS as STATISTICAL_TOOLS
             from .matrix_delivery import selects_matrix_port
             current = runs[revision.run_id]
-            if (current.lifecycle_status.value != 'SUCCEEDED' or current.plan is None
-                    or current.request.request_id != revision.request_id):
-                raise ValueError('Created result does not identify a successful execution.')
-            revision_numbers = {row.run_id: index for index, row in enumerate(state.revisions, 1)}
+            revision_numbers = {row.run_id: index for index, row in enumerate(state.results, 1)}
             steps = {(run.run_id, s.step_id): s for run in runs.values() for s in run.steps}
             outputs = {}
             for output in revision.outputs:
@@ -1847,16 +1766,9 @@ class InteractiveAgentApplication:
                         metadata.update(content_type=content_type, data_output=content_type != 'image/png')
                     yield replace(item, reference=replace(item.reference, source_step=metadata))
 
-            # Retained locators select their original producer. The accepted
-            # current plan also owns files that have no explicit file selector.
-            mapped = {step.resolved_arguments.get('trained_model_sha256') for step in current.steps
-                      if step.tool_name in ('map_query_data', 'predict_osp_response', 'predict_pt_response')}
             producers = {}
             for key, locators in outputs.items():
                 step = steps[key]
-                if turn_id is not None:
-                    locators = [o for o in locators if o.run_id == origin.run_id
-                                and (o.name, o.step_id, o.output_key) in selections]
                 if step.tool_name in _MATRIX_CONTRACTS:
                     locators = [o for o in locators if selects_matrix_port(
                         self._application.registry, step.tool_name, o.output_key)]
@@ -1864,20 +1776,11 @@ class InteractiveAgentApplication:
                     locators = [o for o in locators if o.output_key in STATISTICAL_TOOLS[step.tool_name][:2]]
                 if not locators:
                     continue
-                if key[0] != current.run_id:
-                    if (step.tool_name in ('integrate_reference_data', 'train_rdi_model', 'infer_reference_embeddings',
-                                          'train_osp_model', 'train_pt_model') and step.result['manifest_sha256'] in mapped):
-                        continue
-                    if self._application.registry.get(step.tool_name).scientific_delivery is not None:
-                        workspace = self._application._workspace
-                        managed = workspace.runs / workspace.run_digest(key[0]) / 'scientific'
-                        if not Path(step.result['manifest_path']).is_relative_to(managed):
-                            continue
                 # Adopted matrix handles include the exact output locator. Keep
                 # those aliases addressable even though inventory shows one file.
                 producers[key] = locators if handle and step.tool_name in _MATRIX_CONTRACTS else locators[:1]
-            for planned in current.plan.steps:
-                producers.setdefault((current.run_id, planned.step_id), (None,))
+            for key in outputs:
+                producers.setdefault(key, (None,))
 
             unique = {}
             for key, selected in producers.items():
@@ -1963,7 +1866,7 @@ class InteractiveAgentApplication:
 
     def _artifacts(self, session_id, revision_id):
         state = self._load(session_id)
-        revision = next((r for r in state.revisions if r.revision_id == revision_id), None)
+        revision = next((r for r in state.results if r.revision_id == revision_id), None)
         if revision is None:
             raise _fail('INTERACTIVE_REFERENCE_INVALID')
         try:
@@ -1971,7 +1874,7 @@ class InteractiveAgentApplication:
             turn = state.turn(revision.turn_id)
             workspace = self._application._workspace
             root = workspace.runs / workspace.run_digest(turn.run_id)
-            accepted_figures = figure_inventory(self._application.sessions, turn, revision)
+            accepted_figures = figure_inventory(self._application.sessions, turn, revision) if turn.completion_files else ()
             figures = {f['path']:f['metadata'] for f in accepted_figures}
             by_digest = {}
             for figure in accepted_figures:

@@ -28,7 +28,7 @@ def test_only_catalog_guidance_accepts_empty_evidence_without_resolving_predeces
     # A read-only predecessor projection isolates the optional recipe boundary;
     # it is not written as an accepted Interaction or scientific state.
     previous = SimpleNamespace(turn_id='previous-export', presentation={}, admitted={'export': {}})
-    projected = SimpleNamespace(revisions=state.revisions, turns=state.turns, interactions=(previous,))
+    projected = SimpleNamespace(results=state.revisions, turns=state.turns, interactions=(previous,))
     monkeypatch.setattr(app.sessions, 'load', lambda session_id: projected)
     monkeypatch.setattr(app.sessions, 'composed_export',
         lambda *args, **kwargs: pytest.fail('Empty guidance resolved an unrelated export recipe'))
@@ -82,7 +82,7 @@ def test_annotation_rationale_context_keeps_exact_markers_and_consistent_computa
 
 
 def test_figure_relationships_keep_registered_roles_and_do_not_infer_legacy_roles():
-    state = SimpleNamespace(revisions=[SimpleNamespace(revision_id='revision')])
+    state = SimpleNamespace(results=[SimpleNamespace(revision_id='revision')])
     sources = [
         dict(role='categories', field='source:condition', registered_source={},
              observation_role='supplied_source_observation; biological validity not assessed'),

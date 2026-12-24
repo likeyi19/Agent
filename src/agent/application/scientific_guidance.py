@@ -93,7 +93,7 @@ def validate_admitted(state, interaction, preceding):
     for t in targets:
         _shape(t, ('revision_id', 'output_name', 'accepted_step_sha256', 'subject'))
         if not any(all(t[k] == o[k] for k in ('revision_id','output_name','accepted_step_sha256'))
-                   for o in interaction.snapshot['dialogue']['outputs']):
+                   for group in dialogue._result_groups(interaction.snapshot, state) for o in group['members']):
             raise ValueError('Guidance target outside captured evidence.')
         if t['subject'] is not None and (type(t['subject']) is not str or not t['subject']):
             raise ValueError('Invalid guidance subject.')
@@ -204,8 +204,7 @@ def context(sessions, session_id, interaction):
     public = dict(evidence=evidence, catalog=capabilities, readiness=readiness,
                   question=interaction.utterance, objective=a['focus'],
                   limitations=list(LIMITATIONS),
-                  selected_evidence_count=len(a['targets']),
-                  captured_output_count=len(interaction.snapshot['dialogue']['outputs']))
+                  selected_evidence_count=len(a['targets']))
     resources = getattr(sessions, '_reference_resources', None)
     if resources is not None and resources.library is not None:
         public['sequence_models'] = resources.library.sequence_models()

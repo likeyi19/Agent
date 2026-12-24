@@ -34,7 +34,7 @@ def tool_spec():
         result_contract=ResultContract('NativeCiceroCDSResult',owner.RESULT_FIELDS,planning_fields={k:_planning_result('Exact native CDS exchange or connection table.',bindable=True,artifact=A.RAW_SCATAC) for k in ('manifest_path','manifest_sha256','cds_path','cds_sha256','table_path','table_sha256')}),
         durable_hooks=DurableToolHooks(owner.execute,owner.recover),exception_classifier=classify,recovery_policy_version=owner.POLICY,
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND,producer_ports=('publication','cds','table'),describe=pub.describe,
-            publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,independent_active_publications=True),
+            publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata),
         planning=_tool_planning(PlanningToolRole.OPERATION,
             'Cicero make_cicero_cds constructs native overlapping aggregates from an H5AD selected matrix and exact existing obsm coordinates. Native region names chr_start_end; no automatic reduction. run_cicero and estimate_distance_parameter consume the safe CDS exchange and actual chromosome lengths. No arbitrary RDS or complete Monocle serializer.',
             'Native functions own numerical validation. Aggregation members appear only with return_agg_info=true. run_cicero requires chromosome lengths; estimate_distance_parameter may use its bundled human hg19 default, not inferred input compatibility. No upstream rerun.'),

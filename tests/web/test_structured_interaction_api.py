@@ -32,6 +32,16 @@ def test_catalog_and_source_options_are_read_only(tmp_path):
 
 
 def test_exact_accepted_result_identity_reaches_existing_input_results(tmp_path, monkeypatch):
+    original = helpers.ScriptedModel.complete
+    def choose(self, *, prompt, response_schema):
+        public = json.loads(prompt)
+        if selected := public.get('dialogue', {}).get('selected_input_results'):
+            assert public['utterance'] == 'Inspect this accepted result.'
+            return json.dumps(dict(turn_schema_version=1, language='en', decision=dict(
+                kind='execute_plan', target='inspect_scATAC', candidates=['inspect_scATAC'],
+                input_files=[], input_results=selected)))
+        return original(self, prompt=prompt, response_schema=response_schema)
+    monkeypatch.setattr(helpers.ScriptedModel, 'complete', choose)
     backend, uploads, app = web_composition(tmp_path)
     with TestClient(app) as client:
         record = attach(client, backend.source.read_bytes()).json()
@@ -54,7 +64,9 @@ def test_exact_accepted_result_identity_reaches_existing_input_results(tmp_path,
         state = backend.service._application.sessions.load('session')
         assert state.interactions[-1].admitted['input_results']
         handle = state.interactions[-1].admitted['input_results'][0]
-        rows = state.interactions[-1].snapshot['dialogue']['results']
+        from agent.application.turn_context import result_groups
+        assert 'results' not in state.interactions[-1].snapshot['dialogue']
+        rows = result_groups(state.interactions[-1].snapshot, state)
         assert any(row['handle'] == handle for row in rows)
         assert state.revisions[0].revision_id == selected['identity']['revision_id']
 

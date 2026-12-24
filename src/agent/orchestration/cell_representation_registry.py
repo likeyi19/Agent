@@ -503,7 +503,7 @@ def tool_specs():
             durable_hooks=DurableToolHooks(operation.execute,pub.recover),exception_classifier=classify,
             recovery_policy_version=pub.contract, scientific_authority=ScientificAuthorityHooks(kind=pub.kind,
                 producer_ports=tuple(p.name for p in producers),describe=pub.describe,publication_record=pub.publication_record,
-                reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,independent_active_publications=True),
+                reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata),
             planning=None if name == owner.RDI else _tool_planning(PlanningToolRole.OPERATION,
                 {species_models.JOINT:'Initialize EpiZoo-Evo, a two-species joint-vocabulary EpiZooX, from a complete official human or mouse anchor or a single-species post-trained model. Supply the partner genome feature matrix or BED. The partner-to-anchor liftOver chain and SEAM supply the joint vocabulary and native parameter transfer.',
                  species_models.INITIALIZE:'Initialize a new target-species EpiZooX from an ordered peak BED or genomic features of a matrix, official EpiZoo and target genome SEAM embeddings. Apply selected mapped or de novo transfer without optimizer updates.',
@@ -567,7 +567,7 @@ def projection_spec(operation):
         durable_hooks=DurableToolHooks(operation.execute,pub.recover), exception_classifier=classify,
         recovery_policy_version=pub.contract, scientific_authority=ScientificAuthorityHooks(kind=pub.kind,
             producer_ports=('dataset',),describe=pub.describe, publication_record=pub.publication_record,
-            reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata, independent_active_publications=True),
+            reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata),
         planning=_tool_planning(PlanningToolRole.OPERATION,
             'Joint UMAP for PT or OSP response and input embeddings in a supplied or published H5AD. '
             'For measured outcomes use the supplied include_measured setting or an explicit reference. Only include a reference for measured outcomes. No performance evaluation. '
@@ -612,8 +612,7 @@ def cross_species_spec(operation):
             bindable=True) for k in ('analysis_path','analysis_sha256','manifest_path','manifest_sha256')}),
         durable_hooks=DurableToolHooks(operation.execute,pub.recover),exception_classifier=classify,recovery_policy_version=pub.contract,
         scientific_authority=ScientificAuthorityHooks(kind=pub.kind,producer_ports=('dataset',),describe=pub.describe,
-            publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,
-            independent_active_publications=True),planning=_tool_planning(PlanningToolRole.OPERATION,description,
+            publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata),planning=_tool_planning(PlanningToolRole.OPERATION,description,
             'Bind anchor and partner H5ADs with X_epizoo from the same joint checkpoint and token space.'),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(output,)))
 
@@ -670,7 +669,7 @@ def integration_evaluation_spec():
         durable_hooks=DurableToolHooks(ev.execute, pub.recover), exception_classifier=classify,
         recovery_policy_version=pub.contract, scientific_authority=ScientificAuthorityHooks(kind=pub.kind,
             producer_ports=('evaluation', 'dataset'), describe=pub.describe, publication_record=pub.publication_record,
-            reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata, independent_active_publications=True),
+            reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata),
         planning=_tool_planning(PlanningToolRole.OPERATION,
             'Only on request evaluate or compare fixed EpiAgent RDI embeddings. Use a saved dataset, including initial on train_rdi_model or integrated on infer_reference_embeddings. For a new pretrained comparison set zero_shot on inference. Never repeat training for evaluation.',
             'Use metrics for requested analyses only. NMI, ARI, AMI and homogeneity compare Leiden clusters to label_key. Native scIB kBET needs label_key, iLISI needs only batches. Reuse a selected neighbors_key for Leiden.',
@@ -783,8 +782,7 @@ def evaluation_spec():
             bindable=True) for k in ('metrics_path','metrics_sha256','manifest_path','manifest_sha256')}),
         durable_hooks=DurableToolHooks(ev.execute,pub.recover),exception_classifier=classify,recovery_policy_version=pub.contract,
         scientific_authority=ScientificAuthorityHooks(kind=pub.kind,producer_ports=('evaluation',),describe=pub.describe,
-            publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,
-            independent_active_publications=True),
+            publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata),
         planning=_tool_planning(PlanningToolRole.OPERATION,'Evaluate fixed cell annotations from any method, imputation, OSP stimulation or PT single-gene perturbation response predictions against measured reference data.',
             'Classification uses exact cell IDs and observation fields or external label tables. If the reference labels are in the prediction H5AD, a separate reference source is optional. Published annotation fields can resolve in Preparation.',
             'Prefer exact prediction_label and reference_label fields. If only a neighbor method is specified, use the registered prediction_method role L2 or cosine. For both use two steps on the same mapping. Only an independent query reference can assess accuracy.',

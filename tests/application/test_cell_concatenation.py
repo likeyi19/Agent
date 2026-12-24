@@ -111,6 +111,10 @@ class Planner:
         if 'turn_schema_version' in public:
             decision = dict(kind='execute_plan', target=self.target, context='current')
             if self.target == 'split_cells':
+                if not public.get('object_details'):
+                    return json.dumps(dict(turn_schema_version=1, decision=dict(kind='inspect_capabilities',
+                        requests=[dict(object='source.0')])))
+                assert 'dataset' in public['object_details'][0]['fields']
                 decision.update(context='new', roles=[dict(tool=self.target, port='dataset', source='source.0')],
                     arguments=[
                         dict(tool=self.target, argument='method', literal='按数据集来源拆分', value='groupwise',
@@ -119,6 +123,9 @@ class Planner:
                              source='source.0', mode='offered', evidence='按数据集来源拆分'),
                         dict(tool=self.target, argument='n_subsets', native_function=None, literal='两个', value='2',
                              evidence='拆分成两个独立的 H5AD 文件')])
+            elif self.target == 'subset_cells':
+                decision['input_results'] = [group['handle'] for group in public['dialogue']['result_groups']
+                                             if group['tool'] == owner.TOOL]
             elif self.reuse:
                 decision['input_results'] = [group['handle'] for group in public['dialogue']['result_groups']
                                              if group['tool'] in (owner.TOOL, 'subset_cells', 'split_cells')]
@@ -149,6 +156,8 @@ class Planner:
                            if item['producer_tool'] == 'split_cells' and item['source_port'].startswith('dataset_')]
                 sources = [dict(target='datasets', source=dict(kind='context', handle=item['handle']))
                            for i, item in enumerate(members, 1)]
+            elif self.target == 'subset_cells':
+                sources = [dict(target='dataset', source=dict(kind='context', handle='ctx.0'))]
             elif self.reuse:
                 by_tool = {item['producer_tool']: item['handle'] for item in public['active_outputs']}
                 sources = [dict(target='datasets', source=dict(kind='context', handle=by_tool[name]))
@@ -160,13 +169,9 @@ class Planner:
             offered = public['products'][step['tool']]
             port = offered.get('complete', 'dataset')
             assert port in offered['choices']
-            keep = []
-            if self.keep:
-                old, = [o for o in public['research_context']['task']['retainable'] if o['name'] == self.keep]
-                keep.append(old['name'])
-            result = dict(name='Study s0 cells' if keep else 'cells', step_id=step['step_id'], product=port, use=[])
+            result = dict(name='Study s0 cells' if self.keep else 'cells', step_id=step['step_id'], product=port, use=[])
             return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[*steps,step],
-                                                                  products=[result], retain=keep)))
+                                                                  products=[result])))
         if 'dialogue_schema_version' in public:
             if public['focus'] == 'outcome':
                 error = public['evidence']['outcome']['error']
@@ -228,8 +233,9 @@ def test_failed_report_keeps_accepted_matrix_independent_of_uploads(tmp_path, re
     sessions = reader._application.sessions
     state = sessions.load('session')
     turn = state.turn(result.turn_id)
-    assert turn.run_result_sha256 and not turn.completion_files and not state.revisions
-    binding, = sessions.recoverable_outputs(state, turn.turn_id)
+    assert turn.run_result_sha256 and not turn.completion_files and state.results == (turn,)
+    assert reader.evidence('session', turn.revision_id, turn.outputs[0].name).status == 'available'
+    binding, = result_bindings(sessions, turn)
     assert binding.tool_name == owner.TOOL
     item = next(a for a in reader.scientific_artifacts_for_turn('session', turn.turn_id)
                 if a.filename.endswith('.h5ad'))
@@ -303,6 +309,18 @@ def test_mixed_ordered_datasets(tmp_path, research, order):
     combined = run.steps[-1]
     expected = dict(history=previous.result['matrix_path'], upload=files[0], producer=files[-1])
     assert list(combined.resolved_arguments['input_paths']) == [expected[k] for k in order]
+    from agent.application.turn_context import revision_results
+    sessions = app._application.sessions
+    state = sessions.load('session')
+    groups = revision_results(sessions, state, state.results[-1])
+    detail = next(g for g in groups if g['tool'] == owner.TOOL)
+    expected_parents = dict(history='g0', upload='Fresh 0')
+    if 'producer' in order:
+        inspected = next(g for g in groups if g['tool'] == 'inspect_scATAC')
+        expected_parents['producer'] = inspected['handle']
+        assert inspected['derived_from'][0]['label'] == 'Fresh 1'
+    assert [item.get('result', item.get('label')) for item in detail['derived_from']] == [
+        expected_parents[k] for k in order]
     data = ad.read_h5ad(combined.result['matrix_path'])
     assert data.obs.study.tolist() == [s for k in order for s in ad.read_h5ad(expected[k]).obs.study]
 
@@ -408,7 +426,7 @@ def test_failed_continuous_unit_keeps_only_its_published_input(tmp_path, researc
         [OutputSelection('graph', 'graph', 'matrix_path')], expected_generation=0, prepared_plan=plan)
     turn = state.turn('first')
     run = service.run_store.load(turn.run_id)
-    assert turn.status == 'failed' and not state.revisions
+    assert turn.status == 'failed' and state.results == (turn,)
     combined, intermediate, failed = run.steps
     assert intermediate.status is StepStatus.SKIPPED and intermediate.result is None
     fail.assert_called_once()
@@ -416,7 +434,7 @@ def test_failed_continuous_unit_keeps_only_its_published_input(tmp_path, researc
     assert failed.resolved_arguments['continuous_operations'][0]['step_id'] == 'graph'
     assert failed.resolved_arguments['input_path'] == combined.result['matrix_path']
     assert [str(p) for p in root.rglob('*.h5ad')] == [combined.result['matrix_path']]
-    binding, = service.sessions.recoverable_outputs(state, turn.turn_id)
+    binding, = result_bindings(service.sessions, turn)
     assert (binding.step_id, binding.source_port) == ('combine', 'dataset')
     assert validate_binding(binding, store=service.run_store, registry=service.registry) == combined
     items = app.scientific_artifacts_for_turn('session', turn.turn_id)
@@ -499,8 +517,8 @@ def test_collection_shares_membership_and_identity(tmp_path, research, monkeypat
         assert ad.read_h5ad(downloaded).obs_names.tolist() == [groups[0]]
         return
 
-    assert turn.status == 'run_succeeded' and not state.revisions
-    bindings = backend.sessions.recoverable_outputs(state, turn.turn_id)
+    assert turn.status == 'run_succeeded' and state.results == (turn,)
+    bindings = result_bindings(backend.sessions, turn)
     expected = [f'dataset_{i}' for i in range(1, size + 1)]
     assert [b.source_port for b in bindings] == ['partition', *expected]
     items = app.scientific_artifacts_for_turn('session', turn.turn_id)
@@ -526,8 +544,9 @@ def test_keep_combined_result_alongside_a_subset(tmp_path, research, monkeypatch
         expected_generation=1, parameter_overrides=[dict(tool=model.target, argument='criteria',
             value={'field_1':'study', 'in_1_1':'s0'})])
     assert view.status == 'succeeded', view.to_dict()
-    subset, retained = app._application.sessions.load('session').revisions[-1].outputs
-    assert retained == original
+    first, second = app._application.sessions.load('session').results
+    subset, = second.outputs
+    assert first.outputs == (original,)
     assert subset.name == 'Study s0 cells' and subset.run_id == view.run_id
 
 
@@ -535,13 +554,15 @@ class SelectedFiles(Planner):
     def __init__(self, case):
         self.case = case
         self.calls = []
-        if case in ('single', 'missing', 'scalar'):
+        if case in ('single', 'missing', 'scalar', 'subset'):
             self.target = 'inspect_scATAC'
 
     def complete(self, *, prompt, response_schema):
         public = json.loads(prompt)
         if 'turn_schema_version' in public:
             decision = dict(kind='execute_plan', target=self.target, candidates=[self.target])
+            if self.case == 'subset':
+                decision.update(input_files=['source.1'], input_results=[])
             if self.case == 'explicit':
                 from test_interpretation_protocol import execute
                 roles = [dict(tool=self.target, port='datasets', source=f'source.{i}') for i in (1, 0)]
@@ -551,12 +572,12 @@ class SelectedFiles(Planner):
             if self.target == owner.TOOL:
                 handles, port = ['source.1', 'source.0'], 'datasets'
             else:
-                handles = {'missing': [], 'single': ['input_path'], 'scalar': ['source.1']}[self.case]
+                handles = {'missing': [], 'single': ['input_path'], 'scalar': ['source.1'], 'subset': ['source.1']}[self.case]
                 port = 'dataset'
             sources = [dict(target=port, source=dict(kind='input', input=h)) for h in handles]
             step = dict(step_id='cells', tool=self.target, sources=sources, control_dependencies=[])
             result = dict(name='cells', step_id='cells', product='dataset', use=[])
-            reply = dict(schema_version=4, decision=dict(kind='plan', steps=[step], products=[result], retain=[]))
+            reply = dict(schema_version=4, decision=dict(kind='plan', steps=[step], products=[result]))
         elif public.get('focus') == 'outcome':
             reply = dict(support='supported', language='en', paragraphs=[dict(kind='limitation',
                 text='No result was produced.', citations=[], comparisons=[])])
@@ -568,7 +589,7 @@ class SelectedFiles(Planner):
         return raw
 
 
-@pytest.mark.parametrize('case', ['registered', 'uploaded', 'explicit', 'single', 'scalar', 'missing'])
+@pytest.mark.parametrize('case', ['registered', 'uploaded', 'explicit', 'single', 'scalar', 'missing', 'subset'])
 def test_web_planning_binds_selected_files(tmp_path, monkeypatch, case):
     from fastapi.testclient import TestClient
     from agent.application.uploads import H5ADUploadAdmission
@@ -587,17 +608,17 @@ def test_web_planning_binds_selected_files(tmp_path, monkeypatch, case):
         default_profile_id='offline', planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted': lambda _: model}))
     body = dict(turn_id='first', expected_generation=0, utterance='Concatenate the second sample then the first.')
     if model.target == 'inspect_scATAC':
-        body['utterance'] = 'Inspect the second sample.' if case == 'scalar' else 'Inspect the dataset.'
+        body['utterance'] = 'Inspect the second sample.' if case in ('scalar', 'subset') else 'Inspect the dataset.'
     with TestClient(create_app(app, uploads=H5ADUploadAdmission(app.resources, root))) as client:
         assert client.post('/api/v1/sessions', json={'session_id': 'session'}).status_code == 201
         ids = []
         for i, path in enumerate(datasets(tmp_path, {'missing': [], 'single': ['ab']}.get(case, ['ab', 'ab']))):
-            endpoint = '/api/v1/uploads/' if case in ('registered', 'explicit') else '/api/v1/sessions/session/uploads/'
+            endpoint = '/api/v1/uploads/' if case in ('registered', 'explicit', 'subset') else '/api/v1/sessions/session/uploads/'
             response = client.put(endpoint + f'sample-{i}', params=dict(filename=f'Sample {i}.h5ad', input_type='h5ad'),
                                   content=Path(path).read_bytes(), headers={'Content-Type': 'application/octet-stream'})
             assert response.status_code == 201, response.text
             ids.append(response.json()['resource_id'])
-        if case in ('registered', 'explicit'):
+        if case in ('registered', 'explicit', 'subset'):
             body.update(resource_ids=ids)
         elif case in ('uploaded', 'scalar'):
             body.update(attachment_ids=ids)
@@ -614,6 +635,8 @@ def test_web_planning_binds_selected_files(tmp_path, monkeypatch, case):
     if case in ('registered', 'uploaded', 'scalar'):
         assert [(s['source'], s['label']) for s in task['selected_sources']] == [
             ('source.0', 'Sample 0.h5ad'), ('source.1', 'Sample 1.h5ad')]
+    if case == 'subset':
+        assert [s['source'] for s in task['selected_sources']] == ['source.1']
     if case == 'explicit':
         assert [r['source'] for r in task['input_roles']] == ['source.1', 'source.0']
     if case == 'missing':
@@ -624,7 +647,173 @@ def test_web_planning_binds_selected_files(tmp_path, monkeypatch, case):
         return
     args = app._application.run_store.load(result['run_id']).steps[0].resolved_arguments
     paths = [app.resources.load(rid).source_path for rid in ids]
-    if case in ('single', 'scalar'):
-        assert args['path'] == paths[int(case == 'scalar')]
+    if case in ('single', 'scalar', 'subset'):
+        assert args['path'] == paths[int(case != 'single')]
     else:
         assert list(args['input_paths']) == paths[::-1]
+
+
+def result_bindings(sessions, turn):
+    from agent.orchestration.prior_outputs import bindings_for_outputs
+    app = sessions._application
+    return [b for _, bindings in bindings_for_outputs(turn.outputs, app.run_store, app.registry) for b in bindings]
+
+
+def test_session_object_discovery_and_ordered_reuse(tmp_path, monkeypatch):
+    from agent.tools import _native_process
+    monkeypatch.setattr(_native_process, 'call', lambda operation, args, local: local())
+
+    from agent.tools.analysis import peak_h5ad
+    inspected = []
+    inspect_file = peak_h5ad.inspect
+    def observe(*args, **kwargs):
+        inspected.append(args[0].filename)
+        return inspect_file(*args, **kwargs)
+    monkeypatch.setattr(peak_h5ad, 'inspect', observe)
+
+    class Select(SelectedFiles):
+        ui = None
+        previous = False
+        inspect = False
+
+        def complete(self, *, prompt, response_schema):
+            public = json.loads(prompt)
+            if 'turn_schema_version' in public:
+                dialogue = public['dialogue']
+                assert owner.TOOL in dialogue['capabilities']
+                if self.ui:
+                    assert dialogue['selected_input_results'] == ['g2', 'g0', 'g1']
+                    assert 'Sample 2' in public['utterance']
+                    mixed = dialogue['result_groups'][2]
+                    assert mixed['derived_from'][0]['label'] == 'Sample 2'
+                    assert mixed['derived_from'][1]['result'] == 'g0'
+                    if self.ui == 'question':
+                        decision = dict(kind='answer_scientific', target=dict(output='g1', subject=None),
+                            comparison=dict(output='g0', subject=None), focus='question',
+                            detail=None, export=None, visualization=None)
+                    elif not public.get('object_details'):
+                        decision = dict(kind='inspect_capabilities', requests=[dict(object='g2')])
+                    else:
+                        detail, = public['object_details']
+                        assert detail['derived_from'] == mixed['derived_from']
+                        decision = dict(kind='execute_plan', target=owner.TOOL, candidates=[owner.TOOL],
+                                        input_files=[], input_results=['g1','g0'])
+                    reply = dict(turn_schema_version=1, language='en', decision=decision)
+                    self.calls.append((public, json.dumps(reply)))
+                    return json.dumps(reply)
+                if self.previous:
+                    first, second = dialogue['result_groups']
+                    assert [row['label'] for row in first['derived_from']] == ['Sample 1','Sample 0']
+                    assert [row['label'] for row in second['derived_from']] == ['Sample 2','Sample 1']
+                    assert first['tool'] == second['tool'] == owner.TOOL
+                    assert not any('parameters' in g for g in (first, second))
+                    selected = next(r['source'] for r in dialogue['session_files'] if r['label'] == 'Sample 2')
+                    files, results = [selected], [first['handle']]
+                    if self.inspect and 'object_details' not in public:
+                        decision = dict(kind='inspect_capabilities', requests=[
+                            dict(tool=owner.TOOL, function=None), dict(object=first['handle']), dict(object=selected)])
+                        reply = dict(turn_schema_version=1, language='en', decision=decision)
+                        self.calls.append((public, json.dumps(reply)))
+                        return json.dumps(reply)
+                    if self.inspect:
+                        assert public['details'] and public['object_details'][0]['handle'] == first['handle']
+                        assert public['object_details'][0]['derived_from'] == first['derived_from']
+                        assert public['object_details'][1]['source'] == selected
+                        assert 'study' in public['object_details'][1]['fields']
+                        self.reads = len(inspected)
+                else:
+                    assert not dialogue.get('source_fields')
+                    assert not inspected
+                    files, results = ['source.1','source.0'], []
+                decision = dict(kind='execute_plan', target=owner.TOOL, candidates=[owner.TOOL],
+                                input_files=files, input_results=results)
+                reply = dict(turn_schema_version=1, language='en', decision=decision)
+            elif self.ui == 'question':
+                counts = [c for c in public['evidence']['claims'] if c['field'] == 'n_cells']
+                assert [c['target'] for c in counts] == ['t0', 't1']
+                reply = dict(support='supported', language='en', paragraphs=[dict(kind='finding',
+                    text=f"The two combinations contain {counts[0]['value']} and {counts[1]['value']} cells.",
+                    citations=[c['claim_id'] for c in counts], comparisons=[])])
+            elif self.ui and 'semantic_prompt_version' in public:
+                assert not public['research_context']['task'].get('selected_sources')
+                results = public['research_context']['results']
+                assert [r['handle'] for r in results] == ['g1','g0']
+                assert len(public['active_outputs']) == 2
+                step = dict(step_id='merge', tool=owner.TOOL, control_dependencies=[], sources=[
+                    dict(target='datasets', source=dict(kind='context',handle=row['reusable_inputs'][0]))
+                    for row in results])
+                reply = dict(schema_version=4, decision=dict(kind='plan', steps=[step],
+                    products=[dict(name='comparison', step_id='merge', product='dataset', use=[])]))
+            elif self.previous and 'semantic_prompt_version' in public:
+                assert len(inspected) == self.reads
+                research = public['research_context']
+                result, = research['results']
+                assert result['handle'] == 'g0' and result['reusable_inputs'] == ['ctx.0']
+                selected, = research['task']['selected_sources']
+                assert selected['label'] == 'Sample 2'
+                step = dict(step_id='merge', tool=owner.TOOL, control_dependencies=[], sources=[
+                    dict(target='datasets', source=dict(kind='input', input=selected['source'])),
+                    dict(target='datasets', source=dict(kind='context', handle='ctx.0'))])
+                reply = dict(schema_version=4, decision=dict(kind='plan', steps=[step],
+                    products=[dict(name='merged', step_id='merge', product='dataset', use=[])]))
+            else:
+                return super().complete(prompt=prompt, response_schema=response_schema)
+            self.calls.append((public, json.dumps(reply)))
+            return json.dumps(reply)
+
+    provider = Select('registered')
+    def reopen():
+        return InteractiveAgentApplication(tmp_path/'workspace', approved_source_roots=(tmp_path,),
+            model_profiles=(PlanningModelProfile('offline', 'scripted', provider.model_id),),
+            default_profile_id='offline',
+            planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted': lambda _: provider}))
+    app = reopen()
+    app.create_session('session')
+    ids = [app.resources.register(f'dataset{i}', path, input_type='h5ad', label=f'Sample {i}',
+        session_id='session', attribution='synthetic').resource_id
+        for i, path in enumerate(datasets(tmp_path, ['ab']*4))]
+    for n in range(2):
+        group = app.resources.compose_group(ids[n:n+2])
+        inspected.clear()
+        view = app.submit_turn('session', f'study{n}', 'Combine the second sample then the first.',
+            registered_input=group, expected_generation=n)
+        assert view.status == 'succeeded', view.to_dict()
+    provider.previous = True
+    provider.inspect = True
+    app = reopen()
+    view = app.submit_turn('session', 'reuse', 'Combine Sample 2 with the first combination, in that order.',
+                           expected_generation=2)
+    assert view.status == 'succeeded', view.to_dict()
+    service = app._application
+    first, second, last = service.sessions.load('session').results
+    step, = service.run_store.load(last.run_id).steps
+    original, = service.run_store.load(first.run_id).steps
+    assert list(step.resolved_arguments['input_paths']) == [
+        app.resources.load(ids[2]).source_path, original.result['matrix_path']]
+    assert ad.read_h5ad(step.result['matrix_path']).obs.study.tolist() == ['s2','s1','s0']
+    assert all(str(tmp_path) not in json.dumps(prompt) for prompt, _ in provider.calls)
+
+    from agent.application.structured_parameters import interaction_options
+    state = service.sessions.load('session')
+    choices = interaction_options(service.sessions, state)['results']
+    selection = [choices[i]['identity'] for i in (2,0,1)]
+    provider.ui = 'question'
+    answer = app.submit_turn('session', 'question',
+        'For the two earlier combinations, compare the cell counts for Sample 2 plus 1 and Sample 1 plus 0.',
+        selected_results=selection, expected_generation=3)
+    state = service.sessions.load('session')
+    assert answer.status == 'answered', answer.to_dict()
+    assert len(state.turns) == 3
+    question = state.interactions[-1].admitted
+    assert question['target']['revision_id'] == second.revision_id
+    assert question['comparison']['revision_id'] == first.revision_id
+    provider.ui = 'plan'
+    merged = app.submit_turn('session','pair',
+        'Combine only the second result (Sample 2 plus 1) and the first result, in that order.',
+        registered_input=app.resources.compose_group([ids[3]]),
+        selected_results=selection, expected_generation=3)
+    assert merged.status == 'succeeded', merged.to_dict()
+    pair, = service.run_store.load(merged.run_id).steps
+    assert list(pair.resolved_arguments['input_paths']) == [
+        service.run_store.load(second.run_id).steps[0].result['matrix_path'], original.result['matrix_path']]
+    assert all(str(tmp_path) not in json.dumps(prompt) for prompt, _ in provider.calls)

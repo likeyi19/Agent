@@ -202,6 +202,8 @@ def test_pending_role_compatibility_fails_closed(variant):
         assigned[0] = dict(tool='transfer_cell_labels', port='reference_dataset', source='source.0')
     elif variant == 'same_source':
         assigned[1]['source'] = 'source.0'
+        assert len(validate_group_roles(group, assigned, registry, required, complete=True)) == 2
+        return
     else:
         assigned[1]['source'] = 'source.7'
     with pytest.raises(ResourceAdmissionError) as rejected:
@@ -209,12 +211,10 @@ def test_pending_role_compatibility_fails_closed(variant):
     assert rejected.value.code == 'MULTI_INPUT_ROLE_INVALID'
 
 
-def test_existing_complete_group_binding_does_not_accept_partial_pending_associations():
+def test_group_binder_only_resolves_the_requested_roles():
     registry, group = build_default_tool_registry(), selection()
     validate_group_roles(group, roles()[:1], registry, requirements())
-    with pytest.raises(ResourceAdmissionError) as rejected:
-        group_role_inputs(group, roles()[:1], registry)
-    assert rejected.value.code == 'MULTI_INPUT_ROLE_INVALID'
+    assert group_role_inputs(group, roles()[:1], registry)
     assert parse_decision(wire(dict(kind='execute_plan', target='evaluate_cell_clustering'))) == Execute('evaluate_cell_clustering')
 
 

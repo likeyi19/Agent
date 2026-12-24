@@ -33,95 +33,6 @@ def registered_members(value):
     return (value,) if 'resource_id' in value and 'source_path' in value else ()
 
 
-def capture_sources(state, received, resource_owner=None):
-    """Keep current offer positions; add each Session registration at most once."""
-    current = received.get('registered_input') or {}
-    offers = {r['resource_id']: registration(r) for r in
-              (*registered_members(current), *received.get('attachments', ()))}
-    group_types = {'h5ad','groups','attachment'}
-    for turn in state.interactions:
-        for item in (turn.submission or {}).get('attachments', ()):
-            if item['input_type'] not in group_types:
-                continue
-            identity = registration(item)
-            if offers.setdefault(item['resource_id'], identity) != identity:
-                from .session_state import SessionConflictError
-                raise SessionConflictError('Session source registration changed.')
-        for item in registered_members((turn.admitted or {}).get('registered_input')):
-            if item.get('input_type') not in group_types:
-                continue
-            identity = registration(item)
-            if offers.setdefault(item['resource_id'], identity) != identity:
-                from .session_state import SessionConflictError
-                raise SessionConflictError('Session source registration changed.')
-    if resource_owner is not None:
-        for record in resource_owner.session_records(state.session_id):
-            if record.input_type not in group_types:
-                continue
-            offers.setdefault(record.resource_id, dict(resource_id=record.resource_id,
-                                                       record_sha256=record.record_sha256))
-    return tuple(offers.values())
-
-
-def accepted_objects(sessions, revisions, run=None, *, selected=None):
-    """Inventory of each Registry-qualified port, retaining its display aliases."""
-    from agent.orchestration.prior_outputs import qualified_dependencies_for_locator, companion_output_bindings
-    app = sessions._application
-    from agent.orchestration.registry import UnknownToolError
-    by_locator, known = {}, {}
-    for revision in revisions:
-        for output in revision.outputs:
-            if selected is not None and output not in selected:
-                continue
-            if run is not None and output.run_id != run.run_id:
-                continue
-            identity = (output.run_id, output.step_id, output.output_key, output.accepted_step_sha256)
-            if identity not in known:
-                try:
-                    dependencies = qualified_dependencies_for_locator(
-                        output, app.run_store, app.registry, through_reusable=True, run=run)
-                    binding = next((item for item in dependencies if
-                        (item.run_id, item.step_id) == (output.run_id, output.step_id)), None)
-                    companions = tuple(view for item in dependencies for view in
-                        companion_output_bindings(item, app.run_store, app.registry))
-                except (AuthorityError, OSError, UnknownToolError):
-                    if selected is not None:
-                        raise
-                    # Unavailable history is still visible to the read route.
-                    # It cannot become an offer for scientific consumption.
-                    binding, dependencies, companions = None, (), ()
-                known[identity] = binding, tuple(dict.fromkeys((*dependencies, *companions)))
-            by_locator[output] = known[identity]
-    return by_locator
-
-
-def model_choices(sessions, state):
-    """Project accepted model selections for the existing result control."""
-    from .turn_context import result_reference
-    app = sessions._application
-    publications = accepted_objects(sessions, state.revisions)
-    choices = {}
-    for revision in reversed(state.revisions):
-        for locator in sorted(revision.outputs, key=lambda o: (o.name, o.output_key)):
-            if locator.run_id != revision.run_id:
-                continue
-            _, bindings = publications[locator]
-            binding = next((item for item in bindings if (item.run_id, item.step_id) ==
-                            (locator.run_id, locator.step_id) and role_for(item, app.registry) == 'model'), None)
-            if binding is None:
-                continue
-            handle = 'session-model-' + key(accepted(binding))[:40]
-            canonical = min((o for o in revision.outputs if o.run_id == locator.run_id
-                and o.step_id == locator.step_id and o.accepted_step_sha256 == locator.accepted_step_sha256),
-                key=lambda o: (o.name, o.output_key))
-            identity = dict(revision_id=revision.revision_id, output_name=canonical.name,
-                            accepted_step_sha256=canonical.accepted_step_sha256)
-            if handle not in choices:
-                choices[handle] = (dict(input_set_id=handle, identity=identity,
-                    reference=result_reference(sessions, state, identity)), identity)
-    return choices
-
-
 def verify_registered_selection(owner, session_id, selected, checked_sources):
     """Recheck late-selected file identities at the existing reservation boundary."""
     from agent.tools._file_identity import checked_file
@@ -144,35 +55,6 @@ def verify_registered_selection(owner, session_id, selected, checked_sources):
             seen.add(resource_id)
 
 
-def role_for(port, registry, store=None, result=None):
-    from agent.orchestration.prior_outputs import source_port
-    spec = source_port(registry, port.tool_name, port.source_port)
-    if registry.get(port.tool_name).collection_member(port.source_port) is not None:
-        return 'dataset'
-    if spec.semantic_type == 'cell_embedding_h5ad.v1':
-        return 'representation'
-    if 'cluster' in spec.semantic_type or spec.name in ('groups', 'grouping'):
-        return 'grouping'
-    if spec.name == 'model' or 'model' in spec.semantic_type and any(m.name == 'manifest_path' for m in spec.members):
-        return 'model'
-    if spec.name == 'dataset' and store is not None:
-        from agent.tools.analysis.cell_result import describe
-        if result is None:
-            state = store.load(port.run_id)
-            result = next(step.result for step in state.steps if step.step_id == port.step_id)
-        cell_result = describe(port.tool_name, result)
-        if cell_result and cell_result.get('grouping'):
-            return 'grouping'
-        if cell_result:
-            from agent.tools.analysis.cell_result import representation_key
-            package, _, function = result.get('function_name', '').partition('.')
-            representation = representation_key(package, function,
-                result.get('parameters', {}).get('kwargs', {}))
-            if cell_result.get('coordinates') or (representation and 'obsm.' + representation in result.get('result_slots', ())):
-                return 'representation'
-    return spec.name
-
-
 def source_matches(tool, port, member, *, required_format=None):
     """A neutral upload can qualify as a matrix by its observed storage."""
     types = tool.source_input_types.get(port.name, ())
@@ -191,136 +73,14 @@ def source_matches(tool, port, member, *, required_format=None):
         return False
 
 
-def combine_focus(previous, changes):
-    """Replace only related roles. Historical products remain in the inventory."""
-    focus = _serialize(previous)
-    for role in ('dataset', 'model', 'representation', 'grouping'):
-        if role in changes and focus.get(role) != changes[role]:
-            for dependent in {
-                'dataset': ('representation','grouping','reference_labels'),
-                'model': ('representation','grouping'),
-                'representation': ('grouping',),
-                'grouping': (),
-            }[role]:
-                focus.pop(dependent, None)
-            if role == 'dataset':
-                # Field references remain usable in history, but a new dataset
-                # only retains field focus qualified on one of its exact sources.
-                for field_role in tuple(name for name in focus if name.startswith('field.')):
-                    retained = [row for row in focus[field_role]
-                                if {k:v for k,v in row.items() if k not in ('field','axis')} in changes[role]]
-                    if retained:
-                        focus[field_role] = retained
-                    else:
-                        del focus[field_role]
-    focus.update(changes)
-    return focus
-
-
-def revision_focus(sessions, state, revision, run=None):
-    """Use actual accepted inputs/outputs to record relevant working references."""
-    app = sessions._application
-    if run is None:
-        run = app.run_store.load(revision.run_id)
-    turn = next((i for i in state.interactions if i.turn_id == revision.turn_id), None)
-    changes = _serialize((None if turn is None else (turn.admitted or {}).get('scientific_selection')) or {})
-    steps = {step.step_id: step for step in run.steps}
-    by_step = {step.step_id: step for step in run.plan.steps}
-    derivatives = {}
-    from agent.orchestration.prior_outputs import source_port
-    from agent.tools.analysis.cell_result import describe
-    preserve_dataset_focus = False
-
-    for output, (primary, bindings) in accepted_objects(sessions, [revision], run).items():
-        if primary is None:
-            continue
-        # A model and its data companion have distinct working roles.
-        # A manifest alone is another view of the data, not a new object.
-        companion = next((binding for binding in bindings if
-            (binding.run_id, binding.step_id) == (primary.run_id, primary.step_id)
-            and binding.source_port == 'dataset'), None)
-        if companion and primary.source_port == 'model':
-            models = changes.setdefault('model', [])
-            if accepted(primary) not in models:
-                models.append(accepted(primary))
-        binding = companion or primary
-        step = steps[binding.step_id]
-        role = role_for(binding, app.registry, app.run_store, step.result)
-        spec = app.registry.get(step.tool_name)
-        contract = spec.selected_scientific_contract(step.resolved_arguments)
-        descriptor = describe(step.tool_name, step.result)
-        existing_focus = contract.effects.get('dataset_focus') == 'preserve'
-        preserve_dataset_focus |= existing_focus
-        if spec.collection_member(binding.source_port) is not None:
-            derivatives[(binding.step_id, binding.source_port)] = accepted(binding)
-        if companion is not None:
-            port = source_port(app.registry, binding.tool_name, binding.source_port)
-            substantive = any(slot != 'uns.agent_native_return' for slot in step.result.get('result_slots', ()))
-            changes_axis = contract.effects.get('cell_axis') == 'subset'
-            packaging_science = any(ref.run_id == binding.run_id and ref.step_id != binding.step_id
-                and ref.source_port == 'dataset' and steps[ref.step_id].attempt_count
-                and app.registry.get(ref.tool_name).selected_scientific_contract(
-                    steps[ref.step_id].resolved_arguments).effects.get('dataset_focus') != 'preserve'
-                for ref in bindings) if existing_focus else False
-            if changes_axis or (port.lineage_from_port is not None and descriptor is not None
-                    and descriptor['preserves_cell_identity'] and substantive
-                    and (not existing_focus or packaging_science)):
-                derivatives[(binding.step_id, binding.source_port)] = accepted(binding)
-        if role in ('dataset','model','representation','grouping'):
-            refs = changes.setdefault(role, [])
-            item = accepted(binding)
-            if item not in refs:
-                refs.append(item)
-    if derivatives:
-        # Prefer the maximal derivatives within the accepted operation DAG.
-        # Multiple unrelated outputs remain available for source selection.
-        ancestors = set()
-        pending = [parent for step_id, _ in derivatives for parent in by_step[step_id].depends_on]
-        while pending:
-            key = pending.pop()
-            if key not in ancestors:
-                ancestors.add(key)
-                pending.extend(by_step[key].depends_on)
-        current_data = [value for (step_id, _), value in derivatives.items() if step_id not in ancestors]
-        changes['dataset'] = current_data
-        for role in ('representation', 'grouping'):
-            retained = [ref for ref in changes.get(role, ()) if ref in current_data]
-            if retained:
-                changes[role] = retained
-            else:
-                changes.pop(role, None)
-    elif preserve_dataset_focus and state.scientific_focus.get('dataset'):
-        # The selected operand scopes this presentation, not the working data.
-        for role in ('dataset', 'representation', 'grouping'):
-            changes.pop(role, None)
-    # Matrix producers and evaluation steps often retain their source bindings
-    # in planned arguments even when those objects have no display locator.
-    for step in run.plan.steps:
-        if not app.registry.contains(step.tool_name):
-            continue
-        tool = app.registry.get(step.tool_name)
-        for port in tool.semantic_planning.consumer_ports if tool.semantic_planning else ():
-            if port.name in changes or (port.name == 'dataset' and preserve_dataset_focus):
-                continue
-            sources = [step.arguments.get(member.field_name) for member in port.members]
-            if port.minimum_items:
-                sources = sources[0] or ()
-            refs = list(dict.fromkeys(source.binding for source in sources if isinstance(source, PriorOutputRef)))
-            if refs:
-                role = role_for(refs[0], app.registry, app.run_store) if port.name == 'dataset' else port.name
-                changes.setdefault(role, [accepted(ref) for ref in refs])
-    return combine_focus(state.scientific_focus, changes)
-
-
 @dataclass(frozen=True)
 class ScientificContext:
-    """A task query over captured registrations, publications and focus references."""
+    """A task query over captured registrations, results and prior declarations."""
     sessions: object
     interaction: object
     items: tuple
     admitted: Mapping
     members: tuple
-    focus: Mapping
     declarations: Mapping
 
     @classmethod
@@ -329,24 +89,9 @@ class ScientificContext:
         capture = interaction
         if task is not None and task['task_origin'] != interaction.turn_id:
             capture = next(i for i in state.interactions if i.turn_id == task['task_origin'])
-        focus = capture.snapshot.get('scientific_focus', state.scientific_focus)
         members = tuple(group.members) if group is not None else ()
         if not members:
             members = registered_members(admitted.get('registered_input'))
-        if admitted and (inventory := (capture.submission or {}).get('scientific_source_inventory')):
-            from .local_resources import LocalResourceAdmission
-            owner = LocalResourceAdmission(sessions._application._workspace)
-            by_id = {member['resource_id']: member for member in members}
-            for ref in inventory:
-                if ref['resource_id'] in by_id:
-                    continue
-                record = owner.load(ref['resource_id'])
-                if (record.record_sha256 != ref['record_sha256']
-                        or record.session_id not in (None, state.session_id)):
-                    raise AuthorityError('Scientific source registration changed.')
-                by_id[record.resource_id] = dict(ref, source_path=record.source_path,
-                    source_sha256=record.source_sha256, input_type=record.input_type, label=record.label)
-            members = tuple(by_id.values())
         facts = defaultdict(dict)
         for entry in state.interactions:
             if entry.turn_id == interaction.turn_id:
@@ -360,7 +105,7 @@ class ScientificContext:
                 continue
             for row in admission.get('scientific_declarations', ()):
                 facts[key(row['source'])].update(row['facts'])
-        return cls(sessions, capture, () if context is None else context.items, admitted, members, focus, facts)
+        return cls(sessions, capture, () if context is None else context.items, admitted, members, facts)
 
     def source_reference(self, source, selected=(), *, port=None, tool_name=None):
         from .source_observations import identity_source
@@ -423,16 +168,9 @@ class ScientificContext:
         """Retain exact selected references and researcher-authored source facts."""
         registry = self.sessions._application.registry
         selected = {op.step_id: (op.tool_name, op.arguments) for op in operations}
-        declarations, selection, explicit_focus = {}, {}, {}
-        new_ids = {row['resource_id'] for row in ((self.interaction.submission or {}).get('attachments', ()))}
-        exact_results = {key(accepted(item.binding)) for item in self.items if item.selected}
-        role_selection = (self.admitted.get('registered_input') or {}).get('roles', ())
-        current_explicit = {member['resource_id'] for member in registered_members(
-            (self.interaction.submission or {}).get('registered_input'))}
-        new_ids.update(current_explicit)
+        declarations, selection = {}, {}
         for op in operations:
             spec = registry.get(op.tool_name)
-            effects = spec.selected_scientific_contract(op.arguments).effects
             for port in spec.semantic_planning.consumer_ports if spec.semantic_planning else ():
                 for member in port.members:
                     if member.name == 'sha256' or member.field_name not in op.arguments:
@@ -450,16 +188,6 @@ class ScientificContext:
                         refs = selection.setdefault(port.name, [])
                         if ref not in refs:
                             refs.append(ref)
-                        answer = resource_answers.get(op.step_id, {}).get(member.field_name, {})
-                        chosen = answer.get('component', {}).get('member') if answer.get('source_input') else None
-                        exact_selection = (key(ref) in exact_results or (chosen is not None and ref == registration(chosen))
-                            or ('accepted_binding' in answer and ref.get('accepted') == answer['accepted_binding'])
-                            or (ref.get('resource_id') in new_ids and any(role['tool'] == op.tool_name
-                                and role['port'] == port.name for role in role_selection)))
-                        if exact_selection and (port.name != 'dataset' or effects.get('dataset_focus') != 'preserve'):
-                            refs = explicit_focus.setdefault(port.name, [])
-                            if ref not in refs:
-                                refs.append(ref)
                         if member.name not in ('dataset', 'path'):
                             continue
                         fields = {m.name: m.field_name for m in port.members if m.name in SOURCE_FIELDS}
@@ -489,25 +217,12 @@ class ScientificContext:
                     refs = selection.setdefault(role, [])
                     if qualified not in refs:
                         refs.append(qualified)
-        return dict(scientific_selection=selection, scientific_declarations=list(declarations.values()),
-                    scientific_explicit_focus=explicit_focus)
-
-    def retained_field(self, source, port, tool, plan, selected):
-        if plan.provenance_role is None or self.admitted.get('context') != 'current':
-            return None
-        ref = self.source_reference(source, selected, port=port, tool_name=tool.name)
-        if ref is None:
-            return None
-        names = {row['field'] for row in self.focus.get('field.' + plan.provenance_role.value, ())
-                 if row.get('axis') == plan.observation_axis
-                 and {k:v for k,v in row.items() if k not in ('field','axis')} == ref}
-        return next(iter(names)) if len(names) == 1 else None
+        return dict(scientific_selection=selection, scientific_declarations=list(declarations.values()))
 
     def public_sources(self):
         """Project facts together with the opaque source handle offered to the LLM."""
         from .dialogue_evidence import _unsafe_fact_value
-        return tuple(dict(source=f'source.{index}', focused=any(registration(member) in refs
-                               for refs in self.focus.values()),
+        return tuple(dict(source=f'source.{index}',
                           facts={name:value for name,value in self.declarations.get(key(registration(member)), {}).items()
                                  if not _unsafe_fact_value(value)})
                      for index, member in enumerate(self.members))
@@ -516,10 +231,7 @@ class ScientificContext:
         """Resolve only real Registry roles, preserving origin and scientific kind."""
         from agent.orchestration.prior_outputs import channel_for, historical_ports
         registry = self.sessions._application.registry
-        continued = self.admitted.get('context') == 'current' or bool(self.admitted.get('input_results'))
-        received = self.interaction.submission or {}
-        new_ids = {r['resource_id'] for r in (*received.get('attachments', ()),
-                   *registered_members(received.get('registered_input')))}
+        selected_files = self.admitted.get('input_files')
         contract = tool.selected_scientific_contract(arguments)
         pairs = contract.parameters.get('reference_lineage', {})
         reference_from = pairs.get(port.name)
@@ -544,8 +256,10 @@ class ScientificContext:
                          or item.binding.tool_name + ' · ' + item.binding.step_id,
                          accepted_binding=item.binding.to_dict())
             candidates.append((reference, values, offer, False))
-        if port.name in tool.source_input_types and port.request_sources:
+        if (selected_files or reference_from) and port.name in tool.source_input_types and port.request_sources:
             for index, member in enumerate(self.members):
+                if selected_files is not None and f'source.{index}' not in selected_files:
+                    continue
                 if not source_matches(tool, port, member, required_format=reference_format):
                     continue
                 reference = registration(member)
@@ -578,7 +292,7 @@ class ScientificContext:
         # Declared upload roles already supply request inputs. Merely adding
         # a file does not identify it as the measured parent of a publication.
         explicit = [row for row in compatible if key(row[0]) in explicit_bindings
-                    or not reference_from and row[0].get('resource_id') in new_ids]
+                    or not reference_from and row[2]['handle'] in (selected_files or ())]
         if reference_from:
             primary = next(p for p in tool.semantic_planning.consumer_ports if p.name == reference_from)
             consumed = arguments.get(primary.members[0].field_name)
@@ -615,19 +329,12 @@ class ScientificContext:
             # Other Session matrices are choices. A selected prediction or
             # previously focused reference never establishes their biological role.
             return tuple(compatible)
-        roles = ('dataset','representation','grouping') if port.name == 'dataset' else (port.name,)
-        focused = [row for row in compatible if any(row[0] == ref
-            for role in roles
-            for ref in self.focus.get(role, ()))]
         if explicit:
             return tuple(explicit)
-        if (new_ids or self.admitted.get('context') == 'new') and port.name in tool.source_input_types:
+        # Unassigned uploads remain available to the missing-input question.
+        if port.name in tool.source_input_types:
             return ()
-        if continued and focused:
-            return tuple(focused)
-        if continued or needs:
-            return tuple(compatible)
-        return ()
+        return tuple(compatible) if needs or self.admitted.get('context') == 'current' else ()
 
     def bind(self, tool, port, arguments, answer=None, *, needs=False, choices=None):
         if choices is None:

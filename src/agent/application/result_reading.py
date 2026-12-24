@@ -728,7 +728,7 @@ def _captured_output(sessions, state, origin, handle):
     """Resolve the shared captured result selection to its accepted locator."""
     from dataclasses import asdict
     item = captured_group(state, origin.snapshot, handle)['canonical']
-    revision = next(r for r in state.revisions if r.revision_id == item['revision_id'])
+    revision = next(r for r in state.results if r.revision_id == item['revision_id'])
     output = next(o for o in revision.outputs if o.name == item['output_name'])
     sessions._validate_locator(output)
     return dict(asdict(output), revision_id=revision.revision_id)
@@ -751,7 +751,7 @@ def _selected_outputs(sessions, state, interaction, purpose):
     selected = [s for s in state.turn(source.turn_id).selections if purpose in selection_uses(s)]
     if not selected:
         raise ValueError('Select a new result for the requested purpose.')
-    revisions = [r for r in state.revisions if r.revision_id == turn.revision_id
+    revisions = [r for r in state.results if r.revision_id == turn.revision_id
                  and r.turn_id == interaction.turn_id and r.run_id == turn.run_id]
     if len(revisions) != 1:
         raise ValueError('The requested new result has not been accepted.')
@@ -766,9 +766,9 @@ def _selected_outputs(sessions, state, interaction, purpose):
 
 def _captured_source_binding(origin):
     """Use the exact ordered source offer shown to the interpreter."""
-    from .local_resources import available_input_view, LocalResourceAdmission
-    if origin.snapshot.get('dialogue', {}).get('source_view') is not None:
-        return LocalResourceAdmission._submission_binding(origin.snapshot['dialogue']['source_view'])
+    from .local_resources import available_input_view, LocalResourceAdmission, source_view
+    if (view := source_view(origin)) is not None:
+        return LocalResourceAdmission._submission_binding(view)
     if (origin.submission or {}).get('candidate_input') is not None:
         from .raw_handoff import _candidate_view
         viewed = _candidate_view(origin)
@@ -870,7 +870,7 @@ def _ancestral_overlay(sessions, state, coordinate, field, coordinate_data):
             continue
         digest = accepted_step_digest(step)
         ancestor = next((dict(asdict(output), revision_id=revision.revision_id)
-            for revision in reversed(state.revisions) for output in revision.outputs
+            for revision in reversed(state.results) for output in revision.outputs
             if (output.run_id, output.step_id, output.accepted_step_sha256, output.output_key)
                 == (run_id, step.step_id, digest, descriptor['path_field'])), None)
         if ancestor is None:
@@ -1038,7 +1038,7 @@ def read(sessions, state, run, step, request, *, output_key=None):
         other_run, other_step, other_key = run, step, output_key
         if request.comparison is not None:
             other = request.comparison
-            other_revision = _one([r for r in state.revisions if r.revision_id == other['revision_id']])
+            other_revision = _one([r for r in state.results if r.revision_id == other['revision_id']])
             other_output = _one([o for o in other_revision.outputs if o.name == other['output_name']
                 and o.accepted_step_sha256 == other['accepted_step_sha256']])
             other_run, other_step, _, _, _ = _accepted(sessions, state, other_revision, other_output)

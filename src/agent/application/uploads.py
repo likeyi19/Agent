@@ -207,9 +207,10 @@ class H5ADUploadAdmission:
     def session_attachments(self, session_id, *, available_only=False):
         self._check_directories()
         choices = []
-        for record in self._uploaded_records():
-            if getattr(record, 'session_id', None) != session_id:
+        for record in self.resources.session_records(session_id):
+            if record.attribution not in (_ATTACHMENT_ATTRIBUTION, _ATTRIBUTION):
                 continue
+            self._owned(record)
             if not available_only:
                 choices.append(record.public())
                 continue

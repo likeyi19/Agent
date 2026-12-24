@@ -49,7 +49,7 @@ def tool_spec(owner):
         durable_hooks=DurableToolHooks(owner.execute, owner.recover), exception_classifier=classify, recovery_policy_version=owner.POLICY,
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND, producer_ports=('publication', 'table'),
             describe=pub.describe, publication_record=pub.publication_record, reuse_result=pub.reuse_result,
-            proof_metadata=pub.proof_metadata, independent_active_publications=True),
+            proof_metadata=pub.proof_metadata),
         planning=_tool_planning(PlanningToolRole.OPERATION, owner.guidance,
             'Forward explicit native kwargs unchanged and leave omitted defaults to the package. '
             'Accepted table bytes are reusable only when their actual format and measurement match the requested consumer; no hidden upstream execution.'),

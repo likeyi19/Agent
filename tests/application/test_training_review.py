@@ -31,7 +31,7 @@ class Integration(Model):
             products = [dict(name=label, step_id=step['step_id'], product=port, use=[])
                         for step, label, port in zip(steps, ['Combined reference cells','Trained reference model'],
                                                      ['dataset','model'], strict=True)]
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, products=products, retain=[])))
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, products=products)))
         return super().complete(prompt=prompt, response_schema=response_schema)
 
 
@@ -208,7 +208,8 @@ def test_reselection_after_failed_integration(tmp_path, monkeypatch):
                 decision = result['decision']
                 decision['context'] = 'current'
                 if self.history:
-                    decision.update(roles=[], context='current')
+                    saved = [r for r in data['dialogue']['result_groups'] if r['tool']=='concat_cells']
+                    decision.update(roles=[], context='current', input_results=[saved[-1]['handle']])
                 elif self.reverse:
                     for i, role in enumerate(decision['roles']):
                         role['source'] = f'source.{1-i}'
@@ -221,10 +222,14 @@ def test_reselection_after_failed_integration(tmp_path, monkeypatch):
                     assert [r['source'] for r in roles] == (['source.1','source.0'] if self.reverse else ['source.0','source.1'])
                     assert str(tmp_path) not in prompt
                 if self.history or self.propose_history:
-                    saved = next(o for o in data['active_outputs'] if o['producer_tool'] == 'concat_cells')
+                    if self.history:
+                        saved = next(o for o in data['active_outputs'] if o['producer_tool'] == 'concat_cells')
+                    else:
+                        assert not data.get('active_outputs')
+                        saved = {'handle':'ctx.0'}  # unoffered historical substitution
                     self.propose_history = False
                     self.repairs += not self.history
-                    return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                    return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
                         products=[dict(name='Reference model', step_id='train', product='model', use=[])], steps=[
                         dict(step_id='train', tool=owner.RDI_TRAIN, control_dependencies=[], sources=[
                             dict(target='dataset', source=dict(kind='context', handle=saved['handle']))])])))
@@ -286,9 +291,9 @@ def test_reselection_after_failed_integration(tmp_path, monkeypatch):
             combine, downstream = run.steps
             assert combine.verification.passed
             if i == 0:
-                assert result.revision_id is None
+                assert result.revision_id
                 files = app.scientific_artifacts_for_turn('session', result.turn_id)
-                assert files and all(item.revision_id is None and
+                assert files and all(item.revision_id == result.revision_id and
                     item.source_step['step_id'] == combine.step_id for item in files)
                 handle = next(item.handle for item in files if item.filename.endswith('.h5ad'))
                 with app.prepare_turn_scientific_artifact('session', result.turn_id, handle) as saved:
@@ -300,7 +305,7 @@ def test_reselection_after_failed_integration(tmp_path, monkeypatch):
                 from agent.application.interactive import InteractiveBoundaryError
                 with pytest.raises(InteractiveBoundaryError):
                     app.prepare_turn_scientific_artifact('other', result.turn_id, handle)
-                assert not app._application.sessions.load('session').revisions
+                assert len(app._application.sessions.load('session').results) == 1
             assert list(combine.resolved_arguments['input_paths']) == [paths[j] for j in order]
             output = combine.result['matrix_path']
             assert consumed[-1]['input_path'] == output and output not in outputs

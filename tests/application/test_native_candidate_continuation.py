@@ -37,7 +37,7 @@ def _proposal():
     steps.append(dict(step_id="labels", tool="annotate_scATAC_cell_types", control_dependencies=[], sources=[
         dict(target=target, source=dict(kind="step_port", step=step, source_port="dataset"))
         for target, step in [("source", "matrix"), ("groups", "cluster"), ("activity_source", "import")]]))
-    return dict(schema_version=4, decision=dict(kind="plan", steps=steps, retain=[], products=[dict(step_id="labels", product="dataset", name="annotation", use=[])]))
+    return dict(schema_version=4, decision=dict(kind="plan", steps=steps, products=[dict(step_id="labels", product="dataset", name="annotation", use=[])]))
 
 
 @pytest.mark.parametrize('reference_answer', ['exact', 'prose'])

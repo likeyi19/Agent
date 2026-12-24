@@ -317,7 +317,7 @@ class Model:
             if self.retain_prerequisite:
                 step = 'reduce' if self.function in ('tl.kmeans', 'tl.hc', 'tl.dbscan') else 'neighbors'
                 outputs.append(dict(name='prerequisite', step_id=step, product='dataset',use=[]))
-            decision.update(products=outputs, retain=[])
+            decision.update(products=outputs)
         return json.dumps(dict(schema_version=4, decision=decision))
 
 

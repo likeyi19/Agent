@@ -173,7 +173,7 @@ def test_registry_channels_and_publication_restart(source):
         candidate_manifest_sha256=PriorOutputRef(parent,'manifest_sha256'),
         output_dir=str(root/'runs'/ManagedWorkspace.run_digest('expand:run')/'scientific'/'prepare'))
     expanded=app.sessions.run('regions','expand',AgentRequest('expand','Expand the second accepted candidate to real reference context',{}),
-        (OutputSelection('expanded','prepare','sequences_path'),),expected_generation=1,use_active_context=True)
+        (OutputSelection('expanded','prepare','sequences_path'),),expected_generation=1)
     assert expanded.turn('expand').status=='activated',app.run_store.load('expand:run').errors
     row=app.run_store.load('expand:run').steps[0].result['candidate_examples'][0]
     assert row['sequence_id']=='sequence-2' and row['length']==2114 and row['group_cells']==2

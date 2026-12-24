@@ -78,7 +78,7 @@ class PlotModel(Model):
                        for port in ('analysis', 'ground_truth_dataset')]
             if 'celltype_alt instead' in question:
                 sources.append(dict(target='label_key', source=dict(kind='input', input='label_key')))
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[], products=[dict(
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', products=[dict(
             name='evaluation',step_id='evaluation',product='clustering_evaluation',use=uses)], steps=[
                 dict(step_id='evaluation', tool='evaluate_cell_clustering', control_dependencies=[], sources=sources)])))
         if self.same_run or not context:
@@ -97,7 +97,7 @@ class PlotModel(Model):
                 self.umap = original
         handles = context
         source = next(row['handle'] for row in handles if row['handle'].startswith('ctx.'))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[], products=[dict(
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', products=[dict(
             name='layout',step_id='umap',product='dataset',use=uses)], steps=[
             dict(step_id='umap', tool='run_scanpy', control_dependencies=[], sources=[
                 dict(target='dataset', source=dict(kind='context', handle=source)),
@@ -473,7 +473,7 @@ def test_evaluation_tables_and_coordinates_across_turns(tmp_path, monkeypatch, p
             sources.append(dict(target='coordinates', source=dict(kind='input', input='coordinates_path')))
         sources.append(dict(target='plot',source=dict(kind='input', input='plot')))
         sources.append(dict(target='evaluation',source=dict(kind='registered_choice',choice='classification')))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[], products=[dict(
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', products=[dict(
             name='scores',step_id='score',product='evaluation',use=[])], steps=[
             dict(step_id='score', tool=tool, control_dependencies=[], sources=sources)])))
 

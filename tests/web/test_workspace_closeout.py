@@ -119,8 +119,7 @@ def test_result_selection_can_close_reopen_and_remove_the_exact_output():
     })()''')
     assert result == {
         'open': 'earlier', 'closed': None, 'kept': 2, 'reopened': 'earlier', 'draft': 'pending draft',
-        'afterRemoval': [{'revision_id': 'another', 'output_name': 'counts', 'accepted_step_sha256': 'other-hash'}],
-        'activation': {'turn_id': 'new', 'revision_id': 'earlier', 'expected_generation': 2}}
+        'afterRemoval': [{'revision_id': 'another', 'output_name': 'counts', 'accepted_step_sha256': 'other-hash'}]}
 
 
 def test_composer_measures_content_after_draft_changes_and_width_reflow():

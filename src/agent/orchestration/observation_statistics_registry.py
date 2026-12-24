@@ -97,7 +97,7 @@ def tool_spec():
             complete_output=('manifest_path', 'Metadata statistics')),
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND, producer_ports=('statistics',),
             describe=pub.describe, publication_record=pub.publication_record,
-            reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata, independent_active_publications=True),
+            reuse_result=pub.reuse_result, proof_metadata=pub.proof_metadata),
         result_contract=ResultContract('ObservationStatisticsResult', owner.RESULT_FIELDS,
             planning_fields={'manifest_path': _planning_result('Grouped table, counts and optional figure publication.', bindable=True),
                 'manifest_sha256': _planning_result('Exact publication checksum.', bindable=True),

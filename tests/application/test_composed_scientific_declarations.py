@@ -109,7 +109,7 @@ def expand(schema):
 
 
 
-def test_cooutput_compaction_preserves_all_handles_and_differing_evidence():
+def test_cooutput_references_preserve_all_handles_and_differing_evidence():
     fields = dict(available_fields=['n_cells'], fields_omitted=False, subjects=dict(candidates=[], complete=False))
     rows = [dict(handle='r0', **fields), dict(handle='r1', **fields),
             dict(handle='r2', **(fields | {'available_fields': ['different']})), dict(handle='r3', **fields)]
@@ -117,7 +117,7 @@ def test_cooutput_compaction_preserves_all_handles_and_differing_evidence():
     frozen = json.dumps(public)
     projected = _interpretation_public(public, '')['dialogue']['outputs']
     assert [r['handle'] for r in projected] == ['r0', 'r1', 'r2', 'r3']
-    assert projected[1] == dict(handle='r1', evidence_from='r0')
+    assert projected[1] == rows[1]
     assert projected[2] == rows[2] and projected[3] == rows[3]
     assert json.dumps(public) == frozen
 

@@ -145,7 +145,7 @@ def test_bounded_revision_summary_keeps_selected_historical_result(tmp_path):
     service.activate_revision('session', 'back', original.revision_id, expected_generation=2)
     page = service.reopen_session('session', limit=1)
     assert page.active_revision_id == original.revision_id
-    assert len(page.revisions) == 1 and page.revisions[0].is_active
+    assert len(page.revisions) == 2 and sum(r.is_active for r in page.revisions) == 1
 
 
 def test_legacy_clarification_checkpoint_can_finish_missing_display(tmp_path):

@@ -284,7 +284,7 @@ def test_native_matrix_cross_package_reuse_without_original_source(source, simul
         output_dir=str(root / 'runs' / ManagedWorkspace.run_digest('second:run') / 'scientific'))
     planner.selected = AgentPlan('second', 'second', 'Simulated compatible Signac call', (PlanStep('native', consumer.TOOL, follow),))
     state = app.sessions.run('reuse', 'second', AgentRequest('second', 'Use accepted binary matrix', {}),
-        (OutputSelection('dataset', 'native', 'matrix_path'),) + ((OutputSelection('cells', 'native', 'n_cells'),) if select_scalar else ()), expected_generation=1, retain=('prior_cells',))
+        (OutputSelection('dataset', 'native', 'matrix_path'),) + ((OutputSelection('cells', 'native', 'n_cells'),) if select_scalar else ()), expected_generation=1)
     assert state.turn('second').status == 'activated', app.run_store.load('second:run').errors
     assert len(simulated) == 2
     assert simulated[1]['input_path'] == app.run_store.load('first:run').steps[0].result['matrix_path']

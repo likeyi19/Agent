@@ -105,8 +105,7 @@ def tool_specs():
             recovery_policy_version=policy,
             scientific_authority=ScientificAuthorityHooks(kind=kind, producer_ports=tuple(p.name for p in producers),
                 describe=owner.describe, publication_record=owner.publication_record,
-                reuse_result=owner.reuse_result, proof_metadata=owner.proof_metadata,
-                independent_active_publications=True),
+                reuse_result=owner.reuse_result, proof_metadata=owner.proof_metadata),
             planning=_tool_planning(PlanningToolRole.OPERATION,description,*notes),
             semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=tuple(producers)))
 

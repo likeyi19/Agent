@@ -50,7 +50,8 @@ class SessionNotFoundError(SessionError):
 class FileSessionStore:
     """Trusted-local storage; no database, artifact discovery, or scientific verification."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, legacy_results=None):
+        self._legacy_results = legacy_results
         self.root = Path(root)
         # One immutable snapshot. Reuse requires exact file bytes, never
         # a timestamp, generation or filesystem identity alone.
@@ -150,12 +151,14 @@ class FileSessionStore:
                 return cached[2]
             envelope = json.loads(raw, object_pairs_hook=pairs)
             if (type(envelope) is not dict or set(envelope) != {'format', 'record', 'sha256'}
-                    or envelope['format'] != 'agent.analysis-session.v1'
+                    or envelope['format'] != 'agent.analysis-session.v' + str(envelope['record']['schema_version'])
                     or envelope['sha256'] != digest(envelope['record'])):
                 raise SessionError('Invalid session checksum/envelope.')
             state = AnalysisSession.from_dict(envelope['record'])
             if state.session_id != session_id:
                 raise SessionError('Session identity mismatch.')
+            if envelope['record']['schema_version'] == 1 and self._legacy_results:
+                state = self._legacy_results(state)
             self._cached = (session_id, raw, state)
             return state
         except SessionError:
@@ -170,9 +173,7 @@ class FileSessionStore:
             after = change(before)
             if not isinstance(after, AnalysisSession) or after.session_id != before.session_id:
                 raise SessionError('Invalid session update.')
-            if (after.revisions[:len(before.revisions)] != before.revisions
-                    or after.navigation[:len(before.navigation)] != before.navigation
-                    or len(after.turns) < len(before.turns)):
+            if len(after.turns) < len(before.turns):
                 raise SessionConflictError('Historical session records are immutable.')
             if len(after.interactions) < len(before.interactions):
                 raise SessionConflictError('Interaction history cannot shrink.')
@@ -224,23 +225,24 @@ class FileSessionStore:
                             or new != replace(old, presentation=new.presentation)
                             or {k:v for k,v in old.presentation.items() if k not in editable}
                                != {k:v for k,v in new.presentation.items() if k not in editable}
-                            or (after.turns, after.revisions, after.generation)
-                               != (before.turns, before.revisions, before.generation)):
+                            or (after.turns, after.generation)
+                               != (before.turns, before.generation)):
                         raise SessionConflictError('Explanation retry must preserve the accepted scientific result.')
                 if (old.status in {'clarification', 'navigated', 'answered', 'failed'}
                         and old != replace(new, presentation=old.presentation)):
                     raise SessionConflictError('Terminal interaction cannot change.')
             for old, new in zip(before.turns, after.turns):
                 if (old.turn_id, old.base_revision_id, old.base_generation, old.request_id,
-                    old.request_sha256, old.selections, old.retained_outputs) != (
+                    old.request_sha256, old.selections) != (
                     new.turn_id, new.base_revision_id, new.base_generation, new.request_id,
-                    new.request_sha256, new.selections, new.retained_outputs):
+                    new.request_sha256, new.selections):
                     raise SessionConflictError('Turn identity cannot change.')
                 if old.run_id is not None and old.run_id != new.run_id:
                     raise SessionConflictError('Associated run cannot change.')
                 if old.status in {'activated', 'stale', 'failed', 'cancelled', 'planned', 'clarification'} and old != new:
                     raise SessionConflictError('Completed turn is immutable.')
-                if (old.run_result_sha256 and old.run_result_sha256 != new.run_result_sha256
+                if (old.outputs and old.outputs != new.outputs
+                        or old.run_result_sha256 and old.run_result_sha256 != new.run_result_sha256
                         or old.completion_files and old.completion_files != new.completion_files):
                     raise SessionConflictError('Application completion cannot change.')
             if after != before:
@@ -251,7 +253,7 @@ class FileSessionStore:
         # Frozen constructors validate records and their historical relationships.
         # Serializing them does not require decoding and validating history again.
         record = state.to_dict()
-        payload = canonical({'format': 'agent.analysis-session.v1', 'record': record,
+        payload = canonical({'format': 'agent.analysis-session.v2', 'record': record,
                              'sha256': digest(record)})
         path = self._path(state.session_id, '.json')
         fd, name = tempfile.mkstemp(dir=self.root, prefix='.' + path.stem, suffix='.tmp')

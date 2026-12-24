@@ -271,7 +271,7 @@ def test_interactive_mixed_calls_bind_one_upload_and_accept_ordered_outputs(tmp_
                     sources=[dict(target=k,kind='input',input=fn) for k in ('function_name','kwargs')]
                     sources.append(dict(target='dataset',kind='input',input='input_path') if parent is None else dict(target='dataset',kind='step_port',step=parent,source_port='dataset'))
                     steps.append(dict(step_id=step,tool='run_snapatac2',sources=sources,control_dependencies=[]))
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,retain=[],
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,
                     products=[dict(name=title, step_id=step['step_id'], product='dataset', use=[])
                               for title,step in zip(('Spectral embedding','Neighbor graph'),steps,strict=True)])))
             raise RuntimeError('Generated prose is outside this simulated qualification')

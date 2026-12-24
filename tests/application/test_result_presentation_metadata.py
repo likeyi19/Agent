@@ -59,7 +59,7 @@ def summary_group(name, facts, *, parents=()):
 def test_shared_summary_uses_semantic_roles_and_keeps_measured_zero(facts, expected):
     from agent.application.result_summary import revision_summary
 
-    result = revision_summary([summary_group('selected', facts)], set(), ())
+    result = revision_summary([summary_group('selected', facts)], ())
     assert [(r['key'], r['value']) for r in result] == expected
 
 
@@ -73,11 +73,11 @@ def test_workflow_summary_uses_only_accepted_references_and_retains_independent_
         summary_group('clusters', dict(n_cells=8, n_groups=3), parents=('filter',)),
         summary_group('other', dict(n_cells=8)),
     ]
-    projected = revision_summary(groups, {'input'}, [{'output': 'not-published', 'field': 'n_cells'}])
+    projected = revision_summary([g for g in groups if g['canonical_output'] != 'input'], [{'output': 'not-published', 'field': 'n_cells'}])
     cells = next(r for r in projected if r['key'] == 'n_cells')
     assert cells['sources'] == ['other']
     assert {(r['key'], r['value']) for r in projected} >= {('input_barcodes', 14), ('retained_barcodes', 8)}
-    selected = revision_summary(groups, set(), [{'output': 'clusters', 'field': 'n_groups'}])
+    selected = revision_summary(groups, [{'output': 'clusters', 'field': 'n_groups'}])
     assert [(r['field'], r['value'], r['sources']) for r in selected] == [('n_groups', 3, ['clusters'])]
 
 
@@ -86,7 +86,7 @@ def test_summary_preserves_semantic_order_and_marks_known_proportions_for_displa
 
     scored = summary_group('score', dict(nmi=.607, ari=.455, ami=.603, assignment_rate=.85))
     selected = [{'output': 'score', 'field': field} for field in ('assignment_rate', 'ami', 'ari')]
-    rows = revision_summary([scored], set(), selected)
+    rows = revision_summary([scored], selected)
     assert [row['key'] for row in rows] == ['assignment_rate', 'ami', 'ari']
     assert rows[0]['format'] == 'percentage' and rows[0]['value'] == .85
 
@@ -97,7 +97,7 @@ def test_classification_metrics_remain_visible_with_selected_summary_facts():
     group = summary_group('eval', dict(evaluation='classification', n_cells=12,
         metrics=dict(accuracy=5/6, macro_f1=.8286, n_cells=12, n_correct=10, balanced_accuracy=5/6)))
     selected = [{'output': 'eval', 'field': 'metrics.balanced_accuracy'}]
-    summary = revision_summary([group], set(), selected)
+    summary = revision_summary([group], selected)
     assert [(r['key'], r['value']) for r in summary] == [
         ('accuracy', 5/6), ('macro_f1', .8286), ('n_evaluated_cells', 12), ('n_correct', 10),
         ('balanced_accuracy', 5/6)]
@@ -109,7 +109,7 @@ def test_nested_summary_preserves_scientific_labels_and_equal_values_across_dime
     scores = dict(mean=0, median=-.25, q1=-.5, q3=.6, evaluated=8)
     group = summary_group('di', dict(metrics={key: scores for key in ('cell_corr', 'feature_corr', 'cell_type_corr')}))
     group['evidence']['source'] = {'tool_name': 'evaluate_cell_predictions'}
-    fallback = revision_summary([group], set(), ())
+    fallback = revision_summary([group], ())
     assert len(fallback) == 6
     assert [row['field'] for row in fallback[:3]] == [f'metrics.{key}.median' for key in
         ('cell_corr', 'feature_corr', 'cell_type_corr')]
@@ -119,11 +119,11 @@ def test_nested_summary_preserves_scientific_labels_and_equal_values_across_dime
         'Pearson correlations with measured cell-type means · Median']
     fields = [row['field'] for row, _ in candidates(group['evidence'])]
     selected = [dict(output='di', field=field) for field in reversed(fields[3:9])]
-    assert [row['field'] for row in revision_summary([group], set(), selected)] == [r['field'] for r in selected]
+    assert [row['field'] for row in revision_summary([group], selected)] == [r['field'] for r in selected]
 
     subgroup = summary_group('di', dict(metrics={'cell_corr': {'treated': scores, 'control': scores}}))
     subgroup['evidence']['source'] = group['evidence']['source']
-    assert [row['label'] for row in revision_summary([subgroup], set(), ())[:2]] == [
+    assert [row['label'] for row in revision_summary([subgroup], ())[:2]] == [
         'Cell-wise Pearson correlations / Treated · Median', 'Cell-wise Pearson correlations / Control · Median']
 
 
@@ -133,7 +133,7 @@ def test_nested_axes_and_unrelated_populations_are_distinct():
     left = summary_group('left', dict(n_cells=10, integration_metrics={'integrated': {'asw': {'mean': 0}},
                                                                     'raw': {'asw': {'mean': 0}}}))
     right = summary_group('right', dict(n_cells=10))
-    summary = revision_summary([left, right], set(), ())
+    summary = revision_summary([left, right], ())
     assert {(row['label'], tuple(row['sources'])) for row in summary} == {
         ('Integrated / Asw · Mean', ('left',)), ('Raw / Asw · Mean', ('left',)),
         ('Cells', ('left',)), ('Cells', ('right',))}
@@ -149,7 +149,7 @@ def test_response_fit_summary_distinguishes_measurement_and_change(legacy):
     else:
         signal.update(change_r2_all=.4, change_r2_top1000=.6)
         facts = dict(evaluation='perturbation_response', metrics=signal)
-    rows = revision_summary([summary_group('output', facts)], (), [])
+    rows = revision_summary([summary_group('output', facts)], [])
     assert [row['key'] for row in rows] == [
         'r2_all', 'r2_top1000', *([] if legacy else ['change_r2_all', 'change_r2_top1000']),
         'wasserstein_top1000', 'predicted_cells', *(['truth_cells'] if legacy else [])]
@@ -166,7 +166,7 @@ def test_compound_summary_keeps_primary_outcomes_with_requested_supporting_facts
     selected = [dict(output='fixed', field=field) for field in
                 ('predicted_cells', 'observed_stimulated_cells', 'measurement', 'n_features')]
     selected += [dict(output='score', field='metrics.' + field) for field in ('truth_cells', 'resting_cells')]
-    rows = revision_summary([prediction, evaluation], (), selected)
+    rows = revision_summary([prediction, evaluation], selected)
     assert [row['key'] for row in rows] == ['r2_all', 'r2_top1000', 'change_r2_all',
         'change_r2_top1000', 'wasserstein_top1000', 'predicted_cells']
     assert rows[0]['label'].startswith('Mean accessibility')
@@ -191,7 +191,7 @@ def test_collection_summary_resolves_accepted_members_and_historical_references(
     groups = collection_groups(sizes)
     legacy = [dict(output=g['canonical_output'], field=f) for f in ('n_cells', 'n_features') for g in groups]
     for selected in ([], legacy[:6], [dict(output='Cohort 1', field='subsets.0.n_cells')]):
-        rows = revision_summary(groups, set(), selected)
+        rows = revision_summary(groups, selected)
         assert [(r.get('population'), r['value']) for r in rows if r['key'] == 'n_cells'] == [
             (f'Cohort {i}', n) for i, n in enumerate(sizes, 1)]
         assert [(r['key'], r['value']) for r in rows if r['key'] != 'n_cells'] == [
@@ -210,7 +210,7 @@ def test_independent_dataset_dimensions_keep_output_identity_and_equal_counts():
     groups = [summary_group(name, dict(n_cells=6, n_features=n)) for name, n in [('PanelA', 4), ('PanelB', 7)]]
     for group in groups:
         group.update(label='Dataset inspection', tool='inspect_scATAC')
-    rows = revision_summary(groups, set(), ())
+    rows = revision_summary(groups, ())
     assert {(r['population'], r['key'], r['value']) for r in rows} == {
         ('PanelA', 'n_cells', 6), ('PanelB', 'n_cells', 6),
         ('PanelA', 'n_features', 4), ('PanelB', 'n_features', 7)}

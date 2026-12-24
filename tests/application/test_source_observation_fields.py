@@ -205,7 +205,7 @@ def test_nullable_fields_and_late_numeric_choice(tmp_path, monkeypatch):
                                        decision=execute([], target=target, roles=roles)))
             if 'semantic_prompt_version' in value:
                 sources = [request_source(k, v) for k, v in ports.items()]
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
                 products=[dict(name='score',step_id='score',product='clustering_evaluation',use=[])], steps=[
                     dict(step_id='score', tool=target, sources=sources, control_dependencies=[])])))
             raise AssertionError(value.keys())

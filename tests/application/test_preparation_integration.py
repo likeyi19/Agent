@@ -142,11 +142,17 @@ def test_resume_recaptures_added_reference_without_replanning(tmp_path, monkeypa
  group=app.resources.compose_group([source.resource_id],attachment_candidates=True)
  def ref(name,**ports):
   values=dict(species='human',assembly='hg19')
-  for port in ports:values.update({port+'_path':'/refs/'+name+'/'+port,port+'_sha256':hashlib.sha256(name.encode()).hexdigest()})
+  for port in ports:
+   path=root/(name+'-'+port)
+   path.write_text('chr1\t0\t10\n' if port=='peaks' else name)
+   values.update({port+'_path':str(path),port+'_sha256':hashlib.sha256(path.read_bytes()).hexdigest()})
   return ScientificInputSet(name,name,values)
  refs=(ref('genome',chrom_sizes=True,reference=True),ref('other-genome',chrom_sizes=True,reference=True),ref('genes',gene_anno=True),ref('other-genes',gene_anno=True),ref('peaks',peaks=True))
  initial=app.submit_turn('session','task','Analyze and annotate this BAM.',expected_generation=0,registered_input=group,input_sets=refs)
  first_identity=app._application.sessions.load('session').interactions[0]
+ assert initial.status=='clarification',initial.to_dict()
+ peaks, = [r for r in first_identity.admitted['native_resource_bindings'] if r['port']=='peaks']
+ assert peaks['path']==str(root/'peaks-peaks') and peaks['path']!=str(bam)
  added=(*refs,ref('new-genome',chrom_sizes=True,reference=True))
  if changed:
   from dataclasses import replace
@@ -251,7 +257,7 @@ def test_secondary_direct_source_is_pinned_across_parameter_answers(tmp_path):
     def branches(**kwargs):
         if 'semantic_prompt_version' in json.loads(kwargs['prompt']):
             model.calls.append(json.loads(kwargs['prompt']))
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
                 products=[dict(step_id=step, product='dataset', name=step, use=[]) for step in ('left','right','scale')],steps=[
                 dict(step_id='left',tool='inspect_scATAC',sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))],control_dependencies=[]),
                 dict(step_id='right',tool='inspect_scATAC',sources=[dict(target='dataset',source=dict(kind='input',input='query_input_path'))],control_dependencies=[]),
@@ -307,7 +313,7 @@ def test_public_two_source_annotation_changes_preserve_independent_answers(tmp_p
             # while both annotation resource answers are exercised.
             steps.append(dict(step_id='followup',tool='run_scanpy',control_dependencies=[],
                 sources=[dict(target='dataset',source=dict(kind='step_port',step='right',source_port='dataset'))]))
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,retain=[],
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,
                 products=[dict(step_id=s['step_id'],product='dataset',name=s['step_id'],use=[]) for s in steps
                           if s['tool']=='annotate_scATAC_cell_types'])))
     registry=build_default_tool_registry();executor=WithholdScience(registry);model=Model()
@@ -430,7 +436,7 @@ def test_direct_multilane_sources_pin_each_consumed_file(tmp_path,missing_at_cap
             model.calls.append(prompt)
             if absent is not None:
                 absent.unlink()
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
                 products=[dict(step_id='map',product='fragments',name='fragments',use=[])],steps=[dict(
                 step_id='map',tool='run_chromap',control_dependencies=[],sources=[
                     dict(target=port,source=dict(kind='input',input=key)) for port,key in
@@ -531,7 +537,7 @@ def test_amended_science_keeps_confirmed_values_across_replanning(tmp_path, retr
             assert prompt['dialogue']['pending_prerequisite']['selected']
             assert 'PCA' in prompt['utterance']
             change = dict(replan=True, withdraw=[], delivery=None, visualization=None, comparison=None,
-                          products=[], retain=[], omit=[])
+                          products=[], omit=[])
             return json.dumps(dict(turn_schema_version=1, language='en',
                                    decision=dict(kind='continue_task', amendment=change)))
         if 'products' not in prompt:
@@ -560,7 +566,7 @@ def test_amended_science_keeps_confirmed_values_across_replanning(tmp_path, retr
             dict(target='function_name',source=dict(kind='registered_choice',choice='pp.pca')),
             dict(target='dataset',source=dict(kind='step_port',step=log['step_id'],source_port='dataset'))]))
         products = prior['products'] + [dict(name='Principal components', step_id='projection', product='dataset',use=[])]
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, products=products, retain=[])))
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, products=products)))
 
     model.complete = revise
     option, = question.clarification_choices
@@ -601,7 +607,7 @@ def test_delivery_amendment_survives_remaining_parameter_and_restart(tmp_path, a
         log, = [s for s in question['operations'] if any(src.get('choice') == 'pp.log1p' for src in s['sources'])]
         assert 'dataset' in log['choices']
         amendment = dict(delivery=['files_only'], replan=False, withdraw=[], comparison=None, visualization=None,
-            retain=[], omit=[], products=[dict(name='Log transformed cells', product='dataset', step_id=log['step_id'], use=[])])
+            omit=[], products=[dict(name='Log transformed cells', product='dataset', step_id=log['step_id'], use=[])])
         if authored_choice is None:
             assert 'selected' not in question and question['missing']
             decision = dict(kind='continue_task', amendment=amendment)
@@ -694,7 +700,7 @@ def test_replace_answered_operation_with_real_inspection(tmp_path, source, reuse
             withdraw = [key for key, row in offers.items() if cancel or row.get('member') == 'zero_center']
             return json.dumps(dict(turn_schema_version=1, language='en',
                 decision=dict(kind='continue_task', amendment=dict(replan=True, withdraw=withdraw, delivery=['files_only'],
-                    comparison=None, visualization=None, products=[], retain=[], omit=[]))))
+                    comparison=None, visualization=None, products=[], omit=[]))))
         task = prompt.get('research_context', {}).get('task', {})
         if 'previous_plan' not in task:
             reply = json.loads(original(**kwargs))
@@ -723,7 +729,7 @@ def test_replace_answered_operation_with_real_inspection(tmp_path, source, reuse
                     control_dependencies=[])
         product = dict(name='Cell count', step_id=step['step_id'], product='n_cells', use=[])
         return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step],
-                                                               products=[product], retain=[])))
+                                                               products=[product])))
 
     model.complete = scripted
     first = app.submit_turn('session','task',request,expected_generation=0,execution_inputs=inputs, **submission)
@@ -776,7 +782,7 @@ def test_replan_only_withdraws_selected_requirements(tmp_path, cancel_log):
             withdrawal = [log] if cancel_log else []
             return json.dumps(dict(turn_schema_version=1, language='en', decision=dict(kind='continue_task',
                 amendment=dict(replan=True, withdraw=withdrawal, delivery=None, comparison=None,
-                               visualization=None, products=[], retain=[], omit=[]))))
+                               visualization=None, products=[], omit=[]))))
         task = prompt.get('research_context', {}).get('task', {})
         if 'previous_plan' not in task:
             return original(**kwargs)
@@ -799,7 +805,7 @@ def test_replan_only_withdraws_selected_requirements(tmp_path, cancel_log):
         assert 'n_cells' in prompt['products']['inspect_scATAC']['choices']
         products = [*task['previous_plan']['products'],
                     dict(step_id='inspect', product='n_cells', name='Cell count', use=[])]
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, products=products, retain=[])))
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, products=products)))
 
     model.complete = propose
     first = app.submit_turn('session', 'task', request, expected_generation=0, execution_inputs=inputs,
@@ -846,7 +852,7 @@ def test_partial_withdrawal_preserves_other_keywords_through_exact_answer(tmp_pa
         assert limit in kwargs['response_schema']['$defs']['pending_requirement']['enum']
         return json.dumps(dict(turn_schema_version=1, language='en', decision=dict(kind='continue_task',
             amendment=dict(replan=False, withdraw=[limit], delivery=None, comparison=None,
-                           visualization=None, products=[], retain=[], omit=[]))))
+                           visualization=None, products=[], omit=[]))))
 
     model.complete = revise
     later = app.submit_turn('session', 'amend', amendment, expected_generation=0)

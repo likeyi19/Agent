@@ -296,7 +296,7 @@ def selects_matrix_port(registry, tool_name, output_key):
     return len(ports) == 1 and ports[0].name in {'matrix', 'dataset'}
 
 
-def accepted_matrix(service, session_id, revision, origin, output, *, step_id=None, accepted=None, binding=None):
+def accepted_matrix(service, session_id, revision, origin, output, *, step_id=None, accepted=None):
     from dataclasses import asdict
     from agent.schemas.orchestration import _serialize
     from .interactive_schemas import ScientificArtifactHandle
@@ -374,12 +374,12 @@ def accepted_matrix(service, session_id, revision, origin, output, *, step_id=No
         raise ValueError('Accepted matrix anchor changed during inventory.')
     identity = dict(session_id=session_id, revision_id=revision.revision_id,
         turn_id=origin.turn_id, output=None if output is None else asdict(output), artifact_role='scientific_matrix',
-        authority_sha256=binding.authority_sha256 if binding else authority.identity_sha256,
+        authority_sha256=authority.identity_sha256,
         manifest_sha256=result['manifest_sha256'],
         payload_sha256=manifest['matrix']['sha256'], size_bytes=manifest['matrix']['size_bytes'])
     if output is None:
         identity['accepted_step'] = dict(run_id=run_id, step_id=step_id,
-            accepted_step_sha256=binding.accepted_step_sha256 if binding else accepted_step_digest(step))
+            accepted_step_sha256=accepted_step_digest(step))
     handle = digest(identity)
     reference = ScientificArtifactHandle(handle, 'scientific_matrix', manifest['matrix']['sha256'],
         revision.revision_id, origin.turn_id, manifest['matrix']['size_bytes'],

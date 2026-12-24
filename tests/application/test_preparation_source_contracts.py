@@ -274,6 +274,9 @@ class Model:
             return json.dumps(dict(support='supported',paragraphs=[dict(text='请提供所需输入，科学执行尚未开始。',kind='limitation',citations=[],comparisons=[])]))
         if 'turn_schema_version' in value:
             if 'cellranger_graphclust' in value['utterance']:
+                if 'object_details' not in value:
+                    return json.dumps(dict(turn_schema_version=1, decision=dict(kind='inspect_capabilities',
+                        requests=[dict(object='source.0')])))
                 # Genuine response005 decision, replayed through current admission.
                 return json.dumps(dict(turn_schema_version=1,decision=dict(kind='answer_roles',pending='@roles',roles=[dict(tool='annotate_scATAC_cell_types',port='source',source='source.0')],arguments=[dict(tool='annotate_scATAC_cell_types',argument='group_column',literal='cellranger_graphclust',evidence='请沿用文件中的 cellranger_graphclust 作为初始分组。',source='source.0',mode='offered',value='cellranger_graphclust')])))
             decision=(dict(kind='execute_plan',target='run_scanpy',roles=[dict(tool='run_scanpy',port='dataset',source='source.0')]) if self.finite else
@@ -291,7 +294,7 @@ class Model:
                 if self.inspect:steps.insert(0,dict(step_id='inspect',tool='inspect_scATAC',sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))],control_dependencies=[]))
             product = dict(name='result', step_id='method' if self.finite else 'annotation',
                            product='dataset' if self.finite else 'hierarchy', use=[])
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,products=[product],retain=[])))
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,products=[product])))
         raise AssertionError(list(value))
 
 
@@ -353,7 +356,7 @@ def test_http_human_then_source_field_converge_without_candidate_regeneration(tm
         answers=state.interactions[-1].preparation['answers']
         assert len(answers)==1 and answers[0]['requirement_id']==selected['requirement_id']
         assert sum('semantic_prompt_version' in c for c in model.calls)==1
-        assert sum('turn_schema_version' in c for c in model.calls)==(2 if textual else 1)
+        assert sum('turn_schema_version' in c for c in model.calls)==(3 if textual else 1)
         assert not state.revisions
 
 
@@ -532,6 +535,8 @@ def test_later_authorized_source_answers_unselected_task_without_replacing_histo
         model.calls.append(value)
         if value['utterance']=='Annotate whichever dataset I identify next.':
             decision=dict(kind='request_roles',target='annotate_scATAC_cell_types',required_roles=[],roles=[],arguments=[],annotation=declaration_dict(AnnotationDeclaration()))
+        elif 'object_details' not in value:
+            decision=dict(kind='inspect_capabilities',requests=[dict(object='source.1')])
         else:
             decision=dict(kind='answer_roles',pending='@roles',roles=[],annotation=declaration_dict(AnnotationDeclaration(source='source.1',species='Human',assembly='GRCh38',context='ALL',generate_umap=False)),arguments=[dict(tool='annotate_scATAC_cell_types',argument='group_column',source='source.1',mode='offered',value='cellranger_graphclust',literal='cellranger_graphclust',evidence=value['utterance'])])
         return json.dumps(dict(turn_schema_version=1,decision=decision))

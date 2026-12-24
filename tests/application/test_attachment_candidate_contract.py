@@ -25,12 +25,12 @@ def test_single_missing_role_is_admitted_only_for_candidate_attachments(selectio
     assert len(parse_decision(wire(request(required_roles=requirements()[:1]))).required_roles) == 1
 
 
-def test_legacy_group_still_requires_all_selected_sources(selection):
+def test_registered_and_uploaded_groups_allow_a_subset(selection):
     owner, records, original = selection
     before = [record.to_dict() for record in records]
     assert 'attachment_candidates' not in original.attribution()
-    with pytest.raises(ResourceAdmissionError):
-        owner.bind_group(original, [ROLE])
+    registered = owner.bind_group(original, [ROLE])
+    assert registered.execution_inputs == {'input_path': records[0].source_path}
     candidates = owner.compose_group([r.resource_id for r in records], attachment_candidates=True)
     bound = owner.bind_group(candidates, [ROLE])
     assert bound.execution_inputs == {'input_path': records[0].source_path}

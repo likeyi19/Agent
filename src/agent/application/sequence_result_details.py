@@ -279,7 +279,7 @@ def image(sessions, session_id, revision_id, output_name, view_id, alignment):
     from .dialogue_evidence import _accepted, _one
 
     state = sessions.load(session_id)
-    revision = _one([row for row in state.revisions if row.revision_id == revision_id])
+    revision = _one([row for row in state.results if row.revision_id == revision_id])
     output = _one([row for row in revision.outputs if row.name == output_name])
     _, step, _, _, _ = _accepted(sessions, state, revision, output)
     if step.tool_name not in SECTIONS or (view_id is None) == (alignment is None):

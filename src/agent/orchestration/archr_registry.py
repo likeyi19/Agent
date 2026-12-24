@@ -42,7 +42,7 @@ def tool_spec():
             for k in ('manifest_path','manifest_sha256','object_path','object_sha256','table_path','table_sha256')}),
         durable_hooks=DurableToolHooks(owner.execute,owner.recover),exception_classifier=classify,recovery_policy_version=owner.POLICY,
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND,producer_ports=('publication',),describe=pub.describe,
-            publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,independent_active_publications=True),
+            publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata),
         planning=_tool_planning(PlanningToolRole.OPERATION,owner.guidance,
             'Task dependency: createArrowFiles produces accepted ArrowFiles; ArchRProject consumes that publication and saves a native project; getMatrixFromProject retrieves its existing GeneScoreMatrix by native default. getAvailableMatrices inspects an accepted project.',
             'Only createArrowFiles takes sample names, assembly and fragment declarations. Later functions retain them from exact accepted publications.',

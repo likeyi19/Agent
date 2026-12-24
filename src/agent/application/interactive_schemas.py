@@ -504,7 +504,6 @@ class RevisionView(_JsonModel):
     base_generation: int | None = None
     session_generation: int | None = None
     status: str | None = None
-    retained_outputs: tuple[str, ...] = ()
     result: PresentedResponse | None = None
     steps: tuple[StepView, ...] = ()
     artifacts: tuple[ArtifactHandle, ...] = ()
@@ -534,7 +533,7 @@ class RevisionView(_JsonModel):
                 _natural(getattr(self, name), name)
         if self.status is not None:
             _identifier(self.status, 'revision status')
-        for name in ('retained_outputs', 'evidence_outputs'):
+        for name in ('evidence_outputs',):
             values = getattr(self, name)
             if type(values) is not tuple or len(set(values)) != len(values):
                 raise ValueError('Invalid interactive revision output inventory.')

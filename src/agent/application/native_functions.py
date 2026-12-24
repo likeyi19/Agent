@@ -72,7 +72,14 @@ def bind(app, session_id, payload):
     if set(save_inputs) - (parameters.keys() | bindings.keys()):
         raise ValueError('Only supplied arguments can be saved')
 
-    def upload(resource_id):
+    def input_file(resource_id):
+        if resource_id.startswith('result.'):
+            _, result_id, handle = resource_id.split('.')
+            artifact = app._scientific_artifact(session_id, result_id, handle)
+            if artifact.reference.sha256 != artifact.sha256:
+                raise ValueError('Select a stored file, not a download conversion.')
+            return dict(resource_id=resource_id, path=str(artifact.path), sha256=artifact.sha256,
+                        filename=relative(artifact.path.name))
         record = app.resources.load(resource_id)
         if record.session_id != session_id:
             raise ValueError('Input belongs to another workspace Session')
@@ -85,7 +92,7 @@ def bind(app, session_id, payload):
             if entry['adapter'] == 'directory' and item.get('empty') is True:
                 member = dict(empty=True, filename=Path(relative(item['relative_path'])).name)
             else:
-                member = upload(item['resource_id'])
+                member = input_file(item['resource_id'])
             if entry['adapter'] == 'directory':
                 name = relative(item['relative_path'])
                 if Path(name).name != member['filename']:
@@ -103,7 +110,7 @@ def bind(app, session_id, payload):
     def group_embeddings(entry):
         value = entry.get('group_embeddings')
         if isinstance(value, dict):
-            return dict(adapter='numpy', **upload(value['resource_id']))
+            return dict(adapter='numpy', **input_file(value['resource_id']))
         if value is None:
             raise ValueError('EpiZooSeq needs group_embeddings as a matrix or an uploaded NPY resource')
         return value
@@ -146,7 +153,7 @@ def bind(app, session_id, payload):
                         config=entry.get('config',{}), lora=entry.get('lora',{}))
         from agent.tools.analysis.model_inputs import installed_classes, model_metadata, ordered
         if adapter == 'weights':
-            source = upload(entry['resource_id'])
+            source = input_file(entry['resource_id'])
             metadata = model_metadata(entry.get('config', {}), source['sha256'])
             config = metadata['architecture']
             transfer = entry.get('from_backbone', False)
@@ -233,7 +240,7 @@ def bind(app, session_id, payload):
             return dict(adapter=adapter,package=package,**config,path=checkpoint['path'],sha256=checkpoint['sha256'],device=entry.get('device','cpu'))
         if set(entry) != {'adapter','resource_id','options'}:
             raise ValueError('Select a tokenized H5AD and native dataset options')
-        return dict(adapter=adapter, package=package, **upload(entry['resource_id']), options=entry['options'])
+        return dict(adapter=adapter, package=package, **input_file(entry['resource_id']), options=entry['options'])
     bound = {}
     for key, entry in bindings.items():
         if not isinstance(entry, dict):
@@ -314,7 +321,7 @@ def bind(app, session_id, payload):
                 raise ValueError('Choose unchanged or transposed matrix orientation')
             options = entry.get('options', {})
             if set(options) - {'header', 'index_col', 'dtype'}: raise ValueError('Unsupported table construction option')
-            bound[key] = dict(entry, **upload(entry['resource_id']))
+            bound[key] = dict(entry, **input_file(entry['resource_id']))
     for destination in outputs.values():
         if isinstance(destination, dict) and set(destination) == {'directory'}:
             relative(destination['directory'])
@@ -381,7 +388,7 @@ def history(app, session_id, call_id=None):
                 row['native_error'] = owner.read(failure)
         if turn.revision_id:
             from .native_delivery import _publication, accepted_artifacts
-            revision = next(r for r in state.revisions if r.revision_id == turn.revision_id)
+            revision = turn
             output = next(o for o in revision.outputs if o.name == 'native_result')
             from agent.orchestration.verification_authority import _accepted
             from agent.orchestration.prior_outputs import accepted_step_digest

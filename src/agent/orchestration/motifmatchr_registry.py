@@ -58,7 +58,7 @@ def tool_spec():
             for k in owner.RESULT_FIELDS if k.endswith(('_path','_sha256'))}),
         durable_hooks=DurableToolHooks(owner.execute,owner.recover),exception_classifier=classify,recovery_policy_version=owner.POLICY,
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND,producer_ports=('matches',),describe=owner.describe,
-            publication_record=owner.publication_record,reuse_result=owner.reuse_result,proof_metadata=owner.proof_metadata,independent_active_publications=True),
+            publication_record=owner.publication_record,reuse_result=owner.reuse_result,proof_metadata=owner.proof_metadata),
         planning=_tool_planning(PlanningToolRole.OPERATION,'Invoke the explicitly requested native motifmatchr::matchMotifs on ordinary H5AD genomic peak coordinates.',
             'Counts, count measurement, clustering, positive-count filtering, backgrounds and deviations are not prerequisites. All peaks stay in original order. Requires actual coordinate convention, assembly-matched genome and taxon-compatible motifs; unique installed resources are reused.',
             'Forward the captured kwargs mapping unchanged. matchMotifs supports native matches, scores and positions outputs. Do not substitute compute_motif_accessibility or another output for an unsupported function/output request.',

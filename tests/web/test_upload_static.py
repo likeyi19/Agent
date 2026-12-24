@@ -239,7 +239,8 @@ def test_fastq_transfer_pins_explicit_attribution_without_filename_inference():
 def test_trained_model_choices_are_loaded_for_the_current_session():
     refresh = section('async function refreshRequestOptions(', 'element("cancel-parameters")')
     assert 'state.session?.session_id !== sessionId' in refresh
-    assert 'view.trained_models' in refresh
+    assert 'for (const result of view.results)' in refresh and 'if (!result.model)' in refresh
+    assert 'selected.push(model.identity)' in section('function submitRequest(', 'element("turn-form").addEventListener')
     assert 'selector.append(option)' in refresh
 
 

@@ -76,10 +76,10 @@ def test_interpreter_ambiguity_does_not_choose_an_independent_result(app):
     assert result.status=='clarification' and result.clarification.reason=='ambiguous_subject'
 
 
-def test_missing_evidence_is_visible_without_fabricating_availability(app):
+def test_discovery_does_not_assert_unchecked_evidence_availability(app):
     _,path,_=accepted(app,'inspect_scATAC')
     path.write_text('{}')
     def decide(prompt):
-        assert prompt['dialogue']['outputs'][0]['evidence_status']=='unavailable'
+        assert 'evidence_status' not in prompt['dialogue']['outputs'][0]
         return dict(kind='clarify',reason='unavailable_context')
     assert ask(app,'missing','What does this result show?',Model(decide)).status=='clarification'

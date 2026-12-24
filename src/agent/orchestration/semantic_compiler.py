@@ -198,7 +198,6 @@ class SemanticPlanCandidate:
 
     steps: tuple[SemanticPlanStep, ...]
     products: tuple[PlannedProduct, ...] = ()
-    retain: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.steps, tuple):
@@ -212,7 +211,7 @@ class SemanticPlanCandidate:
             raise ValueError("Semantic plan step IDs must be unique.")
         if any(p.step_id not in step_ids for p in self.products):
             raise ValueError('Product has no producer in this plan.')
-        titles = tuple(p.name for p in self.products) + self.retain
+        titles = tuple(p.name for p in self.products)
         _unique_strings(titles, 'result names')
 
 
@@ -291,12 +290,12 @@ def candidate_record(candidate):
         sources=[source_record(source) for source in step.sources],
         control_dependencies=list(step.control_dependencies)) for step in candidate.steps])
     if candidate.products:
-        record.update(products=[asdict(p) for p in candidate.products], retain=list(candidate.retain))
+        record.update(products=[asdict(p) for p in candidate.products])
     return record
 
 
 def candidate_from_record(record):
-    if set(record) not in ({'version', 'steps'}, {'version','steps','products','retain'}) or type(record['version']) is not int or record['version'] != 1:
+    if set(record) not in ({'version', 'steps'}, {'version','steps','products'}, {'version','steps','products','retain'}) or type(record['version']) is not int or record['version'] != 1:
         raise ValueError('Unsupported semantic candidate record.')
     if any(set(row) != {'step_id','tool_name','sources','control_dependencies'} for row in record['steps']):
         raise ValueError('Invalid canonical candidate step.')
@@ -310,8 +309,7 @@ def candidate_from_record(record):
     return SemanticPlanCandidate(tuple(SemanticPlanStep(row['step_id'], row['tool_name'],
         tuple(read_source(source) for source in row['sources']),
         tuple(row['control_dependencies'])) for row in record['steps']),
-        tuple(PlannedProduct(**dict(p, use=tuple(p['use']))) for p in record.get('products', ())),
-        tuple(record.get('retain', ())))
+        tuple(PlannedProduct(**dict(p, use=tuple(p['use']))) for p in record.get('products', ())))
 
 
 def candidate_identity(candidate):

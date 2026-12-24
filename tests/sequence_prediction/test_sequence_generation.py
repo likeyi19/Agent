@@ -119,7 +119,7 @@ def test_generation_publication_reuse_downloads_and_restart(tmp_path,native,monk
     a=dict(sequence_path=PriorOutputRef(binding,'sequences_path'),sequence_sha256=PriorOutputRef(binding,'sequences_sha256'),
         output_dir=str(root/'runs'/ManagedWorkspace.run_digest('prediction:run')/'scientific'/'predict'),condition='K562')
     second=app.sessions.run('generation','prediction',AgentRequest('prediction','Predict the selected generated DNA',{}),
-        (OutputSelection('prediction','generate','manifest_path'),),expected_generation=1,use_active_context=True)
+        (OutputSelection('prediction','generate','manifest_path'),),expected_generation=1)
     assert second.turn('prediction').status=='activated',app.run_store.load('prediction:run').errors
     assert len(native)==1 and prediction_calls==[5]
     assert second.revisions[0]==revision

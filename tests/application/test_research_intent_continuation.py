@@ -78,7 +78,7 @@ def setup(tmp_path, monkeypatch, *, invalid=None, retain_components=False):
                 assert set(task['product_uses']) == {'comparison_result', 'visualization_labels'}
                 result = dict(name='new_labels',step_id='labels',product='dataset',
                               use=['comparison_result','visualization_labels'])
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,products=[result],retain=[])))
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,products=[result])))
             raise AssertionError('Unexpected provider or scientific phase')
 
     profiles = tuple(seed._profiles.values())

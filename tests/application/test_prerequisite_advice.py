@@ -70,7 +70,7 @@ def test_first_result_unknown_advice_is_exactly_presented_without_candidates(tmp
     snapshot = service._application.sessions.load('session').to_dict()
     assert snapshot['interactions'][0]['utterance'] == text
     assert snapshot['interactions'][0]['guidance_candidates'] == []
-    assert not snapshot['turns'] and not snapshot['revisions']
+    assert not snapshot['turns'] and 'revisions' not in snapshot
     count = len(models)
     assert service.submit_turn('session', 'advice', text, expected_generation=0).to_dict() == response
     assert len(models) == count and service._application.sessions.load('session').to_dict() == snapshot

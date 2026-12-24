@@ -338,9 +338,10 @@ def _reference_session(tmp_path, monkeypatch):
         def complete(self, *, prompt, response_schema):
             request = json.loads(prompt)
             if 'turn_schema_version' in request:
-                self.offers = request['dialogue'].get('planning_context', [])
+                self.offers = [g['handle'] for g in request['dialogue']['result_groups']
+                               if g['tool'] == getattr(self, 'producer', None)]
                 return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan',
-                    target=self.steps[0]['tool'], context='current' if self.offers else 'none')))
+                    target=self.steps[0]['tool'], input_results=self.offers, context='current' if self.offers else 'none')))
             if 'selection_schema_version' in response_schema.get('properties', {}):
                 return json.dumps(dict(selection_schema_version=1, decision=dict(kind='select',
                     capability_ids=list(request['capabilities']))))
@@ -358,7 +359,7 @@ def _reference_session(tmp_path, monkeypatch):
                     assert port in offer['choices']
                     products.append(dict(step_id=op['step_id'],name=op['step_id'],product=port,use=[]))
                 return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=self.steps,
-                                       products=products, retain=[])))
+                                       products=products)))
             if 'dialogue_schema_version' in request:
                 return json.dumps(dict(support='insufficient_evidence', paragraphs=[dict(kind='limitation',
                     text='Controlled session test.', citations=[], comparisons=[])]))
@@ -416,10 +417,11 @@ def test_matching_prior_dataset(tmp_path, monkeypatch):
     forbid_weights(monkeypatch)
     from agent.application.turn_context import revision_results
     state = app.sessions.load('s')
+    from agent.orchestration.prior_outputs import bindings_for_outputs
+    bindings = {b.source_port:b for _, ports in bindings_for_outputs(state.results[-1].outputs,
+                app.run_store, app.registry) for b in ports}
     for role in ('model', 'dataset'):
-        focused, = state.scientific_focus[role]
-        assert focused['accepted']['source_port'] == role
-        assert focused['accepted']['manifest_sha256'] == result['manifest_sha256']
+        assert bindings[role].manifest_sha256 == result['manifest_sha256']
     saved, = revision_results(app.sessions, state, state.revisions[-1])
     assert saved['cell_capabilities']['representations'] == {'initial':'X_epiagent_initial'}
     assert 'cell_type' in saved['cell_capabilities']['obs_fields']

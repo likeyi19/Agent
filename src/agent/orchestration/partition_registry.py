@@ -138,7 +138,7 @@ def tool_spec():
             figures=(('composition.png', 'partition_composition'),), complete_output=('manifest_path', 'Cell partition')),
         scientific_authority=ScientificAuthorityHooks(kind=owner.KIND, producer_ports=('partition',),
             describe=pub.describe, publication_record=pub.publication_record, reuse_result=pub.reuse_result,
-            proof_metadata=pub.proof_metadata, independent_active_publications=True),
+            proof_metadata=pub.proof_metadata),
         result_contract=ResultContract('CellPartitionResult', owner.RESULT_FIELDS, planning_fields={
             'manifest_path': _planning_result('Complete partition and ordered dataset collection.', bindable=True),
             'manifest_sha256': _planning_result('Exact partition manifest digest.', bindable=True),

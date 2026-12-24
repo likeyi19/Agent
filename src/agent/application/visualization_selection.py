@@ -147,7 +147,7 @@ def typed_answer(sessions, interaction, preceding, model):
     admitted.update(target=target, focus=origin.utterance)
     _update(sessions, interaction.turn_id, admitted=admitted, status='admitted')
     presenter = replace(interaction, admitted=admitted)
-    if any(r.turn_id == source_turn.turn_id for r in state.revisions):
+    if any(r.turn_id == source_turn.turn_id for r in state.results):
         result = completion(sessions, preceding.session_id, source_turn.turn_id, TurnOutcome('answer', 'answered'),
                             model=model, presentation=presenter)
     else:

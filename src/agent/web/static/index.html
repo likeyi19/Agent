@@ -51,7 +51,7 @@
             <summary data-presentation-text="recent.byId">Open by ID</summary>
             <form id="reopen-form" class="reopen-form inline-fields">
               <label class="visually-hidden" for="session-input" data-presentation-text="recent.byId">Open by ID</label>
-              <input id="session-input" name="session_id" autocomplete="off" maxlength="256" placeholder="Enter a known session ID" data-presentation-placeholder="recent.hint" required>
+              <input id="session-input" name="session_id" autocomplete="off" placeholder="Enter a known session ID" data-presentation-placeholder="recent.hint" required>
               <button id="reopen-session" type="submit" data-presentation-text="workspace.reopen">Reopen</button>
             </form>
           </details>
@@ -222,7 +222,7 @@
         </div>
         <div class="composer-field">
           <label for="utterance" class="visually-hidden" data-presentation-text="workspace.askAgent">Ask Agent</label>
-          <textarea id="utterance" name="utterance" rows="2" maxlength="4096" placeholder="Describe an analysis, ask about a result, or answer Agent’s question…" data-presentation-placeholder="composer.hint" aria-describedby="composer-help" required disabled></textarea>
+          <textarea id="utterance" name="utterance" rows="2" placeholder="Describe an analysis, ask about a result, or answer Agent’s question…" data-presentation-placeholder="composer.hint" aria-describedby="composer-help" required disabled></textarea>
           <div class="composer-footer">
             <div class="composer-attachments">
               <button id="attach-chat-files" class="ghost" type="button" aria-haspopup="dialog" disabled
@@ -265,7 +265,7 @@
           <button id="browse-declared-file" type="button" class="secondary" data-presentation-text="attachment.chooseFileToRegister">Choose file to register</button>
           <div id="fastq-fields" hidden>
             <div class="fastq-attribution">
-              <div><label for="fastq-library" data-presentation-text="attachment.libraryName">Library name</label><input id="fastq-library" maxlength="64" placeholder="One explicitly declared library" disabled data-presentation-placeholder="workspace.oneExplicitlyDeclaredLibrary"></div>
+              <div><label for="fastq-library" data-presentation-text="attachment.libraryName">Library name</label><input id="fastq-library" placeholder="One explicitly declared library" disabled data-presentation-placeholder="workspace.oneExplicitlyDeclaredLibrary"></div>
               <div><label for="fastq-layout" data-presentation-text="attachment.readLayout">Read layout</label><select id="fastq-layout" disabled><option value="" data-presentation-text="attachment.chooseASupportedLayout">Choose a supported layout</option><option value="tenx-atac-r1-r2-r3.v1" data-presentation-text="attachment.aR1R2BarcodeR3">A: R1 + R2 barcode + R3</option><option value="tenx-atac-r1-i2-r2.v1" data-presentation-text="attachment.bR1R2I2Barcode">B: R1 + R2 + I2 barcode</option></select></div>
               <div><label for="fastq-role" data-presentation-text="attachment.roleOfTheNextFile">Role of the next file</label><select id="fastq-role" disabled><option value="" data-presentation-text="attachment.chooseTheReadRole">Choose the read role</option><option value="R1" data-presentation-text="attachment.r1Genomic">R1 (genomic)</option><option value="R2" data-presentation-text="attachment.r2ABarcodeBGenomic">R2 (A: barcode / B: genomic)</option><option value="R3" data-presentation-text="attachment.r3GenomicLayoutA">R3 (genomic, layout A)</option><option value="I2" data-presentation-text="attachment.i2BarcodeLayoutB">I2 (barcode, layout B)</option><option value="I1" data-presentation-text="attachment.i1OptionalIndex">I1 (optional index)</option></select></div>
               <div><label for="fastq-lane" data-presentation-text="attachment.lane">Lane</label><input id="fastq-lane" maxlength="3" placeholder="e.g. 001" disabled data-presentation-placeholder="workspace.eG001"></div>
@@ -276,7 +276,7 @@
           </div>
           <div id="fastq-collection-fields" hidden>
             <label for="fastq-collection-label" data-presentation-text="attachment.completedLibraryLabel">Completed library label</label>
-            <input id="fastq-collection-label" maxlength="160" placeholder="A useful label for this library" disabled data-presentation-placeholder="workspace.aUsefulLabelForThisLibrary">
+            <input id="fastq-collection-label" placeholder="A useful label for this library" disabled data-presentation-placeholder="workspace.aUsefulLabelForThisLibrary">
             <p class="muted small" data-presentation-text="attachment.selectLibraryMembers">Select completed members of one declared library. Complete the library before selecting it for a chat request.</p>
             <div id="fastq-members" class="fastq-members"></div>
             <button id="complete-fastq-collection" type="button" disabled data-default-text="attachment.completeFastqLibrary">Complete FASTQ library</button>
@@ -329,7 +329,7 @@
       <label for="resource-choice" data-presentation-text="workspace.registeredInput">Registered input</label>
       <select id="resource-choice" disabled><option value="" data-presentation-text="attachment.noUploadedInputSelected">No uploaded input selected</option></select>
       <button id="add-scientific-input" class="secondary" type="button" disabled data-presentation-text="workspace.addAnotherInput">Add another input</button>
-      <p class="muted small" data-presentation-text="attachment.orderedInputs">Select inputs in order, then describe their roles in your message. Select up to 8 H5AD or exact grouping TSV files. Selecting inputs does not start an analysis.</p>
+      <p class="muted small" data-presentation-text="attachment.orderedInputs">Select inputs in order, then describe their roles in your message. Selecting inputs does not start an analysis.</p>
     </details>
   </div>
   <div class="dialog-actions"><button id="add-uploaded" type="button" disabled data-presentation-text="attachment.addSelected">Add selected files</button></div>

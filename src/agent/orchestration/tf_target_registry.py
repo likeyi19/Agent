@@ -11,7 +11,7 @@ from .registry import (
     ResultContract, ScientificAuthorityHooks, SemanticConsumerPortSpec as Consumer,
     SemanticProducerPortSpec as Producer, SemanticToolSpec, ToolSpec, _planning_argument as arg,
     _planning_result, _semantic_argument_port as scalar, _semantic_member as member,
-    _semantic_request as request, _semantic_request_member as rm, _tool_planning,
+    _tool_planning,
 )
 
 
@@ -64,8 +64,8 @@ def tool_spec():
         options[path] = arg((str, Path), descriptions[role], source=source,
                             artifacts=(A.METASCAPE_REPORT if role == 'archive' else A.GENE_SET,))
         options[sha] = arg((str,), 'Application-bound exact input checksum.')
-        ports.append(Consumer(role, (member('dataset', path),), False,
-                              request_sources=(request(path, rm('dataset', path)),), accepted_upstream_types=types))
+        ports.append(Consumer.supplied(role, (member('dataset', path),), False,
+                              accepted_upstream_types=types))
         operands.add(path)
         managed.add(sha)
     for role in inputs.CANDIDATE_PORTS:
@@ -112,8 +112,7 @@ def tool_spec():
             'and bind the original report ZIP and actual submitted input through archive and submitted roles.',
             'For TF enrichment computation select action native, the official MSBio category 16 and default background. '
             'Use action prepare only for input export and import for an existing report. Preserve separate lists and treat '
-            'missing reported terms as unreported. TF target significance does not test TF activity.',
-            capability_ids=(owner.KIND,)),
+            'missing reported terms as unreported. TF target significance does not test TF activity.'),
         semantic_planning=SemanticToolSpec(
             consumer_ports=(*ports, *(scalar(key, required=key in required) for key in (*required, *options) if key not in operands)),
             producer_ports=(Producer('enrichment', owner.CONTRACT, (member('path', 'manifest_path'), member('sha256', 'manifest_sha256'))),)),

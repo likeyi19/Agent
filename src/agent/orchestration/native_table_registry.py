@@ -8,14 +8,13 @@ def tool_spec(owner):
     from .registry import (NativeFunctionCatalog, ToolSpec, ResultContract, DurableToolHooks, ScientificAuthorityHooks,
         ArtifactSemanticKind as A, PlanningToolRole, PlanningSourceEligibility as S, SemanticToolSpec,
         SemanticConsumerPortSpec as Consumer, SemanticProducerPortSpec as Producer, _planning_argument as arg,
-        _planning_result, _tool_planning, _semantic_member as member, _semantic_request as request,
-        _semantic_request_member as rm, _semantic_argument_port as scalar)
+        _planning_result, _tool_planning, _semantic_member as member, _semantic_argument_port as scalar)
     from .native_delivery import delivery_spec
+    native = NativeFunctionCatalog(owner.package, owner.FUNCTIONS)
     required = dict(input_path=arg((str, Path), 'Exact genomic table or native read/alignment file; ordinary attachment or compatible accepted table.',
         artifacts=(A.RAW_SCATAC,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
         output_dir=arg((str, Path), 'Managed native publication destination.'),
-        function_name=arg((str,), 'Explicit native function or CLI subcommand.', choices=tuple(owner.FUNCTIONS),
-            scientific_parameter=True, conversational_choice=True, planner_choice=True))
+        function_name=native.function_argument('Explicit native function or CLI subcommand.'))
     optional = dict(input_sha256=arg((str,), 'Captured source checksum.'),
         kwargs=arg((dict,), 'Exact native arguments; input files and output locations are bound separately.',
             scientific_parameter=True, conversational_json_object=True, conversational_members=owner.NATIVE_ARGUMENTS))
@@ -33,16 +32,16 @@ def tool_spec(owner):
     from .native_parameters import scalar_port
     base_scalar = scalar
     scalar = lambda k, **kw: scalar_port(owner.TOOL, tuple(owner.FUNCTIONS), k, **kw) if ({**required, **optional}[k].planning.scientific_parameter) else base_scalar(k, **kw)
-    ports = [Consumer('dataset', (member('dataset', 'input_path'),), True,
-        request_sources=(request('input_path', rm('dataset', 'input_path')),), accepted_upstream_types=('native_genomic_table.v1',))]
+    ports = [Consumer.supplied('dataset', (member('dataset', 'input_path'),), True,
+        accepted_upstream_types=('native_genomic_table.v1',))]
     if 'control_path' in optional:
         for role in ('control', 'treatment2', 'control2'):
             key = role + '_path'
-            ports.append(Consumer(role, (member('dataset', key),), False,
-                request_sources=(request(key, rm('dataset', key)),), accepted_upstream_types=('native_genomic_table.v1',)))
+            ports.append(Consumer.supplied(role, (member('dataset', key),), False,
+                accepted_upstream_types=('native_genomic_table.v1',)))
     ports.extend(scalar(k, required=k in required) for k in (*required, *optional) if k not in ('input_path', 'control_path', 'treatment2_path', 'control2_path'))
     pub = owner.publication
-    return ToolSpec(source_encodings={p.name:('bed','bedgraph','tsv') for p in ports if p.name in ('dataset','control','treatment2','control2')}, source_input_types={p.name:('attachment','h5ad') for p in ports if p.name in ('dataset','control','treatment2','control2')}, native_functions=NativeFunctionCatalog(owner.package, tuple(owner.FUNCTIONS.items())),scientific_contract=owner.scientific_contract,name=owner.TOOL, function=owner.invoke, required_arguments=required, optional_arguments=optional,
+    return ToolSpec(source_encodings={p.name:('bed','bedgraph','tsv') for p in ports if p.name in ('dataset','control','treatment2','control2')}, source_input_types={p.name:('attachment','h5ad') for p in ports if p.name in ('dataset','control','treatment2','control2')}, native_functions=native,scientific_contract=owner.scientific_contract,name=owner.TOOL, function=owner.invoke, required_arguments=required, optional_arguments=optional,
         preparation_owner=owner.prepare_operation, parameter_prerequisites=owner.parameter_prerequisites, scientific_delivery=delivery_spec(owner, 'scientific_native_result'),
         result_contract=ResultContract('NativeGenomicTableResult', owner.RESULT_FIELDS, planning_fields={
             k: _planning_result('Exact native table publication.', bindable=True, artifact=A.RAW_SCATAC)

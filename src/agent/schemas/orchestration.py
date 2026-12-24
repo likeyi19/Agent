@@ -172,6 +172,16 @@ class StepOutputRef(_JsonModel):
 PlanArgument: TypeAlias = JsonValue | StepOutputRef | PriorOutputRef
 
 
+def argument_items(arguments):
+    """Visit scalar values and ordered operands with their original index."""
+    for key, value in arguments.items():
+        if isinstance(value, (tuple, list)):
+            for index, item in enumerate(value):
+                yield key, index, item
+        else:
+            yield key, None, value
+
+
 def _freeze_plan_arguments(
     value: Mapping[str, object],
 ) -> Mapping[str, PlanArgument]:
@@ -180,6 +190,10 @@ def _freeze_plan_arguments(
     frozen: dict[str, PlanArgument] = {}
     for key, argument in value.items():
         _require_non_empty_string(key, "argument name")
+        if isinstance(argument, (tuple, list)) and any(isinstance(v, (StepOutputRef, PriorOutputRef)) for v in argument):
+            frozen[key] = tuple(v if isinstance(v, (StepOutputRef, PriorOutputRef))
+                                else _freeze_json_value(v, f"arguments.{key}") for v in argument)
+            continue
         frozen[key] = (
             argument
             if isinstance(argument, (StepOutputRef, PriorOutputRef))
@@ -257,7 +271,7 @@ class AgentPlan(_JsonModel):
                 raise ValueError(
                     f"Step {step.step_id!r} references missing dependencies: {missing}."
                 )
-            for argument_name, argument in step.arguments.items():
+            for argument_name, _, argument in argument_items(step.arguments):
                 if not isinstance(argument, StepOutputRef):
                     continue
                 if argument.step_id not in known_ids:

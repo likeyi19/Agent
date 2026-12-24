@@ -14,10 +14,6 @@ from agent.orchestration import (
     PlanningWireMode,
     StepOutputRef,
     build_default_tool_registry,
-    build_semantic_compiler_contract,
-)
-from agent.orchestration.llm_planner import (
-    _MAX_RESPONSE_BYTES,
 )
 from benchmarks.planner.benchmark import (
     BenchmarkCase,
@@ -59,7 +55,6 @@ def _semantic_response(case: BenchmarkCase) -> str:
         )
 
     registry = build_default_tool_registry()
-    contract = build_semantic_compiler_contract(registry)
     v3 = json.loads(oracle_response(case))
     raw_steps = v3["steps"]
     tools_by_step = {
@@ -76,9 +71,18 @@ def _semantic_response(case: BenchmarkCase) -> str:
         sources_by_producer: dict[str, list[dict[str, str]]] = defaultdict(list)
         input_sources: list[dict[str, str]] = []
 
-        for channel in contract.step_output_channels:
-            if channel.consumer_tool_name != tool_name:
+        from agent.orchestration.semantic_compiler import OutputBinding
+        tool = registry.get(tool_name)
+        for port in tool.input_ports.values():
+            first = arguments.get(port.members[0].field_name)
+            if not isinstance(first, dict) or first.get('ref_step_id') not in tools_by_step:
                 continue
+            producer = registry.get(tools_by_step[first['ref_step_id']])
+            options = [o for o in producer.semantic_planning.producer_ports if port.accepts_output(o)]
+            output = next((o for o in options if first.get('ref_output_key') in port.output_fields(o).values()), None)
+            if output is None:
+                continue
+            channel = OutputBinding.resolve(output, port)
             member_bindings = [
                 arguments.get(member.argument_name) for member in channel.members
             ]
@@ -95,15 +99,7 @@ def _semantic_response(case: BenchmarkCase) -> str:
             if len(producer_ids) != 1:
                 continue
             producer_id = next(iter(producer_ids))
-            if tools_by_step.get(producer_id) != channel.producer_tool_name:
-                continue
-            matching_ports = {
-                candidate.source_port
-                for candidate in contract.step_output_channels
-                if candidate.producer_tool_name == channel.producer_tool_name
-                and candidate.consumer_tool_name == tool_name
-                and candidate.target_port == channel.target_port
-            }
+            matching_ports = {o.name for o in options}
             source = {
                 "kind": "step" if len(matching_ports) == 1 else "step_port",
                 "target": channel.target_port,
@@ -114,24 +110,22 @@ def _semantic_response(case: BenchmarkCase) -> str:
             sources_by_producer[producer_id].append(source)
             covered.update(member.argument_name for member in channel.members)
 
-        grouped_request_rules: dict[
-            tuple[str, str], list[object]
-        ] = defaultdict(list)
-        for rule in contract.request_bindings:
-            if rule.tool_name == tool_name:
-                grouped_request_rules[(rule.target_port, rule.selector)].append(rule)
-        for (target_port, selector), rules in grouped_request_rules.items():
-            if all(
-                isinstance(arguments.get(rule.argument_name), dict)
-                and arguments[rule.argument_name].get("binding_type") == "input"
-                and arguments[rule.argument_name].get("input_name")
-                == rule.input_name
-                for rule in rules
-            ):
-                input_sources.append(
-                    {"kind": "input", "target": target_port, "input": selector}
-                )
-                covered.update(rule.argument_name for rule in rules)
+        for port in tool.input_ports.values():
+            target_port = port.name
+            fields = {m.name: m.field_name for m in port.members}
+            for offered in port.request_sources:
+                selector, rules = offered.selector, offered.members
+                if all(
+                    isinstance(arguments.get(fields[rule.name]), dict)
+                    and arguments[fields[rule.name]].get("binding_type") == "input"
+                    and arguments[fields[rule.name]].get("input_name")
+                    == rule.input_name
+                    for rule in rules
+                ):
+                    input_sources.append(
+                        {"kind": "input", "target": target_port, "input": selector}
+                    )
+                    covered.update(fields[rule.name] for rule in rules)
 
         bound_arguments = {
             name for name, binding in arguments.items() if binding is not None
@@ -487,34 +481,13 @@ def test_unknown_explicit_source_port_fails_closed(
     _assert_v4_failure(case, payload, "WRONG_SOURCE_PORT")
 
 
-@pytest.mark.parametrize(
-    "case_id",
-    (
-        "inspect_canonical",
-        "downstream_canonical",
-        "label_transfer_canonical",
-        "label_transfer_optional",
-        "differential_accessibility_paired_covariates",
-    ),
-)
-def test_v4_response_retains_protocol_size_headroom(
-    cases: tuple[BenchmarkCase, ...], case_id: str
-) -> None:
-    case = next(case for case in cases if case.case_id == case_id)
-    def encode(value: object) -> bytes:
-        return json.dumps(
-            value,
-            ensure_ascii=False,
-            allow_nan=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    v3_response_bytes = len(encode(json.loads(oracle_response(case))))
-    v4_response_bytes = len(encode(json.loads(_semantic_response(case))))
-
-    # Removing operations changes v3/v4 catalog-size ordering. Relative prompt
-    # compression is not protocol admission; keep the actual response bound.
-    # Tool-correlated schema constraints intentionally increase schema size;
-    # the old structural-only schema reduction is no longer a contract.
-    assert v4_response_bytes < v3_response_bytes
-    assert v4_response_bytes < _MAX_RESPONSE_BYTES
+def test_large_operation_list_is_bound_in_full(cases):
+    case = next(case for case in cases if case.case_id == 'inspect_canonical')
+    payload = json.loads(_semantic_response(case))
+    first, = payload['decision']['steps']
+    payload['decision']['steps'] = [dict(first, step_id=f'inspect_{i}') for i in range(513)]
+    model = ScriptedPlanningModel(json.dumps(payload))
+    plan = LLMPlanner(model).plan(_request(case), build_default_tool_registry())
+    assert model.calls == 1
+    assert len(plan.steps) == 513 and plan.steps[-1].step_id == 'inspect_512'
+    assert all(step.arguments == plan.steps[0].arguments for step in plan.steps)

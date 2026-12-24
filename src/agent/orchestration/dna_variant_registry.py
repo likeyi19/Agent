@@ -103,8 +103,7 @@ def tool_spec():
             'Bind the selected reference dataset, observed groups and matching resources. Evaluate each selected group independently '
             'unless explicitly combined. Leave unknown values for deterministic selection. Native score is magnitude; signed local '
             'effect distinguishes increases and decreases. Rank by descending directional LoA within each population. '
-            'Report effective SEAM encoding coverage. Full matrices are optional.',
-            capability_ids=('dna_variant_effects',)),
+            'Report effective SEAM encoding coverage. Full matrices are optional.'),
         semantic_planning=SemanticToolSpec(consumer_ports=(*ports, *(scalar(key, required=key in required)
             for key in (*required, *options) if key not in path_fields)),
             producer_ports=(Producer('effects', owner.CONTRACT,

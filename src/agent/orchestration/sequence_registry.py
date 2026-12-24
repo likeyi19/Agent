@@ -21,15 +21,13 @@ def tool_specs():
         ArtifactSemanticKind as A, PlanningToolRole, PlanningSourceEligibility as S,
         SemanticToolSpec, SemanticConsumerPortSpec as Consumer, SemanticProducerPortSpec as Producer,
         _planning_argument as argument, _planning_result, _tool_planning,
-        _semantic_member as member, _semantic_request as request, _semantic_request_member as rm,
-        _semantic_argument_port as scalar)
+        _semantic_member as member, _semantic_argument_port as scalar)
 
     def bundle(port, prefix, artifact, required=False, upstream=()):
         args = {prefix+'_path':argument((str, Path), 'Exact captured scientific source or explicitly selected accepted output.',
                                       artifacts=(artifact,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
                 prefix+'_sha256':argument((str,), 'Exact source digest, bound by Agent.', source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT)}
-        source = Consumer(port, (member('path', prefix+'_path'),member('sha256',prefix+'_sha256')), required,
-            request_sources=(request(prefix+'_path',rm('path',prefix+'_path'),rm('sha256',prefix+'_sha256')),),
+        source = Consumer.supplied(port, (member('path', prefix+'_path'),member('sha256',prefix+'_sha256')), required,
             accepted_upstream_types=upstream)
         return args, source
 
@@ -74,7 +72,7 @@ def tool_specs():
         use_amp=argument((bool,), 'Native automatic mixed precision for EpiZooSeq.', operand_message='preparation.useAmp', scientific_parameter=True))
     output = argument((str,Path), 'Managed result destination.')
 
-    def spec(name, function, required, optional, fields, ports, producers, kind, execute, description, notes, policy=owner.POLICY, source_input_types=None, source_encodings=None, preparation_owner=None, application_inputs=frozenset(), *, scientific_contract):
+    def spec(name, function, required, optional, fields, ports, producers, kind, execute, description, notes, policy=owner.POLICY, source_input_types=None, source_encodings=None, preparation_owner=None, application_inputs=frozenset(), *, scientific_contract, products=None):
         from agent.tools.analysis import sequence_attribution, regulatory_motifs
         from agent.tools.analysis import sequence_optimization, sequence_generation
         if name in (sequence_optimization.TOOL,sequence_generation.TOOL):
@@ -98,7 +96,7 @@ def tool_specs():
                            A.SEQUENCE_ATTRIBUTION if kind == sequence_attribution.KIND else
                            A.REGULATORY_MOTIF_ANNOTATION if kind == regulatory_motifs.KIND else
                            A.EPIZOO_CHECKPOINT if kind == seq.TRAIN_KIND else A.SEQUENCE_PREDICTIONS)
-        return ToolSpec(scientific_contract=scientific_contract, application_inputs=application_inputs, preparation_owner=preparation_owner, source_encodings=source_encodings or {}, source_input_types=source_input_types or {}, name=name, function=function, required_arguments=required, optional_arguments=optional,
+        return ToolSpec(additional_products=products or {}, scientific_contract=scientific_contract, application_inputs=application_inputs, preparation_owner=preparation_owner, source_encodings=source_encodings, source_input_types=source_input_types or {}, name=name, function=function, required_arguments=required, optional_arguments=optional,
             result_contract=ResultContract('RegulatorySequenceResult', fields,
                 planning_fields={k:_planning_result('Exact sequence publication and model-specific scientific result.',
                     bindable=True, artifact=A.DNA_SEQUENCES if k.startswith('sequences_') else result_artifact)
@@ -121,7 +119,7 @@ def tool_specs():
         ('DHS64 uses released human DNase models, uppercase ACGT, 1–500 bases and native trailing zero padding. Continuous predictions are fold means; binary peak calls are a separate head.',
          'EpiZooSeq returns nonnegative continuous accessibility for its fixed cell groups. Reuse a trained model and preserve the tokenizer limit in tokens. Supply DNA, FASTA or BED for discrete scores. A genomic interval invokes bidirectional native aggregation. Omit window size, step and radius to use their native defaults. Admit these settings as numeric declarations only if explicitly given. The DNA species can differ from the model cell context.',
          'EpiZooSeq plot defaults to false. Prediction needs no observations. Use evaluate_regulatory_predictions independently with compatible measurements.'),
-        scientific_contract=owner.prediction_contract, preparation_owner=owner.prepare_operation,
+        products={'scores': 'scores_path'}, scientific_contract=owner.prediction_contract, preparation_owner=owner.prepare_operation,
         application_inputs=frozenset({'assembly', 'species'}),
         source_input_types={'sequences':('fasta','attachment','h5ad')}, source_encodings={'sequences':('fasta','bed')})
 
@@ -143,21 +141,19 @@ def tool_specs():
         owner.EVAL_KIND, owner.execute_evaluation, 'Evaluate accepted regulatory predictions against measured accessibility with exact sequence and group correspondence.',
         ('Reuse accepted predictions without inference. For DHS64 use an identified DNase TSV and the actual continuous or binary measurement.',
          'EpiZooSeq uses group-by-region H5AD or identified TSV for window/peak PCC. For accepted genomic tracks, use a base-position TSV or BigWig with the exact assembly, observed signal and matching group. Track Pearson uses log1p on matched positions.'),
-        scientific_contract=owner.evaluation_contract, source_input_types={'observations':('attachment','h5ad')},
+        products={'metrics': 'metrics_path'}, scientific_contract=owner.evaluation_contract, source_input_types={'observations':('attachment','h5ad')},
         source_encodings={'observations':('tsv','h5ad','bw','bigwig')})
 
     measured = dict(input_path=argument((str,Path), 'Original measured scATAC count H5AD.',
                                   artifacts=(A.RAW_SCATAC,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT))
-    measured_port = Consumer('dataset', (member('dataset','input_path'),), False,
-        request_sources=(request('input_path', rm('dataset','input_path')),),
+    measured_port = Consumer.supplied('dataset', (member('dataset','input_path'),), False,
         accepted_upstream_types=('raw_scatac_dataset.v1','native_matrix_h5ad.v1',
                                  'scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1'))
     accessibility, accessibility_port = bundle('accessibility','accessibility',A.SEQUENCE_OBSERVATIONS)
     specialization, specialization_port = bundle('specialization','specialization',A.SEQUENCE_OBSERVATIONS)
     embedding = dict(embedding_path=argument((str,Path),'EpiZoo H5AD with X_epizoo, exact cell IDs and matching groups.',
                                   artifacts=(A.CELL_EMBEDDING,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT))
-    embedding_port = Consumer('embedding', (member('dataset','embedding_path'),), False,
-                             request_sources=(request('embedding_path', rm('dataset','embedding_path')),),
+    embedding_port = Consumer.supplied('embedding', (member('dataset','embedding_path'),), False,
                              accepted_upstream_types=('cell_embedding_h5ad.v1',))
     from agent.tools.analysis import cell_representation as rep
     representation, representation_port = bundle('representation_model','representation_trained_model',
@@ -249,7 +245,7 @@ def tool_specs():
         design.KIND,design.execute,'Optimize existing human regulatory DNA for a supported PBMC accessibility objective using native CREsted DeepPBMC in silico evolution.',
         ('No DHS64 prerequisite or score reuse. Supply direct DNA, ordinary FASTA, exact 2114-base BED3–6 with qualified human assembly, or explicitly selected accepted DNA sequences. No arbitrary cell conditions or gene-expression/enhancer-activity claims.',
          'One final candidate per starting sequence (up to 32 inputs); deterministic native search does not promise distinct alternatives. No de novo generation. Native weighted difference penalizes comparison increases, not absolute changes or hard score bounds. Clarify incompatible objectives.',
-         'Return original and candidate scores under the same model, actual substitutions, constraints, native trajectory and reusable candidate sequences. Preserve explicit edit/protection coordinates and budget; do not invent user preferences. Biological improvement is unvalidated.'), scientific_contract=design.scientific_contract, policy=design.POLICY, preparation_owner=design.prepare_operation, source_input_types={'sequences':('fasta','attachment','h5ad')}, source_encodings={'sequences':('fasta','bed')})
+         'Return original and candidate scores under the same model, actual substitutions, constraints, native trajectory and reusable candidate sequences. Preserve explicit edit/protection coordinates and budget; do not invent user preferences. Biological improvement is unvalidated.'), products={'mutations': 'mutations_path', 'scores': 'scores_path'}, scientific_contract=design.scientific_contract, policy=design.POLICY, preparation_owner=design.prepare_operation, source_input_types={'sequences':('fasta','attachment','h5ad')}, source_encodings={'sequences':('fasta','bed')})
     from agent.tools.analysis import sequence_generation as generation
     generation_options = {
         'number_of_sequences': argument((int,), 'Requested number of synthetic candidates, 1–1000; default 20. Return exactly this count, retaining duplicates.', scientific_parameter=True),
@@ -265,7 +261,7 @@ def tool_specs():
         generation.KIND,generation.execute,'Generate de novo 200-base synthetic regulatory DNA candidates using pretrained native DNA-Diffusion.',
         ('No DNA upload, scATAC input or genomic reference is required. Use the selected model. A new batch or changed supported condition is an independent generation request.',
          'Return exact count, GC, entropy, homopolymers, duplicates, pairwise Hamming diversity, model/condition/sampling provenance, FASTA and figure. These descriptors do not establish biological function or training-set novelty.',
-         'Retain sequences and generation results for later comparison and reuse. Optional explicitly requested DHS64 prediction can consume these 200-base sequences with its own native 500-position padding and actual conditions. Never invent 2114-base context for DeepPBMC.'), scientific_contract=generation.scientific_contract, policy=generation.POLICY, preparation_owner=generation.prepare_operation)
+         'Retain sequences and generation results for later comparison and reuse. Optional explicitly requested DHS64 prediction can consume these 200-base sequences with its own native 500-position padding and actual conditions. Never invent 2114-base context for DeepPBMC.'), products={'characteristics': 'characteristics_path'}, scientific_contract=generation.scientific_contract, policy=generation.POLICY, preparation_owner=generation.prepare_operation)
     from agent.tools.analysis import sequence_attribution as attribution, regulatory_motifs as motifs
     track_fields, track_port = bundle('track', 'track_manifest', A.SEQUENCE_PREDICTIONS,
                                       upstream=('regulatory_predictions.v1',))
@@ -302,7 +298,7 @@ def tool_specs():
          'Supply inline DNA, FASTA, BED, a declared genomic interval or the DNA output of an accepted discrete prediction, scATAC selection or generated or optimized sequence. For an accepted continuous track, select the exact oriented DNA windows through the track port.',
          'Use only declared sequence and group labels. Multiple selected records and groups form all combinations unless the researcher requests exact pairs. Leave unresolved choices to deterministic preparation. Crop controls the returned region while the full sequence is supplied to the model.',
          'To identify candidate motifs, compose annotate_regulatory_motifs with the attribution output in the same plan. Use existing attribution directly for new extract or Tomtom settings.'),
-        scientific_contract=attribution.scientific_contract, preparation_owner=attribution.prepare_operation,
+        products={'scores': 'scores_path'}, scientific_contract=attribution.scientific_contract, preparation_owner=attribution.prepare_operation,
         application_inputs=frozenset({'assembly', 'species'}),
         source_input_types={'sequences':('fasta','attachment')}, source_encodings={'sequences':('fasta','bed')})
 
@@ -334,7 +330,7 @@ def tool_specs():
         ('Select relevant accepted sequence and group attributions and reuse scores. Native extraction defaults to five positive candidates with window setting 15. Use separate native modes for positive and negative contributions.',
          'Independent candidate queries can be inline IUPAC DNA strings, FASTA, a text motif list or native MEME position matrices. Select a motif reference by library name or supply a native MEME reference.',
          'Report native matches and significance values. Positive and negative predicted contributions and Tomtom similarities do not establish TF binding or experimental activity. No candidates or no listed matches are valid outcomes.'),
-        scientific_contract=motifs.scientific_contract, preparation_owner=motifs.prepare_operation,
+        products={'matches': 'matches_path'}, scientific_contract=motifs.scientific_contract, preparation_owner=motifs.prepare_operation,
         application_inputs=frozenset({'motif_collection', 'species', *attr_fields}),
         source_input_types={'motif_query':('fasta','attachment'), 'motif_reference':('attachment',)},
         source_encodings={'motif_query':('fasta','meme','txt'), 'motif_reference':('meme','txt')})

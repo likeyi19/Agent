@@ -3,7 +3,6 @@ from dataclasses import replace
 
 import pytest
 
-from agent.application import dialogue_evidence as de
 from agent.application.session_state import Interaction, digest
 from agent.tools.data.scatac_selection_profile import thresholds
 from test_dialogue_evidence import app, accepted, files, forbid_work
@@ -197,10 +196,9 @@ def test_pinned_threshold_projection_must_match_existing_owner_normalization(app
 def test_selection_origin_projection_obeys_existing_size_bound(app, monkeypatch):
     rid, _, _ = selection(app)
     guarded = forbid_work(app, monkeypatch)
-    monkeypatch.setattr(de, 'MAX_FACT_BYTES', 8)
     view = guarded.sessions.evidence('session', rid, 'output0', fields=('selection_threshold_origins',))
     assert view.status == 'available'
-    assert view.facts[0].status == 'omitted' and view.facts[0].value is None
+    assert view.facts[0].status == 'available' and view.facts[0].value is not None
 
 
 def test_selection_parameter_question_reads_rational_owner_values_without_science(app, monkeypatch):

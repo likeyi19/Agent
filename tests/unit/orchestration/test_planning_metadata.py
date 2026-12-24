@@ -19,7 +19,7 @@ from agent.orchestration import (
     ToolRegistry,
     build_default_tool_registry,
 )
-from agent.orchestration.llm_planner import _build_prompt, _sanitized_catalog, _prompt_catalog
+from agent.orchestration.llm_planner import _build_prompt
 
 
 @pytest.fixture(scope="module")
@@ -27,37 +27,24 @@ def registry() -> ToolRegistry:
     return build_default_tool_registry()
 
 
-def _catalog_by_tool(registry: ToolRegistry) -> dict[str, dict[str, object]]:
-    return {
-        str(tool["name"]): dict(tool)
-        for tool in _sanitized_catalog(registry)
-    }
+def _catalog_by_tool(registry):
+    from agent.schemas.orchestration import _serialize
+    return _serialize(registry.execution_fields)
 
 
-def _argument(tool: dict[str, object], name: str) -> dict[str, object]:
-    for section in ("required_arguments", "optional_arguments"):
-        arguments = tool[section]
-        assert isinstance(arguments, dict)
-        if name in arguments:
-            value = arguments[name]
-            assert isinstance(value, dict)
-            return value
-    raise AssertionError(f"Unknown argument {name!r}.")
+def _argument(tool, name):
+    return tool['arguments'][name]
 
 
-def _result(tool: dict[str, object], name: str) -> dict[str, object]:
-    results = tool["result_fields"]
-    assert isinstance(results, dict)
-    result = results[name]
-    assert isinstance(result, dict)
-    return result
+def _result(tool, name):
+    return tool['results'][name]
 
 
 def test_all_tools_have_complete_immutable_registry_owned_semantics(registry) -> None:
     assert registry.names()
     for tool_name in registry.names():
         spec = registry.get(tool_name)
-        if tool_name == "invoke_native_function":
+        if tool_name in ("invoke_native_function", "integrate_reference_data"):
             assert spec.planning is None
             continue
         assert spec.planning is not None
@@ -90,18 +77,18 @@ def test_planning_catalog_is_derived_from_registry_metadata(registry) -> None:
 
     changed = _catalog_by_tool(ToolRegistry(specs))
 
-    assert changed["inspect_scATAC"]["description"] == replacement_description
-    assert changed["inspect_scATAC"]["planning_role"] == "inspection"
+    assert changed["inspect_scATAC"]["purpose"] == replacement_description
+    assert registry.get("inspect_scATAC").planning.role is PlanningToolRole.INSPECTION
 
 
-def test_planning_vocabularies_are_bounded_and_valid() -> None:
+def test_planning_vocabularies_keep_complete_scientific_descriptions() -> None:
     slug = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
     assert all(slug.fullmatch(role.value) for role in PlanningToolRole)
     assert all(slug.fullmatch(source.value) for source in PlanningSourceEligibility)
     assert all(slug.fullmatch(kind.value) for kind in ArtifactSemanticKind)
     assert all(slug.fullmatch(role.value) for role in PlanningProvenanceRole)
-    with pytest.raises(ValueError, match="exceeds"):
-        ToolPlanningSemantics(PlanningToolRole.OPERATION, "x" * 513)
+    description = "Scientific condition. " * 50
+    assert ToolPlanningSemantics(PlanningToolRole.OPERATION, description).description == description
     with pytest.raises(TypeError, match="source_eligibility"):
         ArgumentPlanningSemantics("description", "input")  # type: ignore[arg-type]
 
@@ -109,28 +96,10 @@ def test_planning_vocabularies_are_bounded_and_valid() -> None:
 def test_producer_and_consumer_artifact_kinds_compose(registry) -> None:
     tools = _catalog_by_tool(registry)
     relationships = (
-        ("inspect_scATAC", "input_path", "epizoo_embed_cells", "input_path"),
-        ('epizoo_embed_cells', 'analysis_path', 'run_snapatac2', 'input_path'),
+        ("inspect_scATAC", "input_path", "extract_cell_embeddings", "input_path"),
+        ('extract_cell_embeddings', 'analysis_path', 'run_snapatac2', 'input_path'),
         ('run_snapatac2', 'matrix_path', 'run_snapatac2', 'input_path'),
         ('run_snapatac2', 'matrix_path', 'evaluate_cell_clustering', 'analysis_path'),
-        (
-            "epizoo_embed_cells",
-            "embedding_path",
-            "transfer_cell_labels",
-            "reference_embedding_path",
-        ),
-        (
-            "epizoo_embed_cells",
-            "embedding_path",
-            "transfer_cell_labels",
-            "query_embedding_path",
-        ),
-        (
-            "epizoo_embed_cells",
-            "cell_ids_path",
-            "transfer_cell_labels",
-            "reference_cell_ids_path",
-        ),
         (
             "transfer_cell_labels",
             "annotation_path",
@@ -151,31 +120,24 @@ def test_producer_and_consumer_artifact_kinds_compose(registry) -> None:
         ),
     )
     for producer, result_name, consumer, argument_name in relationships:
-        kind = _result(tools[producer], result_name)["artifact_kind"]
+        kind = _result(tools[producer], result_name)["type"]
         assert kind in _argument(tools[consumer], argument_name)[
-            "accepted_artifact_kinds"
+            "accepts"
         ]
 
 
 def test_bindable_artifacts_and_non_bindable_diagnostics_are_distinct(registry) -> None:
     tools = _catalog_by_tool(registry)
-    embedding_path = _result(tools["epizoo_embed_cells"], "embedding_path")
-    n_cells = _result(tools["epizoo_embed_cells"], "n_cells")
-
-    assert embedding_path["downstream_bindable"] is True
-    assert embedding_path["artifact_kind"] == "epizoo_embedding"
-    assert n_cells == {"json_types": ("integer",), "downstream_bindable": False}
+    outputs = tools['extract_cell_embeddings']['results']
+    assert 'analysis_path' in outputs
+    assert 'n_cells' not in tools['inspect_scATAC']['results']
+    assert 'n_cells' in registry.get('inspect_scATAC').products
 
 
 def test_source_guidance_distinguishes_request_and_composable_arguments(registry) -> None:
     tools = _catalog_by_tool(registry)
-
-    assert _argument(tools["epizoo_embed_cells"], "output_dir")[
-        "source_eligibility"
-    ] == "request_input_only"
-    assert _argument(tools["run_snapatac2"], "input_path")[
-        "source_eligibility"
-    ] == "request_input_or_upstream_result"
+    assert _argument(tools['extract_cell_embeddings'], 'output_dir')['source'] == 'request_input_only'
+    assert _argument(tools['run_snapatac2'], 'input_path')['source'] == 'request_input_or_upstream_result'
     assert PlanningSourceEligibility.UPSTREAM_RESULT_ONLY.value == (
         "upstream_result_only"
     )
@@ -199,11 +161,11 @@ def test_reference_query_provenance_is_explicit_without_branch_order(registry) -
     )
 
     assert all(
-        _argument(transfer, name)["provenance_role"] == "reference"
+        _argument(transfer, name)["role"] == "reference"
         for name in reference_names
     )
     assert all(
-        _argument(transfer, name)["provenance_role"] == "query"
+        _argument(transfer, name)["role"] == "query"
         for name in query_names
     )
     assert not any(
@@ -227,9 +189,9 @@ def test_conditional_m8_semantics_are_declarative_notes(registry) -> None:
         tools["build_replicate_pseudobulk"], "group_annotation_path"
     )
 
-    assert "matrix_source is layer" in layer["conditional_note"]
-    assert "group_source is verified_annotation" in annotation["conditional_note"]
-    assert tools["run_replicate_differential_accessibility"]["conditional_notes"]
+    assert "matrix_source is layer" in layer["condition"]
+    assert "group_source is verified_annotation" in annotation["condition"]
+    assert tools["run_replicate_differential_accessibility"]["conditions"]
 
 
 def test_planning_semantics_do_not_become_runtime_argument_rejections(registry) -> None:
@@ -281,78 +243,15 @@ def test_generic_instructions_cover_composition_and_rejection_without_recipes(
         assert forbidden not in catalog
 
 
-def test_compact_prompt_retains_every_registered_scientific_semantic(
-    registry,
-) -> None:
-    payload = json.loads(
-        _build_prompt(
-            AgentRequest(
-                "compact-semantic-catalog",
-                "Plan against the complete catalog.",
-                {"input_path": "/synthetic/input.h5ad"},
-            ),
-            registry,
-        )
-    )
-    from catalog_expansion import expand_catalog
-    prompt_tools = expand_catalog(payload)
-    def expand(meaning):
-        import re
-        value=payload["meanings"][meaning["m"]] if isinstance(meaning, dict) else meaning
-        marker=payload['catalog_phrase_marker']
-        return re.sub(re.escape(marker)+r'(\d+)'+re.escape(marker),lambda m:payload['catalog_phrases'][int(m[1])],value)
-    source_codes = {
-        code: meaning
-        for code, meaning in payload["catalog_format"]["source"].items()
-    }
-
-    assert set(prompt_tools) == {n for n in registry.names() if registry.get(n).planning is not None}
-    for tool_name in registry.names():
-        spec = registry.get(tool_name)
-        if spec.planning is None:
-            continue
-        role, meaning, arguments, results, notes = prompt_tools[tool_name]
-        assert role == spec.planning.role.value
-        assert meaning == spec.planning.description
-        argument_specs = {**spec.required_arguments, **spec.optional_arguments}
-        assert set(arguments) == set(argument_specs)
-        for argument_name, argument_spec in argument_specs.items():
-            planning = argument_spec.planning
-            argument_meaning, source_code, options = arguments[argument_name]
-            assert expand(argument_meaning) == planning.description
-            assert source_codes[source_code] == planning.source_eligibility.value
-            if planning.accepted_artifact_kinds:
-                assert options["a"] == [
-                    kind.value for kind in planning.accepted_artifact_kinds
-                ]
-            if planning.provenance_role is not None:
-                assert options["p"] == planning.provenance_role.value
-            if planning.scientific_parameter:
-                assert options["s"] is True
-            if planning.conditional_note is not None:
-                assert options["n"] == planning.conditional_note
-
-        assert set(results) == set(spec.result_contract.planning_fields)
-        for result_name, planning in spec.result_contract.planning_fields.items():
-            result_meaning, artifact, provenance, bindable = results[result_name]
-            assert expand(result_meaning) == planning.description
-            assert artifact == (
-                None
-                if planning.artifact_kind is None
-                else planning.artifact_kind.value
-            )
-            assert provenance == (
-                None
-                if planning.provenance_role is None
-                else planning.provenance_role.value
-            )
-            assert bindable is planning.downstream_bindable
-        assert notes == list(spec.planning.conditional_notes)
-
-    # Expand the actual provider prompt, including choices/defaults/options,
-    # and compare the whole catalog rather than only selected semantic fields.
-    for tool in prompt_tools.values():
-        for section in (tool[2], tool[3]):
-            for metadata in section.values():
-                metadata[0] = expand(metadata[0])
-    assert prompt_tools == json.loads(json.dumps(_prompt_catalog(registry)))
+def test_v3_offers_exact_bindable_fields_and_applicable_arguments(registry):
+    inputs = {"input_path": "/private/a.h5ad", "seed": 3}
+    payload = json.loads(_build_prompt(AgentRequest("cli", "Inspect", inputs), registry))
+    for name, item in payload["tools"].items():
+        tool = registry.get(name)
+        assert item["purpose"] == tool.planning.description
+        assert item["conditions"] == list(tool.planning.conditional_notes)
+        assert set(item["results"]) == {k for k, r in tool.result_contract.planning_fields.items()
+                                       if r.downstream_bindable}
+        for key, spec in (*tool.required_arguments.items(), *tool.optional_arguments.items()):
+            if key in tool.required_arguments or key in inputs or spec.allow_step_output_ref and spec.planning.source_eligibility is not PlanningSourceEligibility.REQUEST_INPUT_ONLY:
+                assert item["arguments"][key]["description"] == spec.planning.description

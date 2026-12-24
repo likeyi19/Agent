@@ -12,11 +12,8 @@ from .scatac_qc_profile import canonical, fail, unsigned, PROFILE_SHA256, PROFIL
 ARTIFACT = 'agent.scatac-barcode-qc'
 CONTRACT = 'scatac-barcode-qc.v1'
 POLICY = 'compute-scatac-qc-v1'
-MAX_MANIFEST = 1024*1024
+# Decode guard for the closed legacy row of bounded tokens and integer fields.
 MAX_ROW = 4096
-MAX_BARCODES = 10_000_000
-MAX_RECORDS = 1_000_000_000
-MAX_SIDECAR = 16*1024**3
 ORDER_DOMAIN = b'agent.ordered-observed-barcodes.v1\0'
 COUNTS = ('n_fragment_records','n_qc_fragment_records','tss_center_count',
     'tss_left_flank_count','tss_right_flank_count','n_nucleosome_free',
@@ -94,7 +91,7 @@ def identity(namespace,barcode):
 
 def resource(path):
     p=Path(path); size=p.stat().st_size
-    if not p.is_file() or not 0<size<=MAX_SIDECAR: fail('QC_RESOURCE_LIMIT')
+    if not p.is_file() or size <= 0: fail('QC_RESOURCE_INVALID')
     h=hashlib.sha256()
     from agent.tools._cancellation import cancellation_checkpoint
     with p.open('rb') as f:
@@ -125,7 +122,7 @@ def validate_summary(s,n):
     for k,v in s.items():
         if k in ('depth_mean','tss_min','tss_max','nucleosome_min','nucleosome_max'): _fraction(v)
         else: unsigned(v)
-    if (not n<=s['n_fragment_records']<=MAX_RECORDS or s['n_qc_fragment_records']>s['n_fragment_records']
+    if (n > s['n_fragment_records'] or s['n_qc_fragment_records']>s['n_fragment_records']
         or sum(s[k] for k in COUNTS[5:])!=s['n_qc_fragment_records']
         or not 1<=s['depth_min']<=s['depth_max']<=s['n_fragment_records']
         or s['histogram_records']!=s['n_qc_fragment_records']
@@ -144,21 +141,20 @@ def validate_summary(s,n):
 def validate_manifest(value):
     try:
         v2.shape(value,MANIFEST_FIELDS)
-        if len(canonical(value))>MAX_MANIFEST: fail('QC_MANIFEST_LIMIT')
         if (value['artifact_type']!=ARTIFACT or type(value['schema_version']) is not int
             or value['schema_version']!=1 or value['contract_version']!=CONTRACT or value['policy']!=POLICY
             or value['science_profile_sha256']!=PROFILE_SHA256 or value['tss_method']!=PROFILE.tss_method): fail('QC_MANIFEST_INVALID')
         validate_arguments(value['arguments'])
         for k in ('reference_identity_sha256','qc_resource_identity_sha256','ordered_barcode_sha256','identity_sha256'): v2.sha(value[k])
         n=value['row_count']
-        if type(n) is not int or not 1<=n<=MAX_BARCODES: fail('QC_RESOURCE_LIMIT')
+        if type(n) is not int or n < 1: fail('QC_RESOURCE_INVALID')
         for k,name in (('table','barcodes.tsv.gz'),('histogram','lengths.tsv.gz')):
             r=value[k];v2.shape(r,('path','sha256','size_bytes'));v2.sha(r['sha256'])
-            if r['path']!=name or type(r['size_bytes']) is not int or not 0<r['size_bytes']<=MAX_SIDECAR: fail('QC_RESOURCE_INVALID')
+            if r['path']!=name or type(r['size_bytes']) is not int or r['size_bytes'] <= 0: fail('QC_RESOURCE_INVALID')
         v2.shape(value['producer_authority'],('kind','profile_ids','verification_basis','history'))
         a=value['producer_authority']
         if a['kind'] not in ('fastq_fragment_production','bam_fragment_production','external_fragment_adoption'): fail('QC_PRODUCER_UNQUALIFIED')
-        if type(a['profile_ids']) is not list or not 1<=len(a['profile_ids'])<=3: fail('QC_PRODUCER_UNQUALIFIED')
+        if type(a['profile_ids']) is not list or not a['profile_ids']: fail('QC_PRODUCER_UNQUALIFIED')
         for p in a['profile_ids']: v2.token(p)
         for k in ('verification_basis','history'): v2.token(a[k])
         validate_resource_qualification(value['resource_qualification'])
@@ -176,7 +172,7 @@ class BarcodeQCManifest:
     canonical_bytes: bytes
 
     def __post_init__(self):
-        if type(self.canonical_bytes) is not bytes or len(self.canonical_bytes)>MAX_MANIFEST: fail('QC_MANIFEST_INVALID')
+        if type(self.canonical_bytes) is not bytes: fail('QC_MANIFEST_INVALID')
         d=json.loads(self.canonical_bytes,object_pairs_hook=v2._pairs,parse_constant=lambda _:fail('QC_MANIFEST_INVALID'))
         if canonical(validate_manifest(d))!=self.canonical_bytes: fail('QC_MANIFEST_INVALID')
 
@@ -185,18 +181,16 @@ class BarcodeQCManifest:
 
 def load_manifest(path,expected_sha256):
     v2.absolute_path(str(path));v2.sha(expected_sha256)
-    with open(path,'rb') as f: raw=f.read(MAX_MANIFEST+1)
-    if len(raw)>MAX_MANIFEST or hashlib.sha256(raw).hexdigest()!=expected_sha256: fail('QC_MANIFEST_MISMATCH')
+    with open(path,'rb') as f: raw=f.read()
+    if hashlib.sha256(raw).hexdigest()!=expected_sha256: fail('QC_MANIFEST_MISMATCH')
     return BarcodeQCManifest(raw)
 
 
 
 
-def gzip_lines(path,max_rows):
+def gzip_lines(path, max_rows=None):
     with gzip.open(path,'rb') as f:
-        for i in range(max_rows+1):
-            line=f.readline(MAX_ROW+1)
-            if not line: return
+        for i, line in enumerate(iter(lambda: f.readline(MAX_ROW+1), b'')):
             if i==max_rows or len(line)>MAX_ROW or not line.endswith(b'\n'): fail('QC_ROW_INVALID')
             yield line
 

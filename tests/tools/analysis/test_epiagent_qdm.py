@@ -80,25 +80,15 @@ def test_invalid_inputs(fault):
 
 def test_rdi_pair_and_separate_reference_channels():
     from agent.orchestration.registry import build_default_tool_registry
-    from agent.orchestration import build_semantic_compiler_contract
     registry = build_default_tool_registry()
     spec = registry.get('map_query_data')
     port = next(p for p in spec.semantic_planning.consumer_ports if p.name=='model')
     assert not port.required and 'epiagent_rdi_model.v1' in port.accepted_upstream_types
     assert {'reference','weights'} <= {p.name for p in spec.semantic_planning.consumer_ports}
-    channels = build_semantic_compiler_contract(registry).step_output_channels
-    models = [c for c in channels if c.consumer_tool_name=='infer_reference_embeddings' and c.target_port=='model']
-    assert {c.producer_tool_name for c in models} == {'train_rdi_model', 'integrate_reference_data'}
-    for channel in models:
-        assert [m.output_key for m in channel.members] == ['manifest_path','manifest_sha256']
-    assert any(c.producer_tool_name=='infer_reference_embeddings' and c.source_port=='dataset'
-               and c.consumer_tool_name=='evaluate_reference_integration' and c.target_port=='dataset'
-               for c in channels)
-    pairs = [c for c in channels if c.consumer_tool_name==spec.name and c.target_port=='model']
-    assert {p.producer_tool_name for p in pairs} == {'integrate_reference_data','infer_reference_embeddings','train_rdi_model'}
-    for paired in pairs:
-        assert [(m.output_key,m.argument_name) for m in paired.members] == [
-            ('manifest_path','trained_model_path'),('manifest_sha256','trained_model_sha256')]
+    model = registry.get('infer_reference_embeddings').input_ports['model']
+    for name in ('train_rdi_model', 'integrate_reference_data'):
+        output, = (o for o in registry.get(name).semantic_planning.producer_ports if model.accepts_output(o))
+        assert list(model.output_fields(output).values()) == ['manifest_path','manifest_sha256']
 
 
 @pytest.mark.parametrize('fault', ['none','model_hash','reference_model','training_hash','training_content'])

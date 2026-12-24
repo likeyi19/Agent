@@ -11,6 +11,58 @@ exact original attachment in its captured raw declaration. Its derived native
 registration does not replace that identity or extend the parameter to a
 downstream matrix, another file, or another input port.
 
+## Defining and selecting capabilities
+
+Start at ToolRegistry. For a trusted keyword callable that consumes ordinary
+scalar data and returns a mapping, register
+`ToolSpec.from_callable(function, results={"score": (float, "Mean score")})`.
+Type annotations give parameter types. The signature supplies requiredness
+and defaults. The docstring or explicit purpose explains the calculation.
+Use `arguments` to document individual parameters. Use an explicit ToolSpec
+for files, model identities, structured data, execution controls or publication.
+
+* Use SemanticConsumerPortSpec.supplied for a request whose source fields
+  match the adapter. A path and its integrity members form one operand.
+  Declare aliases, different member mappings and branch lineage explicitly.
+  Source admission uses the physical types declared on the tool. Supply
+  separate encodings when attachment categories and formats differ.
+* For an ordered collection, register one consumer role with its actual
+  minimum cardinality. For example, concat_cells accepts datasets in order.
+  Join controls feature intersection or union. Keys and a label preserve
+  source membership. Bind the uploads to that role by their exact source.N
+  handles. In a v4 decision repeat the datasets target once per operand in
+  scientific order, mixing those handles, previous results and producer ports
+  as needed. The adapter receives one input_paths sequence. A handle identifies
+  a file independently of its position in that sequence.
+* Use a producer port for a scientific output that can be consumed. Its
+  publication field or primary member identifies its product. Declare
+  additional_products for independently valuable readings or downloads.
+  Use a collection template for members known only after execution. The
+  selected native function and arguments constrain availability, and the
+  verified publication determines what actually exists.
+* The callable supplies omission defaults. A null adapter default may delegate
+  to native software. A researcher-supplied null remains a supplied value
+  where the interface accepts it. An offered planner choice is distinct from
+  a declaration. For AI package calls, NativeFunctionCatalog binds reviewed
+  function names and keywords to their owner. For direct Native Functions
+  the installed API remains independently discoverable without a model call.
+
+The overview pairs each function name with its purpose. The interpretation
+decision names candidates. Agent passes their definitions directly to the
+operation decision. Both decisions can request `inspect_capabilities`. A null
+function retrieves the entire tool, including native keyword descriptions.
+A named function retrieves its own details. Overlap and repetition are fine.
+A later request replaces the current detail view. It never changes execution
+authority. No tool family or proposed workflow restricts the choice.
+
+The planning response gives the step ID, tool, sources and any control-only
+dependencies. A supplied handle names an authorized input. A context handle
+names an exact accepted object. An upstream step and optional output name
+create a data dependency. Use a scalar `value` for a model-selected setting
+only where the definition offers `model_value`. A declaration quoted from
+the researcher and an explicit structured setting retain separate origins.
+Model values cannot set paths or internal execution controls.
+
 ## Ordered arguments
 
 For registered parameters that accept both exact text and lists, the Interpreter
@@ -207,8 +259,8 @@ Registry argument or native kwarg member. The input control shows available nati
 default information and uniquely relevant recorded prior settings. Defaults and
 prior settings are descriptive; they do not preauthorize a new value. A genuinely
 omitted optional parameter follows the existing scientific owner default without
-a question. Eligible omitted clustering values use the bounded ASW policy described
-in the [native analysis guide](native-scatac-analysis.md).
+a question. An ASW scan requires selection of that policy. See the
+[native analysis guide](native-scatac-analysis.md).
 
 Function, dataset port/source and captured plan step identify consumers. The same
 argument name does not authorize transfer across datasets or native functions.
@@ -270,12 +322,10 @@ questions and historical failures keep their original captured meaning. Capturin
 a prerequisite offers context to interpretation; it does not turn an unrelated
 new request into an answer or relax ordinary nonempty request validation.
 
-The wire-v4 response schema projects the compiler's registered source channels
-within the visible planning scope. It retains portless upstream references when
-each compatible producer has one valid port. If any compatible producer has
-multiple ports, that consumer requires an explicit port, including mixed scopes.
-No compatible producer means no upstream source variant. The compiler still
-validates every selected producer, port and scientific dependency.
+The v4 response schema describes the shape of a source. Resolve its target
+on the selected callable and its output on the actual producer. An ambiguous
+output needs an explicit port. Conditional outputs depend on the selected
+function and settings. Collection members become available on publication.
 
 Files retain captured resource IDs, hashes and source order. Role selection binds
 actual offered files to Registry ports. Resource component selection and accepted
@@ -307,12 +357,9 @@ changes the submitted value or selects an execution step.
 
 ## Bounded clustering selection
 
-Scientific Clustering Parameter Selection now uses one bounded ASW scan for the
-six eligible native clustering functions. Explicit researcher values, structured
-UI overrides and result edits take precedence. `parameter_selection=native_defaults`
-respects a researcher request for installed defaults. The compiler applies the
-ASW policy only after method selection and deterministic value binding; the LLM
-neither invents candidate values nor plans individual candidate executions.
+Explicit ASW selection invokes the scientific scan inside the chosen clustering
+implementation. Ordinary omission preserves native defaults. If the native
+method has no default, obtain the missing setting before invocation.
 
 If ASW cannot recommend a required epiScanpy kmeans/hc count, its scientific Run
 remains failed with retained diagnostics. The Interaction captures the same scoped

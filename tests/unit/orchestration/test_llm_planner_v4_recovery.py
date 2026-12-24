@@ -548,7 +548,7 @@ def test_failover_is_final_and_direct_v4_never_calls_a_fourth_time() -> None:
 def test_incomplete_local_semantic_authority_is_terminal_before_provider() -> None:
     source = build_default_tool_registry()
     incomplete = ToolRegistry(
-        (replace(source.get("inspect_scATAC"), semantic_planning=None),)
+        (replace(source.get("inspect_scATAC"), source_input_types={}, source_encodings={}, semantic_planning=None),)
     )
     model = ScriptedSemanticModel([_payload(*_inspect_steps())])
 

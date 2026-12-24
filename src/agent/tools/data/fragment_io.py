@@ -1,4 +1,4 @@
-"""Bounded descriptive fragment IO; native ingestion consumes the original file."""
+"""Streamed descriptive fragment IO; native ingestion consumes the original file."""
 import re
 from ._fragments_common import MAX_SUPPORT
 import gzip
@@ -52,18 +52,16 @@ def encoding(path):
 
 def lines(path, kind):
     try:
-        if kind == 'bgzf':
-            yield from _bgzf_lines(path)
-        else:
-            with ExitStack() as stack:
-                source = stack.enter_context(gzip.open(path, 'rb') if kind == 'gzip' else open(path, 'rb'))
-                if kind == 'zstandard':
-                    import zstandard
-                    source = stack.enter_context(buffered.BufferedReader(zstandard.ZstdDecompressor().stream_reader(source)))
-                for number, line in enumerate(iter(lambda: source.readline(m.MAX_LINE + 1), b'')):
-                    if number % 4096 == 0:
-                        cancellation_checkpoint()
-                    yield line
+        with ExitStack() as stack:
+            opener = gzip.open if kind in ('gzip', 'bgzf') else open
+            source = stack.enter_context(opener(path, 'rb'))
+            if kind == 'zstandard':
+                import zstandard
+                source = stack.enter_context(buffered.BufferedReader(zstandard.ZstdDecompressor().stream_reader(source)))
+            for number, line in enumerate(source):
+                if number % 4096 == 0:
+                    cancellation_checkpoint()
+                yield line
     except (OSError, EOFError, zlib.error, ValueError) as exc:
         if isinstance(exc, m.ExternalFragmentsError):
             raise
@@ -87,30 +85,18 @@ def source_index_format(index):
         m.fail('EXTERNAL_FRAGMENTS_INDEX_MISMATCH')
 
 
-def _bgzf_lines(path):
-    """Use the standard gzip/BGZF decoder for bounded descriptive/history reads."""
-    with gzip.open(path, 'rb') as stream:
-        for number, line in enumerate(iter(lambda: stream.readline(m.MAX_LINE + 1), b'')):
-            if number % 4096 == 0: cancellation_checkpoint()
-            if len(line) > m.MAX_LINE: m.fail('EXTERNAL_FRAGMENTS_RECORD_INVALID')
-            yield line
-
-
 def observed_format(path):
     """Identify BAM magic or one recognizable fragment; leave other bytes unknown."""
-    from itertools import islice
     try:
         kind=encoding(path)
         with (gzip.open(path,'rb') if kind in ('gzip','bgzf') else open(path,'rb')) as stream:
             if stream.read(4)==b'BAM\x01':
                 return 'bam'
-        for line in islice(lines(path,kind), 64):
+        for line in lines(path,kind):
             if line.startswith(b'#'):
                 continue
-            if len(line)<=m.MAX_LINE:
-                parse_record(line.rstrip(b'\r\n')+b'\n')
-                return 'fragments'
-            break
+            parse_record(line.rstrip(b'\r\n')+b'\n')
+            return 'fragments'
     except (m.ExternalFragmentsError,OSError,EOFError,zlib.error):
         pass
     return 'non_hdf5'
@@ -128,9 +114,9 @@ def parse_record(line, dictionary=None):
         name, left, right, barcode, support = fields[:5]
         strand = fields[5] if len(fields) == 6 else ''
         if ((dictionary is not None and name not in dictionary)
-                or dictionary is None and re.fullmatch('[!-~]{1,256}', name) is None
+                or dictionary is None and re.fullmatch('[!-~]+', name) is None
                 or any(re.fullmatch('0|[1-9][0-9]{0,18}', n) is None for n in (left, right))
-                or re.fullmatch('[!-~]{1,256}', barcode) is None
+                or re.fullmatch('[!-~]+', barcode) is None
                 or re.fullmatch('[1-9][0-9]{0,19}', support) is None
                 or (len(fields) == 6 and strand not in ('+', '-', '.'))):
             m.fail('EXTERNAL_FRAGMENTS_RECORD_INVALID')

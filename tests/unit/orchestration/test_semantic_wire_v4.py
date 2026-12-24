@@ -7,13 +7,10 @@ import json
 from pathlib import Path
 
 import pytest
-from schema_expansion import expand_schema
 
 from agent.orchestration import (
     AgentRequest,
     PlannerError,
-    SEMANTIC_WIRE_MAX_CONTROL_DEPENDENCIES_PER_STEP,
-    SEMANTIC_WIRE_MAX_SOURCES_PER_STEP,
     SemanticPlanCandidate,
     SemanticPlanStep,
     SemanticRequestInputSource,
@@ -210,16 +207,7 @@ def test_schema_is_closed_generic_and_registry_request_driven(
     assert schema["required"] == ("schema_version", "decision")
     assert schema["additionalProperties"] is False
     assert schema["properties"]["schema_version"]["enum"] == (4,)
-    assert tuple(
-        step["properties"]["tool"]["enum"][0]
-        for step in schema["$defs"]["step"]["anyOf"]
-    ) == tuple(
-        sorted(
-            name
-            for name in registry.names()
-            if registry.get(name).planning is not None
-        )
-    )
+    assert schema["$defs"]["step"]["properties"]["tool"] == {"type": "string"}
     assert "a_input" not in _encoded(schema) and "z_input" not in _encoded(schema)
     serialized = _encoded(schema)
     assert "secret-z" not in serialized
@@ -271,21 +259,11 @@ def test_schema_uses_only_provider_compatible_closed_constructs(registry, prompt
                                     parameter_utterance=prompt)
     with planning_context(context):
         schema = build_semantic_wire_v4_schema(registry, AgentRequest("schema", prompt, inputs))
-    steps = expand_schema(schema, schema["$defs"]["step"])["anyOf"]
-    catalog = {step["properties"]["tool"]["enum"][0]: step["properties"] for step in steps}
-    assert set(catalog) == {name for name in registry.names() if registry.get(name).planning is not None}
-    sources = catalog["project_response_umap"]["sources"]["items"]["anyOf"]
-    measured = [entry["properties"]["source"]["anyOf"] for entry in sources
-                if entry["properties"]["target"]["enum"] == ("include_measured",)]
-    if "include_measured" in inputs:
-        (source,), = measured
-        assert source["properties"]["kind"]["enum"] == ("input",)
-    else:
-        assert not measured
+    assert "anyOf" not in schema["$defs"]["step"]
     serialized = json.dumps(schema, allow_nan=False)
     assert "private" not in serialized
     for item in items:
-        assert item.handle in serialized
+        assert item.handle not in serialized
     banned_keywords = {
         "allOf",
         "else",
@@ -345,7 +323,7 @@ def test_schema_fails_if_planner_visible_tool_lacks_semantic_metadata(
         (
             replace(
                 registry.get("inspect_scATAC"),
-                semantic_planning=None,
+                source_input_types={}, source_encodings={}, semantic_planning=None,
             ),
         )
     )
@@ -720,108 +698,12 @@ def test_non_strict_json_is_rejected(
         parse_semantic_wire_v4(response, _request("inspect_canonical"), registry)
 
 
-def test_oversized_response_is_rejected(registry: ToolRegistry) -> None:
-    payload = {
-        "schema_version": 4,
-        "decision": {"kind": "unsupported", "reason": "x" * 70_000},
-    }
-
-    with pytest.raises(PlannerError, match="byte limit"):
-        parse_semantic_wire_v4(
-            json.dumps(payload), _request("inspect_canonical"), registry
-        )
-
-
-def test_excessive_tree_depth_is_rejected(registry: ToolRegistry) -> None:
-    nested: object = "value"
-    for _ in range(12):
-        nested = [nested]
-    payload = {"schema_version": 4, "decision": nested}
-
-    with pytest.raises(PlannerError, match="nested too deeply"):
-        parse_semantic_wire_v4(
-            json.dumps(payload), _request("inspect_canonical"), registry
-        )
-
-
-def test_excessive_node_count_is_rejected(registry: ToolRegistry) -> None:
-    payload = {
-        "schema_version": 4,
-        "decision": {"kind": "unsupported", "reason": [0] * 4_100},
-    }
-
-    with pytest.raises(PlannerError, match="too many values"):
-        parse_semantic_wire_v4(
-            json.dumps(payload), _request("inspect_canonical"), registry
-        )
-
-
-def test_excessive_step_count_is_rejected(registry: ToolRegistry) -> None:
-    payload = _payload(
-        *(
-            _wire_step(f"inspect-{index}", "inspect_scATAC")
-            for index in range(17)
-        )
-    )
-
-    with pytest.raises(PlannerError, match="step limit"):
-        parse_semantic_wire_v4(
-            _encoded(payload), _request("inspect_canonical"), registry
-        )
-
-
-def test_excessive_source_count_is_rejected(registry: ToolRegistry) -> None:
-    sources = [
-        _input("dataset", "input_path")
-        for _ in range(SEMANTIC_WIRE_MAX_SOURCES_PER_STEP + 1)
-    ]
-    payload = _payload(
-        _wire_step("inspect", "inspect_scATAC", sources=sources)
-    )
-
-    with pytest.raises(PlannerError, match="source limit"):
-        parse_semantic_wire_v4(
-            _encoded(payload), _request("inspect_canonical"), registry
-        )
-
-
-def test_excessive_control_edge_count_is_rejected(
-    registry: ToolRegistry,
-) -> None:
-    controls = [
-        f"step-{index}"
-        for index in range(
-            SEMANTIC_WIRE_MAX_CONTROL_DEPENDENCIES_PER_STEP + 1
-        )
-    ]
-    payload = _payload(
-        _wire_step(
-            "inspect",
-            "inspect_scATAC",
-            control_dependencies=controls,
-        )
-    )
-
-    with pytest.raises(PlannerError, match="edge limit"):
-        parse_semantic_wire_v4(
-            _encoded(payload), _request("inspect_canonical"), registry
-        )
-
-
-def test_oversized_identifier_and_reason_are_rejected(
-    registry: ToolRegistry,
-) -> None:
-    request = _request("inspect_canonical")
-    oversized_step = _payload(_wire_step("x" * 129, "inspect_scATAC"))
-    oversized_reason = {
-        "schema_version": 4,
-        "decision": {"kind": "unsupported", "reason": "x" * 2_049},
-    }
-
-    with pytest.raises(PlannerError, match="128-character"):
-        parse_semantic_wire_v4(_encoded(oversized_step), request, registry)
-    with pytest.raises(PlannerError, match="2048-character"):
-        parse_semantic_wire_v4(_encoded(oversized_reason), request, registry)
+def test_variable_step_and_control_counts(registry):
+    ids = [f'work-{i}' for i in range(48)]
+    payload = _payload(*(_wire_step(s, 'inspect_scATAC') for s in ids),
+                       _wire_step('last', 'inspect_scATAC', control_dependencies=ids))
+    candidate = parse_semantic_wire_v4(_encoded(payload), _request('inspect_canonical'), registry)
+    assert candidate.steps[-1].control_dependencies == tuple(ids)
 
 
 def test_graph_cycle_and_source_compatibility_remain_deferred(
@@ -896,36 +778,6 @@ def test_v4_representative_responses_remain_materially_smaller(
         assert v4_sources < v3_argument_slots
 
 
-def _target_schemas(schema):
-    steps = expand_schema(schema, schema["$defs"]["step"])["anyOf"]
-    return {step["properties"]["tool"]["enum"][0]: {"enum": tuple(
-        name for item in step["properties"]["sources"]["items"].get("anyOf", ())
-        for name in item["properties"]["target"]["enum"])}
-        for step in steps}
-
-
-def _accepts_target(schema, value):
-    return value in schema["enum"]
-
-
-def test_schema_correlates_every_source_kind_with_selected_tool_ports(registry) -> None:
-    schema = build_semantic_wire_v4_schema(registry, _request("inspect_canonical"))
-    targets = _target_schemas(schema)
-    expected = {
-        name: {port.name for port in registry.get(name).semantic_planning.consumer_ports}
-        for name in registry.names()
-        if registry.get(name).planning is not None
-    }
-    assert set(targets) == set(expected)
-    for name, target in targets.items():
-        assert set(target['enum']) <= expected[name]
-        assert not _accepts_target(target, 'invented')
-    assert 'qc_thresholds' not in targets['run_snapatac2']['enum']
-    assert 'qc_selection' not in targets['run_snapatac2']['enum']
-    assert 'pca_embed_cells' not in targets
-
-
-
 @pytest.mark.parametrize("tool_name", ("inspect_scATAC", "future_inspection"))
 def test_schema_and_parser_follow_replaced_registry_ports(registry, tool_name) -> None:
     original = registry.get("inspect_scATAC")
@@ -933,6 +785,7 @@ def test_schema_and_parser_follow_replaced_registry_ports(registry, tool_name) -
     custom = replace(
         original,
         name=tool_name,
+        source_input_types={'sample': ('h5ad',)}, source_encodings=None,
         semantic_planning=replace(
             semantic,
             consumer_ports=tuple(replace(port, name="sample") for port in semantic.consumer_ports),
@@ -941,11 +794,8 @@ def test_schema_and_parser_follow_replaced_registry_ports(registry, tool_name) -
     )
     custom_registry = ToolRegistry((custom,))
     request = _request("inspect_canonical")
-    schema = build_semantic_wire_v4_schema(custom_registry, request)
-    targets = _target_schemas(schema)
-    assert tuple(targets) == (tool_name,)
-    assert _accepts_target(targets[tool_name], "sample")
-    assert not _accepts_target(targets[tool_name], "dataset")
+    from agent.orchestration.semantic_prompt import capability_details
+    assert 'sample' in capability_details(custom_registry, {tool_name:None})['tools'][tool_name]['inputs']
     candidate = parse_semantic_wire_v4(
         _encoded(_payload(_wire_step("inspect", tool_name, sources=[_input("sample", "input_path")]))),
         request, custom_registry,
@@ -988,12 +838,10 @@ def test_zero_consumer_ports_allow_only_empty_sources(registry) -> None:
     original = registry.get("inspect_scATAC")
     custom_registry = ToolRegistry((replace(
         original,
+        source_input_types={}, source_encodings={},
         semantic_planning=replace(original.semantic_planning, consumer_ports=(), producer_ports=()),
     ),))
     request = _request("inspect_canonical")
-    schema = build_semantic_wire_v4_schema(custom_registry, request)
-    sources = schema["$defs"]["step"]["anyOf"][0]["properties"]["sources"]
-    assert sources["maxItems"] == 0
     assert parse_semantic_wire_v4(
         _encoded(_payload(_wire_step("inspect", "inspect_scATAC"))), request, custom_registry,
     ).steps[0].sources == ()
@@ -1020,31 +868,13 @@ def test_schema_excludes_all_structured_input_values(registry) -> None:
 @pytest.mark.parametrize("inputs", ({}, {"input_path": "/private/data.h5ad"}))
 def test_source_variants_have_only_kind_as_enum_discriminator(registry, inputs) -> None:
     schema = build_semantic_wire_v4_schema(registry, AgentRequest("schema", "Plan.", inputs))
-    for step in expand_schema(schema, schema['$defs']['step'])['anyOf']:
-        for selector in step['properties']['sources']['items'].get('anyOf', ()):
-            assert selector['additionalProperties'] is False
-            assert selector['required'] == ('target', 'source')
-            variants = selector['properties']['source']['anyOf']
-            assert all('target' not in v['properties'] for v in variants)
-            assert all(len(v['properties']['kind']['enum']) == 1 for v in variants)
-            assert len({v['properties']['kind']['enum'][0] for v in variants}) == len(variants)
-
-
-def test_source_schema_excludes_unrelated_resources_and_illegal_handoffs(registry):
-    schema = build_semantic_wire_v4_schema(registry, AgentRequest('request', 'Annotate', {
-        'source_path':'/private/source.h5ad', 'source_sha256':'a'*64,
-        'annotation_spec_path':'/private/maestro.json', 'annotation_spec_sha256':'b'*64}))
-    by_tool = {s['properties']['tool']['enum'][0]: s for s in expand_schema(schema, schema['$defs']['step'])['anyOf']}
-    def ports(tool):
-        return {s['properties']['target']['enum'][0]: s['properties']['source']['anyOf']
-            for s in by_tool[tool]['properties']['sources']['items']['anyOf']}
-    source = ports('annotate_scATAC_cell_types')['source']
-    assert source[0]['properties']['kind']['enum'] == ('input',)
-    assert source[0]['properties']['input']['enum'] == ('source_path',)
-    assert all(option['properties']['kind']['enum'] in (('input',), ('step',), ('step_port',))
-        for option in ports('run_snapatac2')['dataset'])
-    clustering = ports('annotate_scATAC_cell_types')['clustering']
-    assert set(clustering[1]['properties']['source_port']['enum']) == {'clustered_analysis','dataset'}
+    selector = schema['$defs']['step']['properties']['sources']['items']
+    assert selector['additionalProperties'] is False
+    assert selector['required'] == ('target', 'source')
+    variants = selector['properties']['source']['anyOf']
+    assert all('target' not in v['properties'] for v in variants)
+    assert all(len(v['properties']['kind']['enum']) == 1 for v in variants)
+    assert len({v['properties']['kind']['enum'][0] for v in variants}) == len(variants)
 
 
 def _nested_payload(steps):
@@ -1104,7 +934,7 @@ def test_nested_source_rejects_unknown_target_early(registry, kind):
 
 @pytest.mark.parametrize("types, choices", [
     ((bool,), ()), ((str,), ()), ((bool,), ("true", "false")), ((str,), (True, False)),
-    ((str,), ("duplicate", "duplicate")), ((str,), (" ",)), ((str,), ("x"*129,)),
+    ((str,), ("duplicate", "duplicate")), ((str,), (" ",)),
 ])
 def test_planner_choice_registration_reports_the_tool_and_argument(registry, types, choices):
     tool = registry.get("evaluate_cell_predictions")

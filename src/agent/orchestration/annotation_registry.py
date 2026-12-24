@@ -18,7 +18,7 @@ def annotation_tool_spec():
         ArtifactSemanticKind as A, PlanningToolRole, PlanningSourceEligibility as S, SemanticToolSpec,
         SemanticConsumerPortSpec as Consumer, SemanticProducerPortSpec as Producer,
         _planning_argument as arg, _planning_result, _tool_planning, _semantic_member as member,
-        _semantic_request as request, _semantic_request_member as rm, _semantic_argument_port as scalar)
+        _semantic_argument_port as scalar)
     required = dict(
         input_path=arg((str, Path), 'Original scATAC H5AD with the intended ordered cells; retain all scientific slots.',
             artifacts=(A.RAW_SCATAC,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
@@ -48,15 +48,12 @@ def annotation_tool_spec():
         optional[name] = arg(types, description, **options)
     optional['tissue_context'] = arg((str,), 'Original optional specimen anatomy, separate from the marker scope.')
     optional['previous_annotation_path'] = arg((str, Path), 'Exact selected accepted annotation for dependency-checked result editing.', source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-    ports = [Consumer('source', (member('dataset','input_path'),), True,
-        request_sources=(request('input_path', rm('dataset','input_path')),),
+    ports = [Consumer.supplied('source', (member('dataset','input_path'),), True,
         accepted_upstream_types=('raw_scatac_dataset.v1','scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1','native_matrix_h5ad.v1'))]
     for name in ('grouping', 'activity', 'activity_source'):
-        ports.append(Consumer('groups' if name=='grouping' else name, (member('dataset',name+'_path'),), False,
-            request_sources=(request(name+'_path',rm('dataset',name+'_path')),),
+        ports.append(Consumer.supplied('groups' if name=='grouping' else name, (member('dataset',name+'_path'),), False,
             accepted_upstream_types=('native_matrix_h5ad.v1',)))
-    ports.append(Consumer('gene_anno', (member('path','gene_anno_path'),member('sha256','gene_anno_sha256')), False,
-        request_sources=(request('gene_anno_path',rm('path','gene_anno_path'),rm('sha256','gene_anno_sha256')),)))
+    ports.append(Consumer.supplied('gene_anno', (member('path','gene_anno_path'),member('sha256','gene_anno_sha256')), False))
     ports.append(Consumer('previous_annotation', (member('manifest_path','previous_annotation_path'),), False, accepted_upstream_types=('hierarchical_annotation.v1',)))
     excluded = {'previous_annotation_path','input_path','grouping_path','activity_path','activity_source_path','gene_anno_path','gene_anno_sha256'}
     ports.extend(scalar(k, required=k in required) for k in (*required,*optional) if k not in excluded)
@@ -68,7 +65,8 @@ def annotation_tool_spec():
             planning_fields={k:_planning_result('Accepted hierarchical annotation and complete evidence.',
                 bindable=True,artifact=A.RAW_SCATAC if k=='annotated_h5ad_path' else A.SCATAC_CELL_TYPE_ANNOTATION)
                 for k in owner.RESULT_FIELDS if k.endswith(('_path','_sha256'))}),
-        classify, scientific_contract=owner.scientific_contract, preparation_owner=prepare_operation, source_encodings={'source':('h5ad',),'groups':('tsv',)}, source_input_types={'source':('h5ad',), 'groups':('groups',)}, recovery_policy_version='hierarchical-annotation-v1',
+        classify, additional_products={'annotations': 'annotations_path', 'hierarchy': 'hierarchy_path', 'subdivisions': 'subdivisions_path'},
+        scientific_contract=owner.scientific_contract, preparation_owner=prepare_operation, source_encodings={'source':('h5ad',),'groups':('tsv',)}, source_input_types={'source':('h5ad',), 'groups':('groups',)}, recovery_policy_version='hierarchical-annotation-v1',
         durable_hooks=DurableToolHooks(coordinator.coordinate, owner.recover),
         scientific_authority=ScientificAuthorityHooks(owner.KIND, ('dataset','annotation'), pub.describe,
             pub.publication_record, pub.reuse_result, pub.proof_metadata),
@@ -82,7 +80,7 @@ def annotation_tool_spec():
             'Local feature selection, Spectral, KNN and Leiden run in peak space with bounded ASW. '
             'A valid level-1 result can be produced when local peak space is unavailable.',
             'UMAP is optional: reuse accepted coordinates without refitting. '
-            'Labels are computational candidates, not biological validation.', capability_ids=('marker_annotation',)),
+            'Labels are computational candidates, not biological validation.'),
         application_inputs=frozenset({'input_path','activity_path','activity_source_path','activity_kwargs','marker_reference_id','operation_overrides','previous_annotation_path',
             'species','tissue','tissue_context','grouping_path','gene_anno_path','gene_anno_sha256'}),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(

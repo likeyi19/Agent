@@ -15,13 +15,18 @@ from agent.application.session_state import digest
 LAYOUT = 'tenx-atac-r1-r2-r3.v1'
 
 
+def test_long_namespace_is_preserved():
+    name = 'n' * 513
+    assert FastqDeclaration(namespace=name).namespace == name
+
+
 def members(*roles):
     return tuple(FastqMember(f'source.{i}', role, '001', '001') for i, role in enumerate(roles))
 
 
 @pytest.mark.parametrize('change', [dict(layout='unresolved'), dict(layout='unsupported-role-set'),
     dict(barcode_policy='already_corrected'), dict(assay='SCATAC'), dict(resource='/tmp/context.json'),
-    dict(namespace='a/b'), dict(namespace='x'*65),
+    dict(namespace='a/b'),
     dict(members=members('R1','R1'))])
 def test_closed_declarations(change):
     with pytest.raises(ValueError):

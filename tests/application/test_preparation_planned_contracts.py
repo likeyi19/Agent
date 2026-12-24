@@ -182,7 +182,7 @@ def test_required_native_field_uses_owner_metadata_or_planned_groups(tmp_path,mo
     path=source(tmp_path);data=ad.read_h5ad(path);data.obs['supplied']=pd.Categorical(['a','a','b','b']);data.write_h5ad(path)
     import sys
     monkeypatch.setenv('AGENT_SCANPY_PYTHON',sys.executable)
-    monkeypatch.setattr(native_matrix,'_installed_parameter_metadata',lambda *a:{'groupby':{'required':True,'types':['str']}})
+    monkeypatch.setattr('agent.tools.analysis.native_callable.parameter_metadata',lambda *a:{'groupby':{'required':True,'types':['str']}})
     ctx=context()
     with pytest.raises(ScientificInputRequired) as missing:
         native_matrix.SCANPY.prepare_operation(dict(input_path=str(path),function_name='tl.rank_genes_groups'),ctx)

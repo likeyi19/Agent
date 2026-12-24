@@ -77,16 +77,7 @@ def evidence(landscape_path, landscape_sha256):
 
 
 def model_evidence(measurements):
-    """Bound pair detail without classifying pairs or choosing merges."""
-    pairs = measurements['pairs']
-    if len(pairs) <= 120:
-        return {k: v for k, v in measurements.items() if k != 'source'}
-    strongest = sorted(pairs, key=lambda row: -row['normalized_graph_weight'])[:60]
-    closest = sorted(pairs, key=lambda row: row['centroid_distance'])[:60]
-    selected = {row['id'] for row in (*strongest, *closest)}
-    return dict(grouping_field=measurements['grouping_field'], groups=measurements['groups'],
-                pairs=[row for row in pairs if row['id'] in selected],
-                pair_selection='Union of 60 highest normalized graph weights and 60 smallest centroid distances')
+    return {k: v for k, v in measurements.items() if k != 'source'}
 
 
 def _rewrite_members(source, target, token_groups):

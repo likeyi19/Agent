@@ -14,7 +14,7 @@ from agent.orchestration import build_default_tool_registry
 from agent.orchestration.active_context import ActiveContextItem, ActivePlanningContext, planning_context
 from agent.orchestration.semantic_prompt import build_semantic_planning_prompt
 from agent.orchestration.semantic_wire_v4 import build_semantic_wire_v4_schema, parse_semantic_wire_v4
-from agent.orchestration.semantic_compiler import compile_semantic_plan, build_semantic_compiler_contract
+from agent.orchestration.semantic_compiler import compile_semantic_plan
 
 
 def binding():
@@ -60,14 +60,14 @@ def test_scoped_context_private_identity_never_enters_prompts():
             for child in value.values(): yield from context_handles(child)
         elif isinstance(value, (list,tuple)):
             for child in value: yield from context_handles(child)
-    assert set(context_handles(schema)) == {('ctx.0',)}
+    assert 'ctx.0' not in json.dumps(schema)
 
 
 def test_context_lowering_roundtrip_fingerprint():
     registry = build_default_tool_registry()
     with planning_context(context()):
         candidate = parse_semantic_wire_v4(json.dumps(wire()), request(), registry)
-        plan = compile_semantic_plan(request(), candidate, registry, build_semantic_compiler_contract(registry))
+        plan = compile_semantic_plan(request(), candidate, registry)
     assert _decode_plan(plan.to_dict()) == plan
     refs = [a for a in plan.steps[0].arguments.values() if isinstance(a, PriorOutputRef)]
     assert len(refs) == 1 and refs[0].binding == binding()
@@ -97,7 +97,7 @@ def test_canonical_candidate_retains_exact_dynamic_member_after_context_reorder(
         analysis = analyze_candidate(request(), candidate, registry)
         canonical = candidate_from_record(candidate_record(_bind_candidate_history(analysis, registry, before)))
     with planning_context(after):
-        plan = compile_semantic_plan(request(), canonical, registry, build_semantic_compiler_contract(registry))
+        plan = compile_semantic_plan(request(), canonical, registry)
     assert plan.steps[0].arguments['input_path'] == PriorOutputRef(member, 'dataset_2_path')
 
     unavailable = replace(after, items=after.items[:1])
@@ -113,7 +113,7 @@ def test_unknown_and_incompatible_context_rejected(handle, target):
     registry = build_default_tool_registry()
     with planning_context(context()), pytest.raises(ValueError):
         candidate = parse_semantic_wire_v4(json.dumps(wire(handle,target)), request(), registry)
-        compile_semantic_plan(request(), candidate, registry, build_semantic_compiler_contract(registry))
+        compile_semantic_plan(request(), candidate, registry)
 
 
 def test_unoffered_or_injected_exact_identity_rejected():

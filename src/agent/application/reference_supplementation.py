@@ -60,7 +60,7 @@ def requirement(inputs, category):
         _fail('Choose peak_set or regulatory_regions; an uploaded matrix cannot establish curated-cCRE status.')
     species = asdict(validate_species(_serialize(inputs.get('species'))))
     assembly = inputs.get('assembly')
-    if type(assembly) is not str or not assembly.strip() or len(assembly) > 256:
+    if type(assembly) is not str or not assembly.strip():
         _fail('Declare the exact species and assembly before supplying its reference.')
     if not inputs.get('input_path'):
         _fail('Select the original scientific H5AD before requesting a genome reference.')
@@ -79,7 +79,7 @@ def validate_record(record):
               'session_id', 'origin_turn_id', 'source_record_sha256', 'scope', 'review'}
     if (record.input_type != 'regulatory_reference' or not isinstance(q, dict) or set(q) not in (fields, fields | {'genome_resource_id'})
             or q['scope'] not in ('session', 'deployment') or not isinstance(q['files'], list)
-            or not 3 <= len(q['files']) <= 12):
+            or len(q['files']) < 3):
         _fail('Invalid qualified reference registration.')
     if 'genome_resource_id' in q:
         from .local_resources import _identifier
@@ -417,7 +417,7 @@ def qualify(service, uploads, session_id, *, resource_id, expected_generation, o
             raise SessionConflictError('Reference qualification raced with another turn.')
         resources.validate_binding(binding)
         record = resources.register(registration_key, manifest, input_type='regulatory_reference',
-            label=(required['species']['scientific_name'] + ' ' + required['assembly'] + ' — qualified reference')[:160],
+            label=(required['species']['scientific_name'] + ' ' + required['assembly'] + ' — qualified reference'),
             attribution='M14 reference-owner qualification; private task resource; scientific declarations remain explicit.',
             reference_qualification=dict(requirement=required, reference_identity_sha256=reference.reference_identity_sha256,
                 ordered_feature_sha256=reference.features.ordered_feature_sha256, files=files,

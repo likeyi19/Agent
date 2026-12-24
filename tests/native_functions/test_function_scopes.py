@@ -6,7 +6,7 @@ from agent.application.turn_decisions import _ground_declaration, _scientific_ar
 from agent.application.dialogue_execution import _bind_arguments, _check_parameter_plan
 from agent.orchestration import build_default_tool_registry, AgentRequest, AgentPlan, PlanStep
 from agent.orchestration.semantic_wire_v4 import parse_semantic_wire_v4
-from agent.orchestration.semantic_compiler import compile_semantic_plan, build_semantic_compiler_contract
+from agent.orchestration.semantic_compiler import compile_semantic_plan
 
 
 def declarations(raw_output=False):
@@ -40,10 +40,10 @@ def test_scoped_native_sources_compile_with_exact_upstream_h5ad(tmp_path):
     registry=build_default_tool_registry();utterance,decl=declarations()
     inputs=_bind_arguments(registry,utterance,dict(input_path=str(tmp_path/'input.h5ad'),output_dir=str(tmp_path/'out')),decl)
     wire={'schema_version':4,'decision':{'kind':'plan','steps':[
-        dict(step_id='pca',tool='run_snapatac2',sources=[dict(target='function_name',kind='input',input='run_snapatac2__tl_spectral__function_name'),dict(target='kwargs',kind='input',input='run_snapatac2__tl_spectral__kwargs'),dict(target='dataset',kind='input',input='input_path')],control_dependencies=[]),
-        dict(step_id='graph',tool='run_snapatac2',sources=[dict(target='function_name',kind='input',input='run_snapatac2__pp_knn__function_name'),dict(target='kwargs',kind='input',input='run_snapatac2__pp_knn__kwargs'),dict(target='dataset',kind='step_port',step='pca',source_port='dataset')],control_dependencies=[])]}}
+        dict(step_id='pca',tool='run_snapatac2',sources=[dict(target='function_name',kind='input',input='tl.spectral'),dict(target='kwargs',kind='input',input='tl.spectral'),dict(target='dataset',kind='input',input='input_path')],control_dependencies=[]),
+        dict(step_id='graph',tool='run_snapatac2',sources=[dict(target='function_name',kind='input',input='pp.knn'),dict(target='kwargs',kind='input',input='pp.knn'),dict(target='dataset',kind='step_port',step='pca',source_port='dataset')],control_dependencies=[])]}}
     candidate=parse_semantic_wire_v4(json.dumps(wire),AgentRequest('test',utterance,inputs),registry)
-    plan=compile_semantic_plan(AgentRequest('test',utterance,inputs),candidate,registry,build_semantic_compiler_contract(registry))
+    plan=compile_semantic_plan(AgentRequest('test',utterance,inputs),candidate,registry)
     _check_parameter_plan(registry,plan,dict(inputs=inputs,arguments=[asdict(x) for x in decl]),())
     assert plan.steps[1].arguments['input_path'].step_id=='pca'
 
@@ -215,10 +215,10 @@ def test_task_function_choice_is_registry_owned_and_explicit_function_is_protect
     registry=build_default_tool_registry()
     candidate=SemanticPlanCandidate((SemanticPlanStep('pca','run_snapatac2',(SemanticRegisteredChoiceSource('function_name','tl.spectral'),)),))
     inputs=dict(input_path=str(tmp_path/'source.h5ad'),output_dir=str(tmp_path/'out'))
-    plan=compile_semantic_plan(AgentRequest('task','Use Scanpy for PCA',inputs),candidate,registry,build_semantic_compiler_contract(registry))
+    plan=compile_semantic_plan(AgentRequest('task','Use Scanpy for PCA',inputs),candidate,registry)
     assert plan.steps[0].arguments['function_name']=='tl.spectral'
     with pytest.raises(ValueError):
-        compile_semantic_plan(AgentRequest('task','Run neighbors',dict(inputs,function_name='pp.knn')),candidate,registry,build_semantic_compiler_contract(registry))
+        compile_semantic_plan(AgentRequest('task','Run neighbors',dict(inputs,function_name='pp.knn')),candidate,registry)
 
 
 def test_native_declarations_survive_persisted_record_and_reject_fanout():
@@ -267,8 +267,8 @@ def test_interactive_mixed_calls_bind_one_upload_and_accept_ordered_outputs(tmp_
                 return json.dumps(dict(turn_schema_version=1,decision=dict(kind='execute_plan',target='run_snapatac2',arguments=raw,roles=[dict(tool='run_snapatac2',port='dataset',source='source.0')])))
             if 'schema_version' in response_schema.get('properties',{}):
                 steps=[]
-                for step,fn,parent in [('pca','tl_spectral',None),('graph','pp_knn','pca')]:
-                    sources=[dict(target=k,kind='input',input='run_snapatac2__'+fn+'__'+k) for k in ('function_name','kwargs')]
+                for step,fn,parent in [('pca','tl.spectral',None),('graph','pp.knn','pca')]:
+                    sources=[dict(target=k,kind='input',input=fn) for k in ('function_name','kwargs')]
                     sources.append(dict(target='dataset',kind='input',input='input_path') if parent is None else dict(target='dataset',kind='step_port',step=parent,source_port='dataset'))
                     steps.append(dict(step_id=step,tool='run_snapatac2',sources=sources,control_dependencies=[]))
                 return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,retain=[],
@@ -356,7 +356,7 @@ def compile_scoped_functions(tmp_path, *, registered_choice=False, crossed=False
             sources.append(Input('kwargs','run_snapatac2__'+('pp_knn' if name=='umap' else fn)+'__kwargs'))
         steps.append(SemanticPlanStep(name,'run_snapatac2',tuple(sources)))
     return compile_semantic_plan(AgentRequest('task','PCA, graph, UMAP',inputs),SemanticPlanCandidate(tuple(steps)),
-        registry,build_semantic_compiler_contract(registry))
+        registry)
 
 
 @pytest.mark.parametrize('registered_choice',[False,True])
@@ -427,10 +427,12 @@ def test_shared_native_scope_guard_preserves_defaults_and_independent_explicit_v
     row=dict(tool='run_snapatac2',step_id='spectral',native_function='tl.spectral',argument='kwargs',value=dict(n_comps=8))
     # Controlled owner metadata from a real callable signature; no native science.
     from agent.tools.analysis.native_callable_worker import signature_metadata
-    from agent.tools.analysis.native_matrix import MatrixPackage
+    import sys
+    from agent.tools.analysis import native_matrix
     def umap(adata,n_comps=2):pass
-    monkeypatch.setattr(MatrixPackage,'parameter_metadata',lambda self,fn:signature_metadata(umap) if fn=='tl.umap' else {})
-    registry=build_default_tool_registry()
+    monkeypatch.setenv('AGENT_SNAPATAC2_PYTHON', sys.executable)
+    monkeypatch.setattr('agent.tools.analysis.native_callable.parameter_metadata',
+                        lambda package, fn: signature_metadata(umap) if fn == 'tl.umap' else {})
     native=registry.get('run_snapatac2').native_functions
     default=native.parameter_metadata('tl.umap')['n_comps']['default_when_omitted']
     assert default!=8
@@ -453,8 +455,8 @@ def test_shared_native_scope_guard_preserves_defaults_and_independent_explicit_v
     # The same member name in a different package grants no cross-package scope.
     check({**selected,'other':('run_scanpy',dict(function_name='pp.pca',kwargs=dict(n_comps=8)))})
 
-    monkeypatch.setattr(MatrixPackage,'parameter_metadata',lambda self,fn:{})
-    registry=build_default_tool_registry()
+    monkeypatch.setattr('agent.tools.analysis.native_callable.parameter_metadata', lambda *args: {})
+    assert 'n_comps' not in native.parameter_metadata('tl.umap')
     check(selected)
     with pytest.raises(IntentError):
         check({**selected,'umap':('run_snapatac2',dict(function_name='tl.umap',kwargs=dict(n_comps=default)))})
@@ -464,10 +466,14 @@ def test_scope_guard_respects_only_owner_registered_planned_group_bindings(monke
     """Symbolic guarantees only; fake accepted ancestor is never observed/admitted."""
     import sys
     from agent.tools.analysis import native_matrix
-    from agent.orchestration.native_parameters import assert_native_parameter_scopes
+    from agent.application.structured_parameters import assert_parameter_projection
+    def check_projection(steps, settings):
+        plan = AgentPlan('p', 'r', 'binding', tuple(replace(s, depends_on=tuple(
+            v.step_id for v in s.arguments.values() if isinstance(v, StepOutputRef))) for s in steps))
+        assert_parameter_projection(plan, settings, registry, {})
     from agent.schemas import StepOutputRef,PriorOutputRef,PriorOutputBinding
     monkeypatch.setenv('AGENT_SCANPY_PYTHON',sys.executable)
-    monkeypatch.setattr(native_matrix,'_installed_parameter_metadata',lambda *a:dict(groupby=dict(required=True,types=['str'])))
+    monkeypatch.setattr('agent.tools.analysis.native_callable.parameter_metadata',lambda *a:dict(groupby=dict(required=True,types=['str'])))
     registry=build_default_tool_registry()
     binding=PriorOutputBinding('unobserved','source','inspect_scATAC','dataset','raw_scatac_dataset.v1','a'*64,'b'*64,'c'*64,'accepted-file.v1')
     ancestor=PriorOutputRef(binding,'input_path')
@@ -476,10 +482,10 @@ def test_scope_guard_respects_only_owner_registered_planned_group_bindings(monke
     second=PlanStep('second','run_scanpy',dict(input_path=StepOutputRef('group','matrix_path'),function_name='tl.rank_genes_groups',kwargs=dict(groupby='generated')))
     row=dict(tool='run_scanpy',step_id='first',native_function='tl.rank_genes_groups',argument='kwargs',value=dict(groupby='explicit'))
     def check(p=producer,s=second,rows=(row,)):
-        assert_native_parameter_scopes((p,first,s),rows,registry,{})
+        check_projection((p,first,s),rows)
     check()
     retained=PlanStep('retained','run_scanpy',dict(input_path=StepOutputRef('group','matrix_path'),function_name='pp.log1p'))
-    assert_native_parameter_scopes((producer,retained,first,replace(second,arguments={**second.arguments,'input_path':StepOutputRef('retained','matrix_path')})),(row,),registry,{})
+    check_projection((producer,retained,first,replace(second,arguments={**second.arguments,'input_path':StepOutputRef('retained','matrix_path')})),(row,))
     for source in ('/existing-file.h5ad',ancestor):
         with pytest.raises(IntentError):check(s=replace(second,arguments={**second.arguments,'input_path':source}))
     with pytest.raises(IntentError):check(s=replace(second,arguments={**second.arguments,'kwargs':dict(groupby='wrong')}))

@@ -26,13 +26,13 @@ def tool_spec(owner):
         _planning_result, _tool_planning, _semantic_member as member, _semantic_request as request,
         _semantic_request_member as rm, _semantic_argument_port as scalar)
     from .native_delivery import delivery_spec
+    native = NativeFunctionCatalog(owner.package, owner.FUNCTIONS, parameter_metadata=owner.parameter_metadata, output_available=owner.output_available)
     required = dict(
         input_path=arg((str, Path), ('BAM, original fragments or native H5AD, as required by the selected function.' if owner.package == 'snapatac2' else
             'H5AD with exact cells/features, selected measurement and native layers or feature mask as required.'),
-            artifacts=(A.RAW_SCATAC, A.EPIZOO_EMBEDDING), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
+            artifacts=(A.RAW_SCATAC, A.EPIZOO_EMBEDDING, A.CELL_EMBEDDING), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
         output_dir=arg((str, Path), 'Managed native publication destination.'),
-        function_name=arg((str,), 'Explicit public ' + owner.package + ' function.', choices=tuple(owner.FUNCTIONS),
-            scientific_parameter=True, conversational_choice=True, planner_choice=True))
+        function_name=native.function_argument('Explicit public ' + owner.package + ' function.'))
     optional = dict(
         input_sha256=arg((str,), 'Captured exact source checksum.'),
         kwargs=arg((dict,), 'Native kwargs from grounded assignments or JSON; omit unrequested defaults.',
@@ -171,14 +171,13 @@ def tool_spec(owner):
             return base_scalar(key, **kw)
         functions={**dict.fromkeys(('root_cell','root_group','root_group_field'), ('tl.dpt',)),'qc_population':('pp.import_fragments','pp.filter_cells'),
                    'qc_thresholds':('pp.import_fragments','pp.filter_cells'), 'init_pos':('tl.umap',),
-                   'groups':('tl.paga',), 'minimum_cell_proportion':('pp.filter_genes',)}.get(key,tuple(owner.FUNCTIONS))
+                   'groups':('tl.paga',), 'minimum_cell_proportion':('pp.filter_genes',)}.get(key,tuple(native.functions))
         if key in TARGET_FIELDS or key in ('target_count_conflict', 'target_candidate_trial'):
             functions = tuple(function for package, function in TARGET_PARAMETERS if package == owner.package)
             if key.startswith('target_resolution_') or key == 'target_max_trials' or key == 'target_candidate_trial':
                 functions = tuple(function for function in functions if TARGET_PARAMETERS[owner.package, function] == 'resolution')
         return scalar_port(owner.TOOL,functions,key,**kw)
-    ports = [Consumer('dataset', (member('dataset', 'input_path'),), True,
-        request_sources=(request('input_path', rm('dataset', 'input_path')),),
+    ports = [Consumer.supplied('dataset', (member('dataset', 'input_path'),), True,
         accepted_upstream_types=('raw_scatac_dataset.v1', 'scatac_matrix_h5ad.v1', 'native_matrix_h5ad.v1', 'cell_embedding_h5ad.v1', 'hierarchical_annotation_h5ad.v1')
             + (('native_fragments_file.v1',) if owner.package == 'snapatac2' else ())),
         *(scalar(k, required=k in required) for k in (*required, *optional)
@@ -188,8 +187,7 @@ def tool_spec(owner):
         ports.append(Consumer('target_candidate', (member('path', CANDIDATE_SOURCE[0]), member('sha256', CANDIDATE_SOURCE[1])),
             False, accepted_upstream_types=(owner.CONTRACT,)))
     if owner.package == 'scanpy':
-        ports.append(Consumer('grouping', (member('dataset', 'grouping_path'),), False,
-            request_sources=(request('grouping_path', rm('dataset', 'grouping_path')),),
+        ports.append(Consumer.supplied('grouping', (member('dataset', 'grouping_path'),), False,
             accepted_upstream_types=('native_matrix_h5ad.v1',)))
     if owner.package == 'snapatac2':
         from .native_parameters import input_name
@@ -201,8 +199,7 @@ def tool_spec(owner):
                         rm('path', input_name(owner.TOOL, fn, path)), rm('sha256', input_name(owner.TOOL, fn, sha)))
                     for fn, applies in raw.APPLIES.items() if port in applies)))
     if owner.package == 'Signac':
-        ports.append(Consumer('second', (member('dataset', 'second_path'),), False,
-            request_sources=(request('second_path', rm('dataset', 'second_path')),),
+        ports.append(Consumer.supplied('second', (member('dataset', 'second_path'),), False,
             accepted_upstream_types=('raw_scatac_dataset.v1', 'scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1', 'native_matrix_h5ad.v1')))
     if owner.package == 'episcanpy':
         from .native_parameters import input_name
@@ -213,41 +210,11 @@ def tool_spec(owner):
                     rm('sha256', input_name(owner.TOOL, 'tl.geneactivity', 'gene_anno_sha256'))))))
     pub = owner.publication
     raw_guidance = (
-        'Native raw functions: pp.make_fragment_file consumes BAM and produces fragments. pp.import_fragments '
-        'directly consumes plain/gzip/zstd fragments plus chrom_sizes. For ordinary tasks bind the offered '
-        'function-scoped fragment_order input: unknown selects sorted_by_barcode=false and SnapATAC2 performs sorting. '
-        'Never ask the researcher for sorting flags or detect/sort order in Agent. '
-        'pp.make_fragment_file guarantees barcode-sorted output; its import may omit fragment_order and retain native true. '
-        'Chromap BED has no barcode-order guarantee. Explicit sorted_by_barcode kwargs take precedence. '
-        'For explicit native-function requests omit task-only fragment_order; omitted kwargs retain native defaults. '
-        'TBI is unused. No canonical fragment import or internal source profile is required. '
-        'metrics.tsse consumes native fragment H5AD and GTF/GFF gene_anno. pp.filter_cells is a separate native selection '
-        'with its own method. pp.make_peak_matrix requires one of its declared region inputs. '
-        'Its native default is paired-insertion. Research tasks may select the registered counting_strategy '
-        'choice for a scientifically justified downstream method, without inventing a user declaration. '
-        'Choose methods and compatible regions from the objective and available references, not integration order; '
-        'no annotation method or region vocabulary is mandatory. Explicit native calls retain omitted defaults, '
-        'and explicit user kwargs or counting choices prevail. Reuse accepted fragment storage when a later '
-        'matrix needs different counting; do not relabel or silently convert an existing measurement. '
-        'Population-scoped QC selection is determined by the selected scientific owner. Do not assume uncalled status. '
-        'Already called inputs retain established identities unless filtering is requested. '
-        'Barcode correction and a whitelist alone do not establish called-cell identities. '
-        'pp.call_cells is explicit native OrdMag, never an additional default before or after Otsu. '
-        'Omitted task selection on explicit native calls retains native import/filter defaults. '
-        'Never substitute old Agent TSS 4 or global fragment-body counting defaults. '
-        'A user request to retain low-depth/all barcodes may explicitly bind '
-        'min_num_fragments=0; do not lower thresholds just for a small dataset. Imported barcodes and later filtered '
-        'barcodes are distinct populations. '
-        'Processed compatible H5AD needs no raw reimport or cell calling. '
-        'Reuse accepted exact matrices/graphs across turns. '
-        'EpiZoo is a separate model-based embedding: consume its dataset port (embedding-only H5AD), '
-        'selecting use_rep=X_epizoo for representation consumers. Never reconstruct counts or apply '
-        'count-matrix reduction to an embedding-only H5AD. '
-        'Preserve supplied barcode/coordinate history and declared source/reference species/assembly. '
-        'Use optional native reference ports only for the function that consumes them. '
-        'pp.make_gene_matrix consumes native fragment-backed H5AD and compatible gene_anno GTF/GFF, '
-        'returning a new cell-by-gene/transcript H5AD; retain the accepted fragment source. '
-        'Explicit use_x=true aggregates the existing region values, not reconstructed fragments. '
+        'pp.make_fragment_file guarantees barcode order. Chromap BED does not. Unknown order needs native sorting. '
+        'Explicit native kwargs prevail. Barcode correction alone does not establish called cells. '
+        'Respect called populations and distinguish imported from filtered cells. pp.call_cells selects OrdMag. '
+        'pp.make_peak_matrix defaults to paired insertion. Use fragment storage for a different measurement. '
+        'pp.make_gene_matrix with use_x=true aggregates existing region values. Preserve declared assembly and source history. '
     ) if owner.package == 'snapatac2' else (
         'tl.geneactivity requires compatible GTF gene_anno and genomic peak coordinate var_names. '
         'Installed epiScanpy 0.4.0 parses underscore-delimited coordinates first, so chromosome names '
@@ -261,7 +228,22 @@ def tool_spec(owner):
     ) if owner.package == 'episcanpy' else 'No genome is required for these matrix functions. '
     notes = tuple(sentence + '.' for sentence in raw_guidance.strip().rstrip('.').split('. '))
     from agent.application.native_raw_handoff import prepare_operation
-    return ToolSpec(source_encodings={p.name:((('h5ad','bam','fragments') if owner.package=='snapatac2' else ('h5ad',)) if p.name in ('dataset','second') else {'chrom_sizes':('fai','chromosome_sizes_tsv'),'gene_anno':('gtf','gff'),'peaks':('bed',),'whitelist':('barcode_whitelist',)}[p.name]) for p in ports if p.name in ('dataset','second') or any(m.field_name in raw_fields for m in p.members)}, source_input_types={p.name: (('h5ad','bam','external_fragments') if owner.package=='snapatac2' and p.name=='dataset' else ('h5ad',) if p.name in ('dataset','second') else ('attachment','scientific_reference')) for p in ports if p.name in ('dataset','second') or any(m.field_name in raw_fields for m in p.members)}, preparation_owner=prepare_operation, native_functions=NativeFunctionCatalog(owner.package, tuple(owner.FUNCTIONS.items()), parameter_metadata=owner.parameter_metadata, output_available=owner.output_available),scientific_contract=owner.scientific_contract,name=owner.TOOL, function=owner.invoke, required_arguments=required, optional_arguments=optional,
+    formats = {'dataset': ('h5ad',)}
+    types = dict(formats)
+    if owner.package == 'snapatac2':
+        formats['dataset'] = ('h5ad', 'bam', 'fragments')
+        types['dataset'] = ('h5ad', 'bam', 'external_fragments')
+    reference_formats = dict(chrom_sizes=('fai', 'chromosome_sizes_tsv'), gene_anno=('gtf', 'gff'),
+                             peaks=('bed',), whitelist=('barcode_whitelist',))
+    for port in ports:
+        if port.name == 'second':
+            formats[port.name] = formats['dataset']
+            types[port.name] = ('h5ad',)
+        elif any(m.field_name in raw_fields for m in port.members):
+            formats[port.name] = reference_formats[port.name]
+            types[port.name] = ('attachment', 'scientific_reference')
+    return ToolSpec(source_encodings=formats, source_input_types=types,
+        preparation_owner=prepare_operation, native_functions=native,scientific_contract=owner.scientific_contract,name=owner.TOOL, function=owner.invoke, required_arguments=required, optional_arguments=optional,
         application_inputs=frozenset({*raw_fields, 'kwargs',
             *({'root_group', 'root_group_field'} if owner.package in ('scanpy', 'episcanpy') else set()),
             *({*CANDIDATE_SOURCE, 'target_candidate_trial'} if owner.package != 'Signac' else set()),
@@ -280,11 +262,7 @@ def tool_spec(owner):
             describe=pub.describe, publication_record=pub.publication_record, reuse_result=pub.reuse_result,
             proof_metadata=pub.proof_metadata, independent_active_publications=True),
         planning=_tool_planning(PlanningToolRole.OPERATION, owner.guidance,
-            'Invoke only the named supported native function with explicit kwargs unchanged and unspecified native defaults omitted. '
-            'Preserve source bytes, ordered axes and distinct result semantics. '
-            'Select native methods by scientific capabilities and researcher intent, with no package priority.',
-            'Use the exact representation key for compatible consumers, including X_epizoo. '
-            'Use compatible accepted prerequisite graphs when available. Do not add pp.neighbors when the selected input already carries a compatible graph and no graph change was requested.',
+            'Use the selected representation and reuse compatible graphs. An embedding alone supplies no counts.',
             *(('Scanpy pp.filter_genes with min_cells filters features by the number of observations with positive native X. '
                'For a minimum fraction of the selected observations use its minimum_cell_proportion request input. '
                'The default inplace call publishes the filtered dataset with its ordered feature identities.',
@@ -292,9 +270,9 @@ def tool_spec(owner):
                'For a PAGA figure select pl.paga on existing or newly computed tl.paga connectivity. Change the figure with pl.paga on accepted connectivity.',
                'For a requested PAGA-initialized UMAP choose registered init_pos=paga on Scanpy tl.umap. This selectable source is available even when no native kwargs were declared. Native PAGA plotting supplies missing positions. Prefer an input carrying both PAGA and the requested color field.')
               if owner.package == 'scanpy' else ()),
-            'Use only the documented automatic strategy for that operation. Do not plan candidate scans or invent numeric values.', *notes),
+            *notes),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports), producer_ports=(
-            Producer('matrix', owner.CONTRACT, (member('path', 'manifest_path'), member('sha256', 'manifest_sha256'))),
+            Producer('matrix', owner.CONTRACT, (member('path', 'manifest_path'), member('sha256', 'manifest_sha256')), companion='dataset'),
             Producer('dataset', 'native_matrix_h5ad.v1', (member('dataset','matrix_path'),member('sha256','matrix_sha256')), lineage_from_port='dataset'),
             *((Producer('fragments', 'native_fragments_file.v1', (member('dataset', 'fragments_path'),), lineage_from_port='dataset',
                         observation_sha256_field='fragments_sha256'),)

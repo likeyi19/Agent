@@ -23,10 +23,9 @@ from agent.orchestration.executor import PlanExecutor
 from agent.orchestration.planner import PlannerError
 from agent.orchestration.planning_model import classify_provider_exception
 from agent.orchestration.planning_scope import (
-    PlanningScope, capability_index, fingerprint,
+    PlanningScope, fingerprint,
 )
 from agent.orchestration.semantic_wire_v4 import parse_semantic_wire_v4
-from agent.orchestration.semantic_compiler import build_semantic_compiler_contract
 from agent.schemas import AgentRequest
 from agent.schemas.orchestration import _serialize
 from benchmarks.planner.benchmark import guarded_registry
@@ -247,23 +246,24 @@ def _planner_observations(recorder, request, registry, diagnostics=()):
             visible = PlanningScope(registry, recorder.scenario.fixed_capability_ids or None).visible_tool_names
             candidate = parse_semantic_wire_v4(response, request, registry, visible_tool_names=visible)
             bindings = {}
-            rules = build_semantic_compiler_contract(registry).request_bindings
             for step in candidate.steps:
+                tool = registry.get(step.tool_name)
+                rules = [(port.name, source.selector, member.input_name, field.field_name)
+                         for port in tool.input_ports.values() for source in port.request_sources
+                         for member in source.members for field in port.members if member.name == field.name]
                 for source in step.sources:
                     if not hasattr(source, 'input_name'): continue
-                    for rule in rules:
-                        if (rule.tool_name == step.tool_name and rule.target_port == source.target_port
-                                and rule.selector == source.input_name):
-                            bindings[step.tool_name + '.' + rule.argument_name] = rule.input_name
+                    for port, selector, name, argument in rules:
+                        if port == source.target_port and selector == source.input_name:
+                            bindings[step.tool_name + '.' + argument] = name
                 # Recover omitted unambiguous bindings from actual compiler output.
                 if recorder.compiled_plan is not None:
                     compiled = [s for s in recorder.compiled_plan.steps if s.step_id == step.step_id]
                     if len(compiled) == 1:
                         for argument, value in compiled[0].arguments.items():
                             key = step.tool_name + '.' + argument
-                            origins = {r.input_name for r in rules if r.tool_name == step.tool_name
-                                and r.argument_name == argument and r.input_name in request.inputs
-                                and request.inputs[r.input_name] == value}
+                            origins = {name for _, _, name, field in rules if field == argument
+                                       and name in request.inputs and request.inputs[name] == value}
                             if key not in bindings and len(origins) == 1: bindings[key] = origins.pop()
             row.update(contract_success=True, decision_kind='plan',
                        plan_tools=[step.tool_name for step in candidate.steps],
@@ -302,7 +302,7 @@ def run_attempt(scenario, candidate, *, model, attempt_id='attempt-1', registry=
         # Caller metadata may differ; scientific callables are always replaced.
         from agent.orchestration import ToolRegistry
         guarded = ToolRegistry(tuple(replace(registry.get(n), function=guard.function(n)) for n in registry.names()))
-    registry_id = PlanningScope(guarded, tuple(capability_index(guarded))).scope_fingerprint
+    registry_id = PlanningScope(guarded).scope_fingerprint
     recorder = RecordingModel(model, candidate, scenario, attempt_id, registry_id)
     result = dict(schema_version=1, scenario_id=scenario.scenario_id, attempt_id=attempt_id,
         surface=scenario.surface, candidate=candidate_identity(candidate), registry_fingerprint=registry_id,

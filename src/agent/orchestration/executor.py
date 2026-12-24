@@ -12,6 +12,7 @@ import math
 from time import perf_counter
 from typing import Callable, Mapping, Sequence, cast
 
+from agent.schemas.orchestration import argument_items
 from agent.schemas import (
     AgentError,
     AgentPlan,
@@ -403,7 +404,7 @@ class PlanExecutor:
                 )
             )
 
-            for argument_name, argument in step.arguments.items():
+            for argument_name, index, argument in argument_items(step.arguments):
                 if not isinstance(argument, StepOutputRef):
                     continue
                 producer = steps_by_id.get(argument.step_id)
@@ -422,6 +423,13 @@ class PlanExecutor:
                             argument.output_key
                             in producer_spec.result_contract.required_fields
                         )
+                        if reference_valid and index is not None:
+                            port = self._registry.get(step.tool_name).ordered_arguments[argument_name]
+                            reference_valid = bool(producer_spec.semantic_planning) and any(
+                                port.accepts_output(output)
+                                and any(member.name == port.members[0].name and member.field_name == argument.output_key
+                                        for member in output.members)
+                                for output in producer_spec.available_ports(producer.arguments))
                 if reference_valid:
                     checks.append(
                         VerificationCheck(
@@ -463,22 +471,21 @@ class PlanExecutor:
     ) -> dict[str, object]:
         resolved: dict[str, object] = {}
         prior_steps = {}
-        for argument_name, argument in step.arguments.items():
+        def resolve(argument_name, argument):
             from agent.schemas.prior_output import PriorOutputRef
             if isinstance(argument, PriorOutputRef):
                 from .prior_outputs import _resolve
                 try:
-                    resolved[argument_name] = _copy_json_value(
+                    value = _copy_json_value(
                         _resolve(argument, self._registry, prior_steps), argument_name)
                 except (ValueError, OSError, RuntimeError) as exc:
                     raise _ReferenceResolutionError("PRIOR_OUTPUT_INVALID", "Historical output changed.") from exc
                 trace.add(TraceEventType.STEP_EXECUTION, "Resolved exact accepted historical output.",
                           step_id=step.step_id, details={"argument_name": argument_name,
                           "prior_output": argument.to_dict()})
-                continue
+                return value
             if not isinstance(argument, StepOutputRef):
-                resolved[argument_name] = argument
-                continue
+                return argument
             if argument.step_id not in step.depends_on:
                 raise _ReferenceResolutionError(
                     "REFERENCE_DEPENDENCY_INVALID",
@@ -506,7 +513,6 @@ class PlanExecutor:
                     "REFERENCE_VALUE_INVALID",
                     f"Referenced output is not JSON-safe: {exc}",
                 ) from exc
-            resolved[argument_name] = resolved_value
             trace.add(
                 TraceEventType.STEP_EXECUTION,
                 "Resolved a direct upstream result reference.",
@@ -517,6 +523,12 @@ class PlanExecutor:
                     "output_key": argument.output_key,
                 },
             )
+            return resolved_value
+
+        ordered = self._registry.get(step.tool_name).ordered_arguments
+        for name, argument in step.arguments.items():
+            resolved[name] = ([resolve(name, item) for item in argument] if name in ordered
+                              else resolve(name, argument))
         try:
             validated = self._registry.validate_arguments(step.tool_name, resolved)
         except (UnknownToolError, ToolArgumentError) as exc:

@@ -202,7 +202,7 @@ def test_strict_manifest_loading(factory, mode):
         elif mode == 'nan': payload = payload.replace(b'"schema_version":2', b'"schema_version":NaN')
         elif mode == 'schema': payload = payload.replace(b'"schema_version":2', b'"schema_version":true')
         elif mode == 'utf16': payload = payload.decode().encode('utf-16')
-        else: payload = b' ' * (m.MAX_BYTES + 1)
+        else: payload = b' ' * (8 * 1024**2 + 1)
         path.write_bytes(payload); digest = sha(payload)
     with pytest.raises(m.FragmentsV2Error):
         m.load_fragments_manifest_v2(path, expected_sha256=digest)

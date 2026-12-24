@@ -475,7 +475,6 @@ def test_response_schema_is_strict_v3_tool_discriminated_and_registry_derived(
     assert "anyOf" not in schema
     assert set(schema["$defs"]) == {
         "i",
-        "in",
         "r",
         "ir",
         "b",
@@ -494,7 +493,7 @@ def test_response_schema_is_strict_v3_tool_discriminated_and_registry_derived(
     step_union = schema["properties"]["steps"]["items"]
     assert set(step_union) == {"anyOf"}
     branches = step_union["anyOf"]
-    visible = tuple(n for n in registry.names() if registry.get(n).planning is not None)
+    visible = registry.planning_names
     assert len(branches) == len(visible)
     by_tool = {
         branch["properties"]["tool_name"]["enum"][0]: branch
@@ -522,23 +521,10 @@ def test_response_schema_is_strict_v3_tool_discriminated_and_registry_derived(
 
     inspect_arguments = by_tool["inspect_scATAC"]["properties"]["arguments"]
     assert set(inspect_arguments["properties"]) == {"path"}
-    embed_arguments = by_tool["epizoo_embed_cells"]["properties"]["arguments"]
-    assert "path" not in embed_arguments["properties"]
-    assert set(embed_arguments["properties"]) == {
-        "input_path",
-        "output_dir",
-        "species",
-        "checkpoint_path",
-        "expected_resource_identity",
-        "assembly",
-        "matrix_semantics",
-        "target_model_manifest_path",
-        "target_model_manifest_sha256",
-        "target_model_source_run_id",
-        "target_model_source_step_id",
-        "device",
-        "overwrite",
-    }
+    embed_arguments = by_tool['train_rdi_model']['properties']['arguments']
+    assert {'input_path', 'method', 'batch_size', 'resume_checkpoint', 'weights_path'} <= set(
+        embed_arguments['properties'])
+    assert 'path' not in embed_arguments['properties']
 
     required_binding = schema["$defs"]["ir"]
     input_ref, output_ref = required_binding["anyOf"]
@@ -558,7 +544,7 @@ def test_response_schema_is_strict_v3_tool_discriminated_and_registry_derived(
         "ref_output_key",
     }
     assert ref_variant["properties"]["binding_type"]["enum"] == ("ref",)
-    optional_schema = embed_arguments["properties"]["checkpoint_path"]
+    optional_schema = embed_arguments["properties"]["resume_checkpoint"]
     assert optional_schema == {"$ref": "#/$defs/b"}
     assert schema["$defs"]["b"]["anyOf"] == (
         {"$ref": "#/$defs/i"},
@@ -605,7 +591,7 @@ def test_response_schema_is_strict_v3_tool_discriminated_and_registry_derived(
 
 def test_input_only_and_composable_binding_defs_preserve_requiredness() -> None:
     source = build_default_tool_registry()
-    embed = source.get("epizoo_embed_cells")
+    embed = source.get("train_rdi_model")
     required = dict(embed.required_arguments)
     optional = dict(embed.optional_arguments)
     required["species"] = replace(
@@ -638,7 +624,7 @@ def test_input_only_and_composable_binding_defs_preserve_requiredness() -> None:
     assert arguments["species"] == {"$ref": "#/$defs/i"}
     assert arguments["input_path"] == {"$ref": "#/$defs/ir"}
     assert arguments["device"] == {"$ref": "#/$defs/in"}
-    assert arguments["checkpoint_path"] == {
+    assert arguments["resume_checkpoint"] == {
         "$ref": "#/$defs/b"
     }
     assert schema["$defs"]["in"]["anyOf"] == (
@@ -648,7 +634,7 @@ def test_input_only_and_composable_binding_defs_preserve_requiredness() -> None:
     assert "literal" not in json.dumps(schema, sort_keys=True)
 
 
-def test_full_catalog_schema_and_prompt_have_deterministic_size_headroom() -> None:
+def test_full_catalog_schema_and_prompt_are_deterministic_and_complete() -> None:
     registry = build_default_tool_registry()
     request = AgentRequest(
         "size-regression",
@@ -687,16 +673,12 @@ def test_full_catalog_schema_and_prompt_have_deterministic_size_headroom() -> No
 
     assert schema == repeated_schema
     assert _catalog_fingerprint(registry) == catalog_fingerprint
-    # Current native catalogs include function-scoped parameters for all packages.
-    # Bound the complete v3 transport without truncating scientific metadata.
-    assert len(serialized_schema.encode("utf-8")) <= 32_000
-    assert len(prompt.encode("utf-8")) <= 100_000
-    assert len(serialized_schema.encode("utf-8")) + len(
-        prompt.encode("utf-8")
-    ) <= 132_000
-    assert count_key(schema, "anyOf") <= 5
-    assert count_objects(schema) <= 2 * len(registry.names()) + 3
-    assert count_key(schema, "$ref") >= 80
+    assert json.loads(serialized_schema)["$defs"]
+    assert json.loads(prompt)["tools"].keys() == set(registry.planning_names)
+    assert count_objects(schema) >= len(registry.planning_names)
+    assert count_key(schema, "$ref") >= len(registry.planning_names)
+    assert prompt == _build_prompt(request, registry)
+    assert 'catalog_format' not in json.loads(prompt)
 
 
 @pytest.mark.parametrize(
@@ -727,9 +709,8 @@ def test_every_request_exposes_the_same_complete_tool_catalog(
         for branch in schema["properties"]["steps"]["items"]["anyOf"]
     )
 
-    from catalog_expansion import expand_catalog
-    assert set(expand_catalog(prompt_payload)) == set(registry.names()) - {"invoke_native_function"}
-    assert schema_tools == tuple(n for n in registry.names() if n != "invoke_native_function")
+    assert set(prompt_payload["tools"]) == set(registry.planning_names)
+    assert schema_tools == registry.planning_names
 
 
 def test_prompt_catalog_is_sanitized_and_input_values_are_not_disclosed(
@@ -746,15 +727,9 @@ def test_prompt_catalog_is_sanitized_and_input_values_are_not_disclosed(
         "input_path",
         "species",
     ]
-    from catalog_expansion import expand_catalog
-    assert set(expand_catalog(payload)) == set(registry.names()) - {"invoke_native_function"}
-    from catalog_expansion import expand_catalog
-    payload["tools"] = expand_catalog(payload)
-    species = payload["tools"]["epizoo_embed_cells"][2]["species"]
-    assert species[2]["c"] == [
-        "human",
-        "mouse",
-    ]
+    assert set(payload["tools"]) == set(registry.planning_names)
+    method = payload['tools']['train_rdi_model']['arguments']['method']
+    assert method['choices'] == list(registry.get('train_rdi_model').required_arguments['method'].choices)
     serialized_catalog = json.dumps(payload["tools"])
     assert "<function " not in serialized_catalog
     assert "exception_classifier" not in serialized_catalog
@@ -817,7 +792,7 @@ def test_unknown_step_field_is_rejected(registry) -> None:
     assert raised.value.code == "PLANNER_OUTPUT_INVALID"
 
 
-@pytest.mark.parametrize("description", ["", "x" * 2049])
+@pytest.mark.parametrize("description", ["", "   "])
 def test_invalid_step_description_is_rejected(registry, description) -> None:
     planner, _ = _planner(
         _plan_response(_inspect_step(description=description))
@@ -1106,33 +1081,10 @@ def test_provider_exception_is_sanitized_and_classified(registry) -> None:
     assert "raw response" not in str(raised.value)
 
 
-def test_oversized_response_is_rejected(registry) -> None:
-    response = json.dumps(
-        {
-            "schema_version": 3,
-            "status": "unsupported",
-            "steps": [],
-            "reason": "x" * 70_000,
-        }
-    )
-    planner, _ = _planner(response)
-
-    with pytest.raises(PlannerError, match="byte limit") as raised:
-        planner.plan(_request(), registry)
-
-    assert raised.value.code == "PLANNER_OUTPUT_INVALID"
-
-
-def test_excessive_step_count_is_rejected(registry) -> None:
-    steps = tuple(
-        _inspect_step(step_id=f"inspect-{index}") for index in range(17)
-    )
+def test_cli_accepts_variable_length_plans(registry):
+    steps = tuple(_inspect_step(step_id=f"inspect-{index}") for index in range(37))
     planner, _ = _planner(_plan_response(*steps))
-
-    with pytest.raises(PlannerError, match="step limit") as raised:
-        planner.plan(_request(), registry)
-
-    assert raised.value.code == "PLANNER_OUTPUT_INVALID"
+    assert len(planner.plan(_request(), registry).steps) == len(steps)
 
 
 def test_planner_never_invokes_registered_callables(registry) -> None:

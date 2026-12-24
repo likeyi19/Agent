@@ -69,7 +69,6 @@ BARCODE_CHOICES = (
 
 def barcode_offers(arguments, context):
     """Offer a read-group tag when the captured BAM declares and uses it."""
-    from itertools import islice
     from agent.application.source_observations import identity_source
 
     source = identity_source(arguments.get('input_path'), context.selected, context.registry)
@@ -81,7 +80,7 @@ def barcode_offers(arguments, context):
         with pysam.AlignmentFile(str(source), 'rb', check_sq=False) as bam:
             groups = {row['ID'] for row in bam.header.to_dict().get('RG', ()) if 'ID' in row}
             if groups:
-                for read in islice(bam.fetch(until_eof=True), 32):
+                for read in bam.fetch(until_eof=True):
                     tag = read.get_tag('RG') if read.has_tag('RG') else None
                     if isinstance(tag, str) and tag in groups:
                         return (dict(handle='native-parameter.barcode_tag.RG',
@@ -97,8 +96,7 @@ def parameter_metadata(function, metadata):
     result=dict(metadata)
     for condition in scientific_contract({'function_name':function}).parameters.get('conditions',()):
         for member in condition['members']:
-            result[member]=dict(result.get(member,{}),types=['str','NoneType'],
-                required=False,default_when_omitted=None,conditional=condition)
+            result[member] = dict(result.get(member, {'types': ['str'], 'signature_unavailable': True}), conditional=condition)
     return result
 
 
@@ -473,7 +471,8 @@ def execute(owner, args, execution_identity):
         before = None if name in ('pp.make_fragment_file', 'pp.import_fragments') else axes(args['input_path'])
         adapted, encoding = (adapt_gene_matrix_counts(args['input_path'], stage)
                              if name == 'pp.make_gene_matrix' and kwargs.get('use_x') else (None, None))
-        receipt = owner.native(args, stage, None, raw_input=adapted) if adapted else owner.native(args, stage, None)
+        call = dict(args, kwargs=kwargs)
+        receipt = owner.native(call, stage, None, raw_input=adapted) if adapted else owner.native(call, stage, None)
         if encoding is not None:
             receipt['gene_activity_count_encoding'] = encoding
         is_bam = name == 'pp.make_fragment_file'

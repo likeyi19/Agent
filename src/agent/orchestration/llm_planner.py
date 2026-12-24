@@ -5,10 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from enum import Enum
 import hashlib
-import inspect
 import json
-import math
-from pathlib import Path
 import re
 from typing import Callable, Mapping, Protocol
 
@@ -42,17 +39,12 @@ from .planning_recovery import (
     PlanningSleeper,
     RecoveredPlanningAttempt,
 )
-from .registry import MAX_PLANNING_IDENTIFIER_LENGTH, ArgumentSpec, ResultFieldPlanningSemantics, ToolRegistry
+from .registry import ArgumentSpec, ToolRegistry
+from agent.schemas.orchestration import _serialize
 from .planning_scope import PlanningScope, fingerprint
 
 
 _SCHEMA_VERSION = 3
-_MAX_RESPONSE_BYTES = 64 * 1024
-_MAX_RESPONSE_DEPTH = 10
-_MAX_RESPONSE_NODES = 4096
-_MAX_STEPS = 16
-_MAX_DESCRIPTION_LENGTH = 2048
-_MAX_REASON_LENGTH = 2048
 _MAX_MODEL_ID_LENGTH = 256
 _FACTORY_CONFIGURATION_CODES = frozenset(
     {
@@ -297,7 +289,7 @@ def _response_schema(
     registry: ToolRegistry,
     request: AgentRequest,
 ) -> Mapping[str, JsonValue]:
-    tool_names = tuple(name for name in registry.names() if registry.get(name).planning is not None)
+    tool_names = registry.planning_names
     if not tool_names:
         raise PlannerError(
             "PLANNER_CATALOG_INVALID",
@@ -343,232 +335,47 @@ def _response_schema(
     return schema
 
 
-def _python_type_to_json_type(value_type: type) -> str:
-    if value_type is str or issubclass(value_type, Path):
-        return "string"
-    if value_type is bool:
-        return "boolean"
-    if value_type is int:
-        return "integer"
-    if value_type is float:
-        return "number"
-    if value_type in {list, tuple}:
-        return "array"
-    if value_type is dict:
-        return "object"
-    if value_type is type(None):
-        return "null"
-    return "unknown"
-
-
-def _catalog_choice(value: object) -> JsonValue:
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
-    if isinstance(value, float) and math.isfinite(value):
-        return value
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, (list, tuple)):
-        return tuple(_catalog_choice(item) for item in value)
-    if isinstance(value, Mapping):
-        if not all(isinstance(key, str) for key in value):
-            raise PlannerError(
-                "PLANNER_CATALOG_INVALID",
-                "A registered tool mapping cannot be represented safely for planning.",
-                category=ErrorCategory.INTERNAL_AGENT_ERROR,
-            )
-        return {
-            key: _catalog_choice(value[key])
-            for key in sorted(value)
-        }
-    raise PlannerError(
-        "PLANNER_CATALOG_INVALID",
-        "A registered tool choice cannot be represented safely for planning.",
-        category=ErrorCategory.INTERNAL_AGENT_ERROR,
-    )
-
-
-def _argument_catalog(
-    spec: ArgumentSpec,
-) -> Mapping[str, JsonValue]:
-    metadata: dict[str, JsonValue] = {
-        "json_types": tuple(
-            dict.fromkeys(
-                _python_type_to_json_type(value_type)
-                for value_type in spec.accepted_types
-            )
-        ),
-        "allows_step_output_ref": spec.allow_step_output_ref,
-    }
-    planning = spec.planning
-    if planning is not None:
-        metadata.update(
-            {
-                "description": planning.description,
-                "source_eligibility": planning.source_eligibility.value,
-                "accepted_artifact_kinds": tuple(
-                    kind.value for kind in planning.accepted_artifact_kinds
-                ),
-                "scientific_parameter": planning.scientific_parameter,
-            }
-        )
-        if planning.provenance_role is not None:
-            metadata["provenance_role"] = planning.provenance_role.value
-        if planning.conditional_note is not None:
-            metadata["conditional_note"] = planning.conditional_note
-    if spec.choices:
-        metadata["choices"] = tuple(_catalog_choice(value) for value in spec.choices)
-    if (
-        planning is not None
-        and planning.default_when_omitted is not inspect.Parameter.empty
-    ):
-        default_when_omitted = planning.default_when_omitted
-        metadata["default_when_omitted"] = (
-            "registered_tool_default"
-            if default_when_omitted is not None
-            and any(issubclass(value_type, Path) for value_type in spec.accepted_types)
-            else _catalog_choice(default_when_omitted)
-        )
-    return metadata
-
-
-def _result_field_catalog(
-    accepted_types: tuple[type, ...],
-    planning: ResultFieldPlanningSemantics | None,
-) -> Mapping[str, JsonValue]:
-    metadata: dict[str, JsonValue] = {
-        "json_types": tuple(
-            dict.fromkeys(
-                _python_type_to_json_type(value_type)
-                for value_type in accepted_types
-            )
-        ),
-        "downstream_bindable": False,
-    }
-    if planning is not None:
-        metadata["description"] = planning.description
-        metadata["downstream_bindable"] = planning.downstream_bindable
-        if planning.artifact_kind is not None:
-            metadata["artifact_kind"] = planning.artifact_kind.value
-        if planning.provenance_role is not None:
-            metadata["provenance_role"] = planning.provenance_role.value
-    return metadata
-
-
-def _sanitized_catalog(registry: ToolRegistry) -> tuple[Mapping[str, JsonValue], ...]:
-    tools: list[Mapping[str, JsonValue]] = []
-    for tool_name in registry.names():
-        spec = registry.get(tool_name)
+def _execution_fields(tool):
+    """Wire v3 selects executable field names. Reuse the registered science."""
+    from .semantic_prompt import parameter_description
+    arguments, results = {}, {}
+    for name, spec in (*tool.required_arguments.items(), *tool.optional_arguments.items()):
         planning = spec.planning
-        if planning is None:
-            continue
-        tools.append(
-            {
-                "name": spec.name,
-                "planning_role": planning.role.value,
-                "description": planning.description,
-                "required_arguments": {
-                    name: _argument_catalog(argument_spec)
-                    for name, argument_spec in sorted(spec.required_arguments.items())
-                },
-                "optional_arguments": {
-                    name: _argument_catalog(argument_spec)
-                    for name, argument_spec in sorted(spec.optional_arguments.items())
-                },
-                "result_fields": {
-                    name: _result_field_catalog(
-                        accepted_types,
-                        spec.result_contract.planning_fields.get(name),
-                    )
-                    for name, accepted_types in sorted(
-                        spec.result_contract.required_fields.items()
-                    )
-                },
-                "conditional_notes": planning.conditional_notes,
-            }
-        )
-    return tuple(tools)
+        row = parameter_description(tool, name, spec)
+        if spec.choices:
+            row['choices'] = spec.choices
+        if planning.accepted_artifact_kinds:
+            row['accepts'] = tuple(k.value for k in planning.accepted_artifact_kinds)
+        if planning.provenance_role:
+            row['role'] = planning.provenance_role.value
+        if planning.scientific_parameter:
+            row['scientific_parameter'] = True
+        if spec.allow_step_output_ref:
+            row['source'] = planning.source_eligibility.value
+        arguments[name] = row
+    for name, result in tool.result_contract.planning_fields.items():
+        if result.downstream_bindable:
+            row = dict(description=result.description)
+            if result.artifact_kind:
+                row['type'] = result.artifact_kind.value
+            if result.provenance_role:
+                row['role'] = result.provenance_role.value
+            results[name] = row
+    return dict(purpose=tool.planning.description, arguments=arguments,
+                results=results, conditions=tool.planning.conditional_notes)
 
 
 def _catalog_fingerprint(registry: ToolRegistry) -> str:
-    encoded = json.dumps(
-        _sanitized_catalog(registry),
-        ensure_ascii=False,
-        allow_nan=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    return registry.execution_fingerprint
 
 
-def _prompt_catalog(registry: ToolRegistry) -> Mapping[str, JsonValue]:
-    """Keep scientific semantics while omitting syntax duplicated by the schema."""
-
-    source_codes = {
-        "request_input_only": "i",
-        "request_input_or_upstream_result": "ir",
-        "upstream_result_only": "r",
-    }
-    tools: dict[str, JsonValue] = {}
-    for tool in _sanitized_catalog(registry):
-        arguments: dict[str, JsonValue] = {}
-        for section_name in ("required_arguments", "optional_arguments"):
-            section = tool[section_name]
-            assert isinstance(section, Mapping)
-            for name, raw_metadata in section.items():
-                assert isinstance(name, str) and isinstance(raw_metadata, Mapping)
-                source = raw_metadata.get(
-                    "source_eligibility",
-                    "request_input_or_upstream_result"
-                    if raw_metadata.get("allows_step_output_ref") is True
-                    else "request_input_only",
-                )
-                assert isinstance(source, str) and source in source_codes
-                options: dict[str, JsonValue] = {}
-                optional_fields = {
-                    "accepted_artifact_kinds": "a",
-                    "provenance_role": "p",
-                    "conditional_note": "n",
-                    "choices": "c",
-                    "default_when_omitted": "d",
-                }
-                for source_name, compact_name in optional_fields.items():
-                    value = raw_metadata.get(source_name)
-                    if value not in (None, (), False):
-                        options[compact_name] = value
-                if raw_metadata.get("scientific_parameter") is True:
-                    options["s"] = True
-                arguments[name] = (
-                    raw_metadata.get(
-                        "description", "Registered tool argument."
-                    ),
-                    source_codes[source],
-                    options,
-                )
-
-        raw_results = tool["result_fields"]
-        assert isinstance(raw_results, Mapping)
-        result_semantics: dict[str, JsonValue] = {}
-        for name, raw_metadata in raw_results.items():
-            assert isinstance(name, str) and isinstance(raw_metadata, Mapping)
-            if "description" in raw_metadata:
-                result_semantics[name] = (
-                    raw_metadata["description"],
-                    raw_metadata.get("artifact_kind"),
-                    raw_metadata.get("provenance_role"),
-                    raw_metadata.get("downstream_bindable") is True,
-                )
-
-        name = tool["name"]
-        assert isinstance(name, str)
-        tools[name] = (
-            tool["planning_role"],
-            tool["description"],
-            arguments,
-            result_semantics,
-            tool["conditional_notes"],
-        )
-    return tools
+def _execution_view(registry, request):
+    for name, item in registry.execution_fields.items():
+        tool = registry.get(name)
+        # Null is already required by v3 for unbound optional fields.
+        yield name, dict(purpose=item['purpose'], conditions=item['conditions'], results=item['results'],
+            arguments={k: row for k, row in item['arguments'].items()
+                       if k in tool.required_arguments or k in request.inputs or row.get('source') in ('request_input_or_upstream_result', 'upstream_result_only')})
 
 
 def _build_prompt(
@@ -581,6 +388,7 @@ def _build_prompt(
     prompt_payload = {
         "planning_catalog_semantic_version": 1,
         "instructions": (
+            "Only listed results allow downstream references. Use null for omitted optional fields. "
             "Return one complete JSON decision matching the schema; select only "
             "needed registered tools.",
             "Bind executable values only from semantically matching named request "
@@ -602,31 +410,7 @@ def _build_prompt(
             "prompt": request.prompt,
             "available_input_names": tuple(sorted(request.inputs)),
         },
-        "catalog_format": {
-            "tool": (
-                "role",
-                "meaning",
-                "arguments",
-                "bindable_results",
-                "notes",
-            ),
-            "argument": ("meaning", "source", "options"),
-            "result": ("meaning", "artifact", "provenance", "bindable"),
-            "source": {
-                "i": "request_input_only",
-                "ir": "request_input_or_upstream_result",
-                "r": "upstream_result_only",
-            },
-            "options": {
-                "a": "accepted_artifact_kinds",
-                "p": "provenance_role",
-                "n": "conditional_note",
-                "c": "choices",
-                "d": "default_when_omitted",
-                "s": "scientific_parameter",
-            },
-        },
-        "tools": _prompt_catalog(registry),
+        "tools": _serialize(dict(_execution_view(registry, request))),
     }
     if repair_context is not None:
         prompt_payload["repair"] = {
@@ -653,31 +437,6 @@ def _build_prompt(
             ),
             "diagnostic": failover_context.to_prompt_dict(),
         }
-    # Deduplicate exact repeated meanings, preserving every semantic value.
-    # References occur only in documented meaning slots, never scientific inputs.
-    from collections import Counter
-    meanings = Counter()
-    for tool in prompt_payload['tools'].values():
-        for section in (tool[2],tool[3]):
-            for metadata in section.values(): meanings[metadata[0]]+=1
-    repeated = sorted(text for text,n in meanings.items() if n>1 and len(text)>40)
-    if repeated:
-        aliases={text:i for i,text in enumerate(repeated)}
-        prompt_payload['meanings']=repeated
-        prompt_payload['catalog_format']['meaning_reference']='A meaning object {m: i} expands to the exact text in meanings[i].'
-        for tool in prompt_payload['tools'].values():
-            for section in (tool[2],tool[3]):
-                for name,metadata in tuple(section.items()):
-                    if metadata[0] in aliases:
-                        section[name]=({'m':aliases[metadata[0]]},*metadata[1:])
-    from ._catalog_compaction import share_catalog_values
-    prompt_payload['tools'], shared, names, marker = share_catalog_values(prompt_payload['tools'])
-    prompt_payload['catalog_values'] = shared
-    prompt_payload['catalog_keys'] = names
-    prompt_payload['catalog_ref_key'] = marker
-    prompt_payload['catalog_format']['catalog_reference'] = '{<catalog_ref_key>:i}=catalog_values[i]; catalog_keys maps keys to original names.'
-    from ._catalog_compaction import share_catalog_text
-    share_catalog_text(prompt_payload)
     return json.dumps(
         prompt_payload,
         ensure_ascii=False,
@@ -721,8 +480,6 @@ def _invalid_output(
 
 def _parse_json_response(
     response: object,
-    *,
-    tree_limit_stage: PlanningDiagnosticStage | None = None,
 ) -> dict[str, object]:
     if not isinstance(response, str):
         raise _invalid_output(
@@ -731,19 +488,13 @@ def _parse_json_response(
             reason_code="response_not_text",
         )
     try:
-        response_size = len(response.encode("utf-8"))
+        response.encode("utf-8")
     except UnicodeEncodeError as exc:
         raise _invalid_output(
             "Planning model response contains invalid Unicode text.",
             stage=PlanningDiagnosticStage.PARSE,
             reason_code="response_unicode_invalid",
         ) from exc
-    if response_size > _MAX_RESPONSE_BYTES:
-        raise _invalid_output(
-            f"Planning model response exceeds the {_MAX_RESPONSE_BYTES}-byte limit.",
-            stage=PlanningDiagnosticStage.PARSE,
-            reason_code="response_too_large",
-        )
     try:
         parsed = json.loads(
             response,
@@ -762,60 +513,7 @@ def _parse_json_response(
             stage=PlanningDiagnosticStage.SCHEMA,
             reason_code="root_not_object",
         )
-    _validate_tree_limits(parsed, stage=tree_limit_stage)
     return parsed
-
-
-def _validate_tree_limits(
-    value: object,
-    *,
-    stage: PlanningDiagnosticStage | None = None,
-) -> None:
-    node_count = 0
-
-    def visit(nested: object, depth: int) -> None:
-        nonlocal node_count
-        node_count += 1
-        if node_count > _MAX_RESPONSE_NODES:
-            raise _invalid_output(
-                "Planning model response contains too many values.",
-                stage=stage,
-                reason_code=(
-                    "response_node_limit_exceeded" if stage is not None else None
-                ),
-            )
-        if depth > _MAX_RESPONSE_DEPTH:
-            raise _invalid_output(
-                "Planning model response is nested too deeply.",
-                stage=stage,
-                reason_code=(
-                    "response_depth_limit_exceeded" if stage is not None else None
-                ),
-            )
-        if isinstance(nested, dict):
-            for key, child in nested.items():
-                if len(key) > _MAX_DESCRIPTION_LENGTH:
-                    raise _invalid_output(
-                        "Planning model response contains an oversized key.",
-                        stage=stage,
-                        reason_code=(
-                            "response_key_too_large" if stage is not None else None
-                        ),
-                    )
-                visit(child, depth + 1)
-        elif isinstance(nested, list):
-            for child in nested:
-                visit(child, depth + 1)
-        elif isinstance(nested, str) and len(nested) > _MAX_RESPONSE_BYTES:
-            raise _invalid_output(
-                "Planning model response contains an oversized string.",
-                stage=stage,
-                reason_code=(
-                    "response_string_too_large" if stage is not None else None
-                ),
-            )
-
-    visit(value, 0)
 
 
 def _require_fields(
@@ -834,20 +532,15 @@ def _require_fields(
         raise _invalid_output(f"{context} contains unknown fields: {unknown}.")
 
 
-def _bounded_string(
+def _nonempty_string(
     value: object,
     *,
     field_name: str,
-    maximum: int = MAX_PLANNING_IDENTIFIER_LENGTH,
     code: str = "PLANNER_OUTPUT_INVALID",
 ) -> str:
     if not isinstance(value, str) or not value.strip():
         raise _invalid_output(
             f"{field_name} must be a non-empty string.", code=code
-        )
-    if len(value) > maximum:
-        raise _invalid_output(
-            f"{field_name} exceeds the {maximum}-character limit.", code=code
         )
     return value
 
@@ -881,7 +574,7 @@ def _parse_argument_binding(
                 reason_code="input_binding_fields_invalid",
                 diagnostic_fields=diagnostic_fields,
             )
-        input_name = _bounded_string(
+        input_name = _nonempty_string(
             binding["input_name"],
             field_name=f"{context}.input_name",
             code="PLANNER_BINDING_INVALID",
@@ -916,12 +609,12 @@ def _parse_argument_binding(
                 diagnostic_fields=diagnostic_fields,
             )
         return argument_name, StepOutputRef(
-            step_id=_bounded_string(
+            step_id=_nonempty_string(
                 binding["ref_step_id"],
                 field_name=f"{context}.ref_step_id",
                 code="PLANNER_BINDING_INVALID",
             ),
-            output_key=_bounded_string(
+            output_key=_nonempty_string(
                 binding["ref_output_key"],
                 field_name=f"{context}.ref_output_key",
                 code="PLANNER_BINDING_INVALID",
@@ -944,11 +637,6 @@ def _parse_plan_steps(
         raise _invalid_output("Plan response `steps` must be an array.")
     if not raw_steps:
         raise _invalid_output("Plan response must contain at least one step.")
-    if len(raw_steps) > _MAX_STEPS:
-        raise _invalid_output(
-            f"Plan response exceeds the {_MAX_STEPS}-step limit."
-        )
-
     steps: list[PlanStep] = []
     for index, raw_step in enumerate(raw_steps):
         context = f"Plan step {index}"
@@ -967,8 +655,8 @@ def _parse_plan_steps(
             ),
             context=context,
         )
-        step_id = _bounded_string(raw_step["step_id"], field_name=f"{context}.step_id")
-        tool_name = _bounded_string(
+        step_id = _nonempty_string(raw_step["step_id"], field_name=f"{context}.step_id")
+        tool_name = _nonempty_string(
             raw_step["tool_name"], field_name=f"{context}.tool_name"
         )
         if not registry.contains(tool_name) or registry.get(tool_name).planning is None:
@@ -1055,10 +743,8 @@ def _parse_plan_steps(
         raw_dependencies = raw_step["depends_on"]
         if not isinstance(raw_dependencies, list):
             raise _invalid_output(f"{context}.depends_on must be an array.")
-        if len(raw_dependencies) > _MAX_STEPS:
-            raise _invalid_output(f"{context}.depends_on contains too many entries.")
         dependencies = tuple(
-            _bounded_string(
+            _nonempty_string(
                 dependency, field_name=f"{context}.depends_on[{dependency_index}]"
             )
             for dependency_index, dependency in enumerate(raw_dependencies)
@@ -1066,10 +752,9 @@ def _parse_plan_steps(
 
         description = raw_step["description"]
         if description is not None:
-            description = _bounded_string(
+            description = _nonempty_string(
                 description,
                 field_name=f"{context}.description",
-                maximum=_MAX_DESCRIPTION_LENGTH,
             )
         try:
             steps.append(
@@ -1111,10 +796,9 @@ def _parse_response(
     if status == "unsupported":
         if payload["steps"] != []:
             raise _invalid_output("Unsupported response must contain empty steps.")
-        reason = _bounded_string(
+        reason = _nonempty_string(
             payload["reason"],
             field_name="Unsupported response reason",
-            maximum=_MAX_REASON_LENGTH,
         )
         raise PlannerError(
             "UNSUPPORTED_REQUEST",
@@ -1165,7 +849,6 @@ def _semantic_v4_plan(
     response: object,
     request: AgentRequest,
     registry: ToolRegistry,
-    compiler_contract: object,
     *,
     planner_name: str,
     visible_tool_names: tuple[str, ...] | None = None,
@@ -1182,7 +865,6 @@ def _semantic_v4_plan(
             request,
             candidate,
             registry,
-            compiler_contract,
             planner_name=planner_name,
         )
     except SemanticPlanCompileError as exc:
@@ -1200,7 +882,7 @@ def _semantic_v4_plan(
         ) from exc
 
 
-def _semantic_v4_analysis(response, request, registry, contract, analyze, *, visible_tool_names=None):
+def _semantic_v4_analysis(response, request, registry, analyze, *, visible_tool_names=None):
     from .semantic_wire_v4 import parse_semantic_wire_v4
     candidate = parse_semantic_wire_v4(response, request, registry, visible_tool_names=visible_tool_names)
     from .active_context import current_context
@@ -1211,7 +893,7 @@ def _semantic_v4_analysis(response, request, registry, contract, analyze, *, vis
             raise _invalid_output('The plan omitted a selected input consumer.', code='UNUSED_REQUEST_INPUT',
                 stage=PlanningDiagnosticStage.ARGUMENT_BINDING, reason_code='unused_request_source',
                 diagnostic_fields=dict(input_name=role['input'], tool_name=role['tool'], target_port=role['port']))
-    return analyze(request, candidate, registry, contract)
+    return analyze(request, candidate, registry)
 
 
 class LLMPlanner:
@@ -1364,7 +1046,7 @@ class LLMPlanner:
         on_provider_call: Callable[[PlanningDiagnosticContext], None] | None = None,
         analyze: Callable | None = None,
     ) -> DiagnosedPlanningAttempt:
-        """Construct one plan and sanitized diagnostics with exactly one model call."""
+        """Construct a plan, allowing explicit information requests before the decision."""
 
         if not isinstance(request, AgentRequest):
             raise TypeError("`request` must be an AgentRequest.")
@@ -1397,12 +1079,11 @@ class LLMPlanner:
             model_identity_digest=hashlib.sha256(
                 model_identity.encode("utf-8")
             ).hexdigest(),
-            catalog_fingerprint=_catalog_fingerprint(registry),
-            offered_tool_names=tuple(n for n in registry.names() if registry.get(n).planning is not None) if scope is None else scope.visible_tool_names,
+            catalog_fingerprint=scope.scope_fingerprint if scope else _catalog_fingerprint(registry),
+            offered_tool_names=registry.planning_names if scope is None else scope.visible_tool_names,
             planning_wire_schema_version=self._wire_mode.schema_version,
             phase=None if scope is None else "detailed_planning",
             scope_fingerprint=None if scope is None else scope.scope_fingerprint,
-            offered_capability_ids=() if scope is None else scope.capability_ids,
             session_call_ceiling=None if scope is None else self._recovery.policy.max_total_provider_calls,
             attempt_kind=attempt_kind,
             logical_attempt_index=logical_attempt_index,
@@ -1447,7 +1128,6 @@ class LLMPlanner:
                 )
             )
         try:
-            semantic_contract: object | None = None
             if self._wire_mode is PlanningWireMode.V3:
                 prompt = _build_prompt(
                     request,
@@ -1468,38 +1148,20 @@ class LLMPlanner:
                 )
                 response_schema = _response_schema(registry, request)
             else:
-                from .semantic_compiler import build_semantic_compiler_contract
                 from .semantic_prompt import build_semantic_planning_prompt
                 from .semantic_wire_v4 import build_semantic_wire_v4_schema
 
-                try:
-                    semantic_contract = build_semantic_compiler_contract(registry)
-                except ValueError as exc:
-                    raise PlannerError(
-                        "PLANNER_CATALOG_INVALID",
-                        "Semantic planner authority is incomplete or invalid.",
-                        category=ErrorCategory.INTERNAL_AGENT_ERROR,
-                    ) from exc
-                prompt = build_semantic_planning_prompt(
-                    request,
-                    registry,
-                    visible_tool_names=scope.visible_tool_names,
-                    repair_context=(
-                        repair_context
-                        if attempt_kind is PlanningAttemptKind.REPAIR
-                        else None
-                    ),
-                    failover_context=(
-                        repair_context
-                        if attempt_kind is PlanningAttemptKind.FAILOVER
-                        and repair_context is not None
-                        and repair_context.previous_failure_stage
-                        is not PlanningDiagnosticStage.PROVIDER
-                        else None
-                    ),
-                )
+                selections = {}
+                def planning_prompt():
+                    return build_semantic_planning_prompt(request, registry, selections=selections,
+                        visible_tool_names=scope.visible_tool_names,
+                        repair_context=repair_context if attempt_kind is PlanningAttemptKind.REPAIR else None,
+                        failover_context=repair_context if (attempt_kind is PlanningAttemptKind.FAILOVER
+                            and repair_context and repair_context.previous_failure_stage is not PlanningDiagnosticStage.PROVIDER)
+                            else None)
+                prompt = planning_prompt()
                 response_schema = build_semantic_wire_v4_schema(registry, request,
-                    visible_tool_names=scope.visible_tool_names, compiler_contract=semantic_contract)
+                    visible_tool_names=scope.visible_tool_names)
         except PlannerError as exc:
             if scope is None:
                 raise
@@ -1511,7 +1173,6 @@ class LLMPlanner:
                 diagnostics=tuple(diagnostics)) from exc
         if scope is not None:
             context = replace(context, phase="detailed_planning", scope_fingerprint=scope.scope_fingerprint,
-                offered_capability_ids=scope.capability_ids,
                 session_call_ceiling=self._recovery.policy.max_total_provider_calls,
                 prompt_fingerprint=fingerprint(prompt), schema_fingerprint=fingerprint(response_schema))
             diagnostics = [replace(d, context=context) for d in diagnostics]
@@ -1520,10 +1181,26 @@ class LLMPlanner:
         if on_provider_call is None or scope is None:
             diagnostics.append(context.diagnostic(PlanningDiagnosticStage.PROVIDER, "PROVIDER_CALL_STARTED", "started"))
         try:
-            response = self._model.complete(
-                prompt=prompt,
-                response_schema=response_schema,
-            )
+            from .semantic_prompt import inspection_request
+            while True:
+                response = self._model.complete(prompt=prompt, response_schema=response_schema)
+                if scope is None:
+                    break
+                try:
+                    if not inspection_request(response, registry, scope.visible_tool_names, selections,
+                                              version='schema_version'):
+                        break
+                except ValueError as exc:
+                    raise _invalid_output('Invalid capability information request.') from exc
+                prompt = planning_prompt()
+                context = replace(context, prompt_fingerprint=fingerprint(prompt),
+                                  provider_call_index=context.provider_call_index + 1)
+                if on_provider_call is not None:
+                    on_provider_call(context)
+                else:
+                    diagnostics.append(context.diagnostic(PlanningDiagnosticStage.PROVIDER, "PROVIDER_CALL_STARTED", "started"))
+        except PlannerError:
+            raise
         except PlanningModelError as exc:
             provider_code = exc.classified_code
             diagnostics.append(
@@ -1572,9 +1249,8 @@ class LLMPlanner:
             if self._wire_mode is PlanningWireMode.V3:
                 steps = _parse_response(response, request, registry)
             else:
-                assert semantic_contract is not None
                 if analyze is not None:
-                    analysis = _semantic_v4_analysis(response, request, registry, semantic_contract, analyze,
+                    analysis = _semantic_v4_analysis(response, request, registry, analyze,
                         visible_tool_names=scope.visible_tool_names)
                     from .planning_diagnostics import DiagnosedCandidateAttempt
                     diagnostics.extend((context.diagnostic(PlanningDiagnosticStage.PARSE, 'JSON_PARSE_SUCCEEDED', 'succeeded'),
@@ -1585,7 +1261,7 @@ class LLMPlanner:
                     response,
                     request,
                     registry,
-                    semantic_contract,
+
                     planner_name=self._name,
                     visible_tool_names=scope.visible_tool_names,
                 )
@@ -1720,7 +1396,7 @@ class LLMPlanner:
         return DiagnosedPlanningAttempt(plan, context, tuple(diagnostics))
 
     def acquire_candidate(self, request, registry, *, analyze=None, diagnostic_sink=lambda rows: None, should_cancel=None):
-        """Acquire wire-v4 once under the existing total provider-call budget.
+        """Acquire a wire-v4 decision under any configured operator budget.
 
         Legitimate missing inputs are successful acquisition, not semantic repair.
         Native-owner preparation and final preflight belong to the application.
@@ -1784,11 +1460,10 @@ class LLMPlanner:
                     model_identity_digest=hashlib.sha256(
                         secondary_profile.model_id.encode("utf-8")
                     ).hexdigest(),
-                    catalog_fingerprint=_catalog_fingerprint(registry),
-                    offered_tool_names=tuple(n for n in registry.names() if registry.get(n).planning is not None) if scope is None else scope.visible_tool_names,
+                    catalog_fingerprint=scope.scope_fingerprint if scope else _catalog_fingerprint(registry),
+                    offered_tool_names=registry.planning_names if scope is None else scope.visible_tool_names,
                     phase=None if scope is None else "detailed_planning",
                     scope_fingerprint=None if scope is None else scope.scope_fingerprint,
-                    offered_capability_ids=() if scope is None else scope.capability_ids,
                     session_call_ceiling=None if scope is None else self._recovery.policy.max_total_provider_calls,
                     planning_wire_schema_version=self._wire_mode.schema_version,
                     attempt_kind=PlanningAttemptKind.FAILOVER,

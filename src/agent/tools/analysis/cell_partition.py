@@ -114,7 +114,7 @@ def names_for(names, n):
         labels = [name.strip() for name in re.split(r'[,，]', names)]
     else:
         labels = list(names)
-    if (len(labels) != n or any(not isinstance(label, str) or not label.strip() or len(label) > 120
+    if (len(labels) != n or any(not isinstance(label, str) or not label.strip()
                                or not label.isprintable() for label in labels)
             or len({label.strip().casefold() for label in labels}) != n):
         raise ValueError('Each subset needs one distinct printable name.')

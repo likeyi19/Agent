@@ -72,20 +72,15 @@ def test_registered_plan_preserves_explicit_requirements_without_binding_the_too
                 decision = dict(kind='execute_plan', target=target,
                     arguments=[dict(tool=target, argument='function_name', native_function=function,
                         value=function, literal=literal, start=start, end=start + len(literal))])
-                offered = response_schema['$defs'].get('requested_implementation_name')
                 if package:
-                    assert offered['enum'] == [package]
                     decision['implementation_evidence'] = package
-                else:
-                    assert offered is None
                 return json.dumps(dict(turn_schema_version=1, decision=decision))
             if 'semantic_prompt_version' in value:
-                from agent.orchestration.native_parameters import input_name
                 planned = []
                 for index, (tool, name) in enumerate(steps):
                     dataset = (dict(kind='step_port', step='step0', source_port='dataset') if index
                                else dict(kind='input', input='input_path'))
-                    selector = (dict(kind='input', input=input_name(tool, name, 'function_name'))
+                    selector = (dict(kind='input', input=name)
                                 if (tool, name) == (target, function)
                                 else dict(kind='registered_choice', choice=name))
                     planned.append(dict(step_id=f'step{index}', tool=tool, control_dependencies=[], sources=[

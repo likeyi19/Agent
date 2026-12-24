@@ -80,11 +80,10 @@ def verify_gtf_parser():
 
 
 def gencode_transcripts(path):
-    from .scatac_qc_reference import _lines, _decimal, _text, MAX_TRANSCRIPTS
+    from .scatac_qc_reference import _lines, _decimal, _text
     ps = verify_gtf_parser()
-    n = 0
     try:
-        # _lines enforces a pre-parser byte bound. Only syntax is delegated;
+        # The installed parser owns syntax decoding.
         # GENCODE attribute/coordinate eligibility remains an explicit contract.
         parser = ps.asGTF()
         for line in _lines(path):
@@ -104,9 +103,6 @@ def gencode_transcripts(path):
             attrs = _qualified_attributes(record)
             if record.feature != 'transcript':
                 continue
-            n += 1
-            if n > MAX_TRANSCRIPTS:
-                fail('QC_RESOURCE_LIMIT')
             # GENCODE legitimately repeats 'tag'. Scientific identity attributes
             # must be unique even when a permissive parser would keep the last.
             values = {}

@@ -36,6 +36,7 @@ def corrected(case):
     if case=='D':
         decision['arguments']=[a for a in decision['arguments'] if a['argument']!='parameter_selection']
         decision['arguments'][0]['literal']='构建邻居图'
+    decision.update(candidates=[decision['target']], embedding_evidence=None, implementation_evidence=None)
     return decision
 
 
@@ -82,8 +83,8 @@ def test_corrected_wires_are_grounded_and_current_schema_achievable(registry,cas
     if case=='D':
         from agent.application.turn_decisions import _interpretation_public
         cap=_interpretation_public(public,SAVED[case]['utterance'])['dialogue']['capabilities']['run_scanpy']
-        assert 'pp.neighbors' in cap['functions'] and 'pp.neighbors' not in cap.get('function_parameters',{})
-        assert 'pp.neighbors' in schema['$defs']['offered_function']['enum']
+        assert set(cap)=={'description'}
+        assert 'offered_function' not in schema['$defs']
     assert accepts(schema,json.loads(raw(decision)))
     parsed=parse_decision(raw(decision),utterance=SAVED[case]['utterance'])
     assert parsed.target==decision['target']
@@ -139,7 +140,7 @@ def step(sid,function,parent=None):
     source=(dict(kind='input',input='input_path') if parent is None else
         dict(kind='step_port',step=parent,source_port='dataset'))
     return dict(step_id=sid,tool='run_scanpy',sources=[dict(target='dataset',source=source),
-        dict(target='function_name',source=dict(kind='input',input='run_scanpy__'+function.replace('.','_')+'__function_name'))],control_dependencies=[])
+        dict(target='function_name',source=dict(kind='input',input=function))],control_dependencies=[])
 
 
 def test_corrected_multistep_witness_has_exact_scopes_and_symbolic_producer(tmp_path):
@@ -162,7 +163,7 @@ def test_corrected_multistep_witness_has_exact_scopes_and_symbolic_producer(tmp_
 def test_corrected_missing_file_witness_upload_answer_reuses_candidate(tmp_path):
     candidate=dict(step_id='method',tool='run_macs3',sources=[
         dict(target='dataset',source=dict(kind='input',input='input_path')),
-        dict(target='function_name',source=dict(kind='input',input='run_macs3__bdgcmp__function_name'))],control_dependencies=[])
+        dict(target='function_name',source=dict(kind='input',input='bdgcmp'))],control_dependencies=[])
     model=WitnessModel('B',[candidate]);app,executor=setup(tmp_path,model)
     source=tmp_path/'treatment.bdg';source.write_text('chr1\t0\t10\t1\n')
     rec=app.resources.register('treatment',source,input_type='attachment',label='treatment',session_id='session',attribution='Technical fixture')
@@ -289,7 +290,7 @@ def test_accepted_artifact_literal_uses_published_pca_without_upstream_replannin
 def test_zero_uploaded_files_acquires_candidate_then_exact_source_answers(tmp_path):
     # The operation is explicit even before either external input is uploaded.
     candidate=dict(step_id='method',tool='run_macs3',sources=[
-        dict(target='function_name',source=dict(kind='input',input='run_macs3__bdgcmp__function_name'))],control_dependencies=[])
+        dict(target='function_name',source=dict(kind='input',input='bdgcmp'))],control_dependencies=[])
     class MissingBoth(WitnessModel):
         def complete(self,*,prompt,response_schema):
             value=json.loads(prompt)

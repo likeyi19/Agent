@@ -48,7 +48,11 @@ def test_invalid_output_selection_has_safe_code_and_no_replay(tmp_path, monkeypa
         assert view['response']['text']=='The operation failed validation or execution.'
         prompts=[c for m in backend.models for c in m.calls if c.get('focus')=='outcome']
         assert len(prompts)==1 and prompts[0]['question']==payload['utterance']
-        assert not prompts[0]['evidence']['outcome'].get('preparation')
+        preparation = prompts[0]['evidence']['outcome'].get('preparation')
+        if invalid == 'unoffered_key':
+            assert preparation['status'] == 'READY'
+        else:
+            assert not preparation
         assert prompts[0]['evidence']['outcome']['science_started'] is False
         assert prompts[0]['evidence']['outcome']['error']['code']=='PLANNER_OUTPUT_INVALID'
         assert 'unoffered_private_output' not in json.dumps(view)

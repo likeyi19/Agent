@@ -1,6 +1,6 @@
 """Qualified H5AD publications use one file interface; consumers own suitability."""
 import pytest
-from agent.orchestration import build_default_tool_registry, build_semantic_compiler_contract
+from agent.orchestration import build_default_tool_registry
 
 
 @pytest.mark.parametrize('producer,key', [
@@ -9,13 +9,10 @@ from agent.orchestration import build_default_tool_registry, build_semantic_comp
     ('annotate_scATAC_cell_types', 'annotated_h5ad_path'),
 ])
 def test_published_matrix_can_feed_spectral_without_intermediate_inspection(producer, key):
-    contract = build_semantic_compiler_contract(build_default_tool_registry())
-    channels = [c for c in contract.step_output_channels
-        if c.producer_tool_name == producer and c.consumer_tool_name == 'run_snapatac2' and c.source_port == c.target_port == 'dataset']
-    assert len(channels) == 1
-    channel, = channels
-    assert channel.source_port == channel.target_port == 'dataset'
-    assert (key, 'input_path') in [(m.output_key, m.argument_name) for m in channel.members]
+    registry = build_default_tool_registry()
+    output, = (o for o in registry.get(producer).semantic_planning.producer_ports if o.name == 'dataset')
+    assert registry.get('run_snapatac2').input_ports['dataset'].output_fields(output)['input_path'] == key
+
 
 
 @pytest.mark.parametrize('producer,key', [
@@ -24,10 +21,6 @@ def test_published_matrix_can_feed_spectral_without_intermediate_inspection(prod
     ('annotate_scATAC_cell_types', 'annotated_h5ad_path'),
 ])
 def test_published_matrix_can_feed_read_only_inspection(producer, key):
-    contract = build_semantic_compiler_contract(build_default_tool_registry())
-    channels = [c for c in contract.step_output_channels
-        if c.producer_tool_name == producer and c.consumer_tool_name == 'inspect_scATAC']
-    assert len(channels) == 1
-    channel, = channels
-    assert channel.source_port == channel.target_port == 'dataset'
-    assert [(m.output_key, m.argument_name) for m in channel.members] == [(key, 'path')]
+    registry = build_default_tool_registry()
+    output, = (o for o in registry.get(producer).semantic_planning.producer_ports if o.name == 'dataset')
+    assert registry.get('inspect_scATAC').input_ports['dataset'].output_fields(output)['path'] == key

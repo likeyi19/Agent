@@ -40,8 +40,7 @@ def _mapping_index(values):
     from agent.tools._file_identity import file_closure
     root = os.environ.get('AGENT_CHROMAP_INDEX_ROOT')
     candidates = []
-    for number, manifest in enumerate(Path(root).glob('*/manifest.json') if root else ()):
-        if number >= 128: break
+    for manifest in Path(root).glob('*/manifest.json') if root else ():
         try:
             row = json.loads(manifest.read_bytes())
             if row.get('fasta_sha256') == values['reference_sha256'] and row.get('index_file') == 'reference.chromap':

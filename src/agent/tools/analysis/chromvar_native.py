@@ -93,7 +93,7 @@ def native_arguments(args):
         raise ValueError('Unreviewed native arguments for the selected function; input objects come from bound sources')
     for key, value in kwargs.items():
         if key == 'bootstrap_quantiles' and type(value) is list:
-            if len(value) > 128 or any(type(v) not in (int,float) or not math.isfinite(v) for v in value):
+            if any(type(v) not in (int,float) or not math.isfinite(v) for v in value):
                 raise ValueError('Quantiles require a bounded native numeric vector')
         elif not (value is None or type(value) in (bool,int) or type(value) is float and math.isfinite(value)
                   or type(value) is str and len(value)<=128 and not any(ord(c)<32 for c in value)):
@@ -286,7 +286,7 @@ def prepare_operation(arguments, context):
         if observed is None:return arguments
         key=arguments.get('bias_key','bias')
         if not context.properties(arguments.get('input_path'),('var.'+key,)).get('var.'+key):
-            fields=observed.fields('var')[:64]
+            fields=observed.fields('var')
             needs=parameter_requirements(context.tool,('bias_key',))
             raise ScientificInputRequired(*(replace(req,choices=fields,messages=('Select the actual numeric per-peak bias field; no GC bias is inferred.',)) for req in needs))
     return arguments

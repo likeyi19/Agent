@@ -201,12 +201,6 @@ def test_field_selection_null_missing_and_omissions(app, monkeypatch):
     assert view.facts[1].status == 'unavailable'
     assert view.facts[1].reason == 'not_in_accepted_summary'
     assert 'branches_omitted' in view.unselected_fields
-    monkeypatch.setattr(de, 'MAX_FACT_BYTES', 10)
-    omitted = guard.sessions.evidence('session', rid, 'output0', fields=['branch_summary'])
-    assert omitted.facts[0].status == 'omitted' and omitted.facts[0].value is None
-    assert omitted.coverage[0].value == 8
-    monkeypatch.setattr(de, 'MAX_VIEW_BYTES', 10)
-    assert guard.sessions.evidence('session', rid, 'output0').reason == 'evidence_view_size_limit'
 
 
 def test_repeated_tool_exact_step_and_historical_visibility(app, monkeypatch):
@@ -226,7 +220,7 @@ def test_repeated_tool_exact_step_and_historical_visibility(app, monkeypatch):
 
 
 @pytest.mark.parametrize('mutation', ['missing', 'digest', 'duplicate_json', 'wrong_run', 'wrong_step',
-    'wrong_fact', 'wrong_contract', 'wrong_schema', 'wrong_lineage', 'ambiguous_step', 'symlink', 'oversize'])
+    'wrong_fact', 'wrong_contract', 'wrong_schema', 'wrong_lineage', 'ambiguous_step', 'symlink'])
 def test_invalid_evidence_fails_closed(app, monkeypatch, mutation):
     rid, path, payload = accepted(app, 'inspect_scATAC')
     if mutation == 'missing':
@@ -238,8 +232,6 @@ def test_invalid_evidence_fails_closed(app, monkeypatch, mutation):
         target = path.with_name('other.json')
         path.rename(target)
         path.symlink_to(target)
-    elif mutation == 'oversize':
-        monkeypatch.setattr(de, 'MAX_EVIDENCE_BYTES', 10)
     else:
         if mutation == 'wrong_run': payload['run']['run_id'] = 'other:run'
         if mutation == 'wrong_step': payload['steps'][0]['step_id'] = 'other'
@@ -357,8 +349,7 @@ def test_motif_historical_cutoff_is_recorded_not_reinterpreted(app,monkeypatch,c
 
 
 def test_large_accepted_annotation_envelope_keeps_summary_and_bounded_report(app, monkeypatch):
-    import hashlib
-    parameters = dict(kwargs=dict(features=['x' * (de.MAX_EVIDENCE_BYTES + 1024)],
+    parameters = dict(kwargs=dict(features=['x' * (8 * 1024**2 + 1024)],
         min_log_fc=.25, min_pct=.05, cell_group1=[0, 1]), count_slot='X')
     methods = [dict(function='snapatac2.tl.diff_test', branch_id='branch', operation_id='diff',
         producing_run_id='native:run', accepted_step_sha256='a'*64, manifest_sha256='b'*64,
@@ -372,15 +363,9 @@ def test_large_accepted_annotation_envelope_keeps_summary_and_bounded_report(app
     assert next(f for f in view.facts if f.field == 'n_cells').value == 8
     report = de.annotation_report_methods(guarded.sessions, 'session', rid, 'output0')
     recorded = report['native_methods'][0]
-    assert recorded['parameters']['kwargs'] == dict(min_log_fc=.25, min_pct=.05, cell_group1=[0, 1])
-    omitted = recorded['report_omitted_parameter_fields'][0]
-    assert omitted['parameter'] == 'kwargs' and omitted['field'] == 'features'
-    assert omitted['sha256'] == hashlib.sha256(de._bytes(parameters['kwargs']['features'])).hexdigest()
-    assert omitted['items'] == 1 and omitted['reason'] == 'report_field_size_limit'
+    assert recorded['parameters']['kwargs'] == parameters['kwargs']
     from agent.report.analysis_report import render_annotation_facts
-    text = render_annotation_facts(report, technical=True)
-    assert omitted['sha256'] in text and 'report_field_size_limit' in text
-    assert 'hierarchy.json' in text and 'snapatac2.tl.diff_test' in text
+    assert 'snapatac2.tl.diff_test' in render_annotation_facts(report, technical=True)
     assert path.read_bytes() == before
     path.write_bytes(before + b' ')
     changed = guarded.sessions.evidence('session', rid, 'output0')
@@ -390,17 +375,18 @@ def test_large_accepted_annotation_envelope_keeps_summary_and_bounded_report(app
 @pytest.mark.parametrize('selected', [0, 1])
 def test_native_output_reads_large_shared_annotation_envelope(app, monkeypatch, selected):
     # The same envelope carries both UMAP and annotation; the selected output
-    # must not change the envelope bound. Compact fact limits still apply.
+    # must not truncate or remove the requested evidence.
     rid, path, _ = accepted(app, 'run_snapatac2',
         overrides=dict(n_cells=8), additional_tool='annotate_scATAC_cell_types',
-        extra_facts=dict(native_methods=[dict(parameters='x' * (de.MAX_EVIDENCE_BYTES + 1024))]))
+        extra_facts=dict(native_methods=[dict(parameters='x' * (8 * 1024**2 + 1024))]))
     before = path.read_bytes()
     guarded = forbid_work(app, monkeypatch)
     view = guarded.sessions.evidence('session', rid, 'output' + str(selected))
     assert view.status == 'available', view
     assert next(f for f in view.facts if f.field == 'n_cells').value == (8 if selected == 0 else 2)
-    omitted = next(f for f in view.facts if f.field == 'native_methods')
-    assert omitted.status == 'omitted' and omitted.reason == 'field_size_limit'
+    methods = next(f for f in view.facts if f.field == 'native_methods')
+    assert methods.status == 'available'
+    assert methods.value[0]['parameters'] == 'x' * (8 * 1024**2 + 1024)
     assert path.read_bytes() == before
     path.write_bytes(before + b' ')
     changed = guarded.sessions.evidence('session', rid, 'output' + str(selected))

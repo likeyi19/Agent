@@ -89,7 +89,7 @@ def select_rows(db, query, *, offset=0, limit=20, exact=False):
 
 
 def search(resource_id, query='', *, offset=0, limit=20):
-    if len(query) > 200 or not 0 <= offset or not 1 <= limit <= 50:
+    if not 0 <= offset or not 1 <= limit <= 50:
         raise ValueError('Invalid trait search bounds.')
     with open_index(entry_for(resource_id)) as db:
         rows = select_rows(db, query, offset=offset, limit=limit + 1)

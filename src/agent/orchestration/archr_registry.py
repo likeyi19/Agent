@@ -8,13 +8,13 @@ def tool_spec():
     from .registry import (NativeFunctionCatalog, ToolSpec, ResultContract, DurableToolHooks, ScientificAuthorityHooks,
         ArtifactSemanticKind as A, PlanningToolRole, PlanningSourceEligibility as S, SemanticToolSpec,
         SemanticConsumerPortSpec as Consumer, SemanticProducerPortSpec as Producer, _planning_argument as arg,
-        _planning_result, _tool_planning, _semantic_member as member, _semantic_request as request,
-        _semantic_request_member as rm, _semantic_argument_port as scalar)
+        _planning_result, _tool_planning, _semantic_member as member, _semantic_argument_port as scalar)
     from .native_delivery import delivery_spec
+    native = NativeFunctionCatalog(owner.package,owner.FUNCTIONS)
     required = dict(input_path=arg((str, Path), 'createArrowFiles: sorted five-column fragments. Other functions: exact accepted ArchR publication manifest, never an uploaded RDS/H5AD/ZIP.',
         artifacts=(A.RAW_SCATAC,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
         output_dir=arg((str, Path), 'Managed native publication destination.'),
-        function_name=arg((str,), 'Native ArchR function.', choices=tuple(owner.FUNCTIONS), scientific_parameter=True, conversational_choice=True, planner_choice=True))
+        function_name=native.function_argument('Native ArchR function.'))
     required['input_sha256'] = arg((str,), 'Exact captured source checksum, including accepted project reuse.')
     optional = dict(kwargs=arg((dict,), 'Native arguments of the selected function. Omitted scientific parameters retain native defaults.', scientific_parameter=True, conversational_json_object=True, conversational_members=owner.NATIVE_ARGUMENTS),
         second_path=arg((str, Path), 'Optional second fragment sample for createArrowFiles only.', artifacts=(A.RAW_SCATAC,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
@@ -26,15 +26,16 @@ def tool_spec():
         ('coordinate_system','Actual fragment coordinates; current entrance requires zero_based_half_open.')]:
         optional[key] = arg((str,), description, scientific_parameter=True, conversational_exact_string=True)
     from .native_parameters import scalar_port
-    ports = [Consumer('dataset', (member('path','input_path'),member('sha256','input_sha256')), True,
-        request_sources=(request('input_path',rm('path','input_path'),rm('sha256','input_sha256')),), accepted_upstream_types=(owner.CONTRACT,)),
-        Consumer('second', (member('dataset','second_path'),), False, request_sources=(request('second_path',rm('dataset','second_path')),))]
+    ports = [Consumer.supplied('dataset', (member('path','input_path'),member('sha256','input_sha256')), True,
+        accepted_upstream_types=(owner.CONTRACT,)),
+        Consumer.supplied('second', (member('dataset','second_path'),), False)]
     for key, spec in {**required, **optional}.items():
         if key not in ('input_path','input_sha256','second_path'):
             ports.append(scalar_port(owner.TOOL,tuple(owner.FUNCTIONS),key,required=key in required)
                 if spec.planning.scientific_parameter else scalar(key,required=key in required))
     pub = owner.publication
-    return ToolSpec(scientific_contract=owner.scientific_contract, source_encodings={'dataset':('fragments','accepted_archr_project'),'second':('fragments',)}, source_input_types={'dataset':('h5ad','external_fragments'), 'second':('h5ad','external_fragments')}, native_functions=NativeFunctionCatalog(owner.package,tuple(owner.FUNCTIONS.items())),name=owner.TOOL,function=owner.invoke,
+    return ToolSpec(additional_products={'object': 'object_path', 'table': 'table_path'},
+        scientific_contract=owner.scientific_contract, source_encodings={'dataset':('fragments','accepted_archr_project'),'second':('fragments',)}, source_input_types={'dataset':('h5ad','external_fragments'), 'second':('h5ad','external_fragments')}, native_functions=native,name=owner.TOOL,function=owner.invoke,
         required_arguments=required,optional_arguments=optional,preparation_owner=owner.prepare_operation, parameter_prerequisites=owner.parameter_prerequisites,
         scientific_delivery=delivery_spec(owner,'scientific_native_result'),
         result_contract=ResultContract('NativeArchRResult',owner.RESULT_FIELDS,planning_fields={k:_planning_result('Exact native ArchR publication/snapshot.',bindable=True,artifact=A.RAW_SCATAC)

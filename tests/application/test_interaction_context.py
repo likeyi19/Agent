@@ -64,7 +64,7 @@ def test_current_inputs_are_safe_registry_descriptors_in_interpretation(app, mon
         supplied = prompt['dialogue']['supplied_inputs']
         fields = {f['name']: f for f in supplied['fields']}
         assert supplied['present'] and fields['input_path']['json_type'] == 'string'
-        assert any(c['tool'] == 'inspect_scATAC' for c in fields['input_path']['consumers'])
+        assert 'consumers' not in fields['input_path']
         encoded = json.dumps(prompt)
         for private in ('secret-matrix', 'secret-numeric-value', 'private_nested_key',
                         'private_nested_value', '/private/unknown-name', 'private_unknown_value'):
@@ -88,14 +88,14 @@ def test_partial_grouped_sources_remain_partial_without_readiness_claim(app):
     first = source.members[0].input_name
     inputs = {first: '/private/source'}
     partial = supplied_input_context(inputs, app.registry)
-    consumer = next(c for f in partial['fields'] if f['name'] == first for c in f['consumers']
-        if c['tool'] == tool.name and c['port'] == port.name)
-    assert consumer['source_complete'] is False
-    complete = supplied_input_context({m.input_name: 'private-value' for m in source.members}, app.registry)
-    assert any(c['source_complete'] for f in complete['fields'] if f['name'] == first
-        for c in f['consumers'] if c['tool'] == tool.name and c['port'] == port.name)
+    assert {row['name'] for row in partial['fields']} == {first}
+    values = {m.input_name: 'private-value' for m in source.members}
+    complete = supplied_input_context(values, app.registry)
+    assert {row['name'] for row in complete['fields']} == set(values)
+    assert source.selector not in port.offers(inputs)
+    assert source.selector in port.offers(values)
     assert supplied_input_context(None, app.registry) == dict(present=False, fields=[], omitted_count=0)
-    assert 'private-value' not in json.dumps(complete) and 'ready' not in consumer
+    assert 'private-value' not in json.dumps(complete) and 'ready' not in partial
 
 
 @pytest.mark.parametrize('names', [('zeta', 'alpha'), ('alpha', 'zeta')])

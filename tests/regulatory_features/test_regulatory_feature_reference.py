@@ -80,11 +80,6 @@ def test_manifest_mutation(resources, tmp_path):
     with pytest.raises(ValueError): r.load_regulatory_feature_reference(ptr['manifest_path'])
 
 
-def test_feature_bound(resources, monkeypatch):
-    monkeypatch.setattr(r, 'MAX_FEATURES', 2)
-    with pytest.raises(ValueError): r.build_regulatory_feature_reference(**resources)
-
-
 def test_reordering_is_not_silently_sorted(resources):
     first = r.build_regulatory_feature_reference(**resources)
     resources['feature_bed_path'].write_text('chr1\t0\t20\nchr1\t10\t25\nchr1\t30\t40\n')

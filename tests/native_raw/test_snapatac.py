@@ -44,15 +44,14 @@ def imported(inputs):
 
 def test_catalog_uses_one_native_owner_and_no_old_executable_registry():
     from agent.orchestration import build_default_tool_registry
-    from agent.orchestration.semantic_compiler import build_semantic_compiler_contract
     registry = build_default_tool_registry(); catalog = registry.get('run_snapatac2').native_functions
     assert {'pp.make_fragment_file','pp.import_fragments','metrics.tsse','pp.filter_cells','pp.make_peak_matrix'} <= set(dict(catalog.functions))
     assert 'tl.spectral' in dict(catalog.functions)
     for name in ('prepare_scATAC_fragments','prepare_scATAC_bam_fragments','import_scATAC_fragments','compute_scATAC_qc','select_scATAC_cells','build_scATAC_cell_by_ccre','build_scATAC_cell_by_features'):
         assert not registry.contains(name)
         with pytest.raises(LookupError): registry.get(name)
-    contract = build_semantic_compiler_contract(registry)
-    assert any(rule.producer_tool_name == 'run_chromap' and rule.consumer_tool_name == 'run_snapatac2' for rule in contract.step_output_channels)
+    assert any(p.accepts_output(o) for p in registry.get('run_snapatac2').input_ports.values()
+               for o in registry.get('run_chromap').semantic_planning.producer_ports)
 
 
 def test_raw_native_kwargs_are_forwarded_without_scientific_repair(inputs):

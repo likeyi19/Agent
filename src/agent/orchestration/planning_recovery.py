@@ -59,7 +59,8 @@ class PlanningRecoveryPolicy:
     max_repairs: int = 1
     max_profile_failovers: int = 1
     max_primary_local_recovery_actions: int = 1
-    max_total_provider_calls: int = 3
+    # Optional operator budget. Successful definition lookups are not retries.
+    max_total_provider_calls: int | None = None
     max_retry_delay_seconds: float = 5.0
 
     def __post_init__(self) -> None:
@@ -83,17 +84,12 @@ class PlanningRecoveryPolicy:
                 self.max_primary_local_recovery_actions,
                 1,
             ),
-            "max_total_provider_calls": (
-                self.max_total_provider_calls,
-                4 if self.policy_version == SCOPED_PLANNING_RECOVERY_POLICY_VERSION else 3,
-            ),
         }
+        if self.max_total_provider_calls is not None and (
+                type(self.max_total_provider_calls) is not int or self.max_total_provider_calls < 1):
+            raise ValueError('A configured provider budget must be positive.')
         for name, (value, maximum) in bounded_fields.items():
             minimum = 0
-            if name == "max_total_provider_calls":
-                minimum = (
-                    2 if self.policy_version == SCOPED_PLANNING_RECOVERY_POLICY_VERSION else 1
-                )
             if (
                 isinstance(value, bool)
                 or not isinstance(value, int)
@@ -119,6 +115,9 @@ class PlanningRecoveryPolicy:
                 "`max_retry_delay_seconds` must be finite and between 0 and 60."
             )
         object.__setattr__(self, "max_retry_delay_seconds", float(delay))
+
+    def permits_call(self, calls):
+        return self.max_total_provider_calls is None or calls < self.max_total_provider_calls
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -353,6 +352,7 @@ class PlanningRecoveryCoordinator:
 
         diagnostics: list[PlanningDiagnostic] = []
         provider_calls = 0
+        logical_index = 0
         transport_retries = 0
         repairs = 0
         failovers = 0
@@ -390,8 +390,9 @@ class PlanningRecoveryCoordinator:
         def provider_started(context: PlanningDiagnosticContext) -> None:
             nonlocal provider_calls, last_context
             check_cancel()
-            if provider_calls >= self._policy.max_total_provider_calls:
-                raise RuntimeError("Planning provider-call ceiling exceeded.")
+            if not self._policy.permits_call(provider_calls):
+                raise PlannerError('PLANNING_PROVIDER_ERROR', 'Configured planning provider budget reached.',
+                                   category=ErrorCategory.ENVIRONMENT_ERROR)
             last_context = context
             # Checkpoint intent before invocation. A failed checkpoint consumes no call.
             if context.phase is not None:
@@ -407,7 +408,7 @@ class PlanningRecoveryCoordinator:
                 and repairs < self._policy.max_repairs
                 and primary_local_actions
                 < self._policy.max_primary_local_recovery_actions
-                and provider_calls < self._policy.max_total_provider_calls
+                and self._policy.permits_call(provider_calls)
             )
 
         def schedule_repair(
@@ -457,7 +458,7 @@ class PlanningRecoveryCoordinator:
                 and eligible_failure
                 and primary_local_actions == 1
                 and failovers < self._policy.max_profile_failovers
-                and provider_calls < self._policy.max_total_provider_calls
+                and self._policy.permits_call(provider_calls)
             )
 
         def schedule_failover(
@@ -486,7 +487,7 @@ class PlanningRecoveryCoordinator:
             assert prepare_failover is not None
             try:
                 prepare_failover(
-                    provider_calls + 1,
+                    logical_index + 1,
                     provider_calls + 1,
                     repair_context,
                 )
@@ -610,13 +611,13 @@ class PlanningRecoveryCoordinator:
         kind = PlanningAttemptKind.INITIAL
         while True:
             check_cancel()
-            if provider_calls >= self._policy.max_total_provider_calls:
+            if not self._policy.permits_call(provider_calls):
                 raise RuntimeError(
                     "Planning recovery exceeded its provider-call invariant."
                 )
             if kind is PlanningAttemptKind.FAILOVER:
                 failovers += 1
-            logical_index = provider_calls + 1
+            logical_index += 1
             try:
                 candidate = attempt(
                     kind,
@@ -639,7 +640,7 @@ class PlanningRecoveryCoordinator:
                     and transport_retries < self._policy.max_transport_retries
                     and primary_local_actions
                     < self._policy.max_primary_local_recovery_actions
-                    and provider_calls < self._policy.max_total_provider_calls
+                    and self._policy.permits_call(provider_calls)
                 )
                 if retryable:
                     assert context is not None and failure is not None
@@ -858,7 +859,7 @@ def _suppression_reason(
         return "transport_retry_disabled"
     if policy.max_primary_local_recovery_actions == 0:
         return "primary_local_recovery_disabled"
-    if provider_calls >= policy.max_total_provider_calls:
+    if not policy.permits_call(provider_calls):
         return "provider_call_bound_reached"
     return "transport_retry_suppressed"
 
@@ -876,7 +877,7 @@ def _repair_suppression_reason(
         return "plan_repair_disabled"
     if primary_local_actions >= policy.max_primary_local_recovery_actions:
         return "primary_local_recovery_consumed"
-    if provider_calls >= policy.max_total_provider_calls:
+    if not policy.permits_call(provider_calls):
         return "provider_call_bound_reached"
     return "plan_repair_suppressed"
 

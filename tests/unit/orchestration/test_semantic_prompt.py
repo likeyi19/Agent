@@ -1,669 +1,405 @@
-"""Registry-driven semantic planning catalog and prompt contracts."""
-
-from __future__ import annotations
-
+"""The provider, editor and compiler agree on the Registry's scientific facts."""
 from dataclasses import replace
+import inspect
 import json
-from pathlib import Path
 
 import pytest
 
-from agent.orchestration import (
-    AgentRequest,
-    PlannerError,
-    ToolRegistry,
-    build_default_tool_registry,
-    build_semantic_planning_catalog,
-    build_semantic_planning_prompt,
-    build_semantic_wire_v4_schema,
-)
-from agent.orchestration.llm_planner import _build_prompt, _response_schema
-from benchmarks.planner.benchmark import load_cases
+from agent.application.dialogue_execution import scientific_capabilities, scientific_parameters
+from agent.application.structured_parameters import catalog as editor
+from agent.orchestration import (AgentRequest, PlannerError, ToolRegistry, build_default_tool_registry,
+    build_semantic_planning_catalog, build_semantic_planning_prompt, build_semantic_wire_v4_schema)
+from agent.orchestration.active_context import ActivePlanningContext, planning_context
+from agent.orchestration.native_parameters import input_name
+from agent.orchestration.planning_scope import PlanningScope
+from agent.orchestration.registry import scientific_products
+from agent.orchestration.semantic_wire_v4 import parse_semantic_wire_v4
 
 
-ROOT = Path(__file__).resolve().parents[3]
-CASES_PATH = ROOT / "benchmarks" / "planner" / "cases.json"
-
-TOOL_PURPOSE = 0
-TOOL_INPUTS = 1
-TOOL_OUTPUTS = 2
-TOOL_CONSTRAINTS = 3
-
-PORT_REQUIRED = 0
-PORT_REQUEST_MODE = 1
-PORT_REQUEST_SOURCES = 2
-PORT_UPSTREAM_TYPES = 3
-PORT_REQUIRED_LINEAGE = 4
-PORT_GUIDANCE = 5
-
-GUIDANCE_MEANING = 0
-GUIDANCE_SCIENTIFIC = 1
-GUIDANCE_CHOICES = 2
-GUIDANCE_DEFAULT = 3
-GUIDANCE_CONSTRAINT = 4
-
-OUTPUT_TYPE = 0
-OUTPUT_LINEAGE_FROM = 1
-
-
-@pytest.fixture
-def registry() -> ToolRegistry:
+@pytest.fixture(scope='module')
+def registry():
     return build_default_tool_registry()
 
 
-def _case(case_id: str):
-    return next(case for case in load_cases(CASES_PATH) if case.case_id == case_id)
-
-
-def _request(case_id: str) -> AgentRequest:
-    case = _case(case_id)
-    return AgentRequest(f"{case_id}-semantic", case.prompt, case.inputs)
-
-
-def _tool(catalog, name: str):
-    return catalog["tools"][name]
-
-
-def test_catalog_is_versioned_complete_and_registry_driven(
-    registry: ToolRegistry,
-) -> None:
-    catalog = build_semantic_planning_catalog(
-        _request("inspect_canonical"), registry
-    )
-
-    assert catalog["semantic_catalog_version"] == 1
-    assert tuple(catalog["tools"]) == tuple(sorted(set(registry.names()) - {"invoke_native_function"}))
-    assert catalog["catalog_format"]["tool"] == (
-        "purpose",
-        "input_ports",
-        "output_ports",
-        "constraints",
-    )
-    assert set(catalog) == {
-        "semantic_catalog_version",
-        "request_inputs",
-        "catalog_format",
-        "tools",
-        "scientific_contracts",
-    }
-
-
-def test_request_inputs_expose_only_sorted_names_and_basic_types(
-    registry: ToolRegistry,
-) -> None:
-    request = AgentRequest(
-        "types",
-        "Use the named inputs.",
-        {
-            "z_null": None,
-            "a_string": "secret",
-            "f_object": {"secret": "value"},
-            "e_array": ["secret"],
-            "d_number": 1.25,
-            "c_integer": 3,
-            "b_boolean": True,
-        },
-    )
-    catalog = build_semantic_planning_catalog(request, registry)
-
-    assert catalog["request_inputs"] == {
-        "a_string": "string",
-        "b_boolean": "boolean",
-        "c_integer": "integer",
-        "d_number": "number",
-        "e_array": "array",
-        "f_object": "object",
-        "z_null": "null",
-    }
-
-
-def test_catalog_is_deterministic_for_equivalent_inputs_and_registry(
-    registry: ToolRegistry,
-) -> None:
-    first = AgentRequest(
-        "first",
-        "First wording.",
-        {"species": "mouse", "input_path": "/private/first.h5ad"},
-    )
-    second = AgentRequest(
-        "second",
-        "Different wording.",
-        {"input_path": "/elsewhere/second.h5ad", "species": "human"},
-    )
-    reordered = ToolRegistry(
-        tuple(registry.get(name) for name in reversed(registry.names()))
-    )
-
-    expected = build_semantic_planning_catalog(first, registry)
-    assert expected == build_semantic_planning_catalog(first, registry)
-    assert expected == build_semantic_planning_catalog(second, registry)
-    assert expected == build_semantic_planning_catalog(first, reordered)
-    assert build_semantic_planning_prompt(first, registry) == (
-        build_semantic_planning_prompt(first, registry)
-    )
-
-
-def test_future_semantic_tool_appears_without_renderer_changes(
-    registry: ToolRegistry,
-) -> None:
-    future = replace(
-        registry.get("inspect_scATAC"),
-        name="future_semantic_tool",
-    )
-    extended = ToolRegistry(
-        (*tuple(registry.get(name) for name in registry.names()), future)
-    )
-    catalog = build_semantic_planning_catalog(
-        _request("inspect_canonical"), extended
-    )
-
-    assert "future_semantic_tool" in catalog["tools"]
-    assert _tool(catalog, "future_semantic_tool")[TOOL_OUTPUTS]["dataset"][
-        OUTPUT_TYPE
-    ] == "raw_scatac_dataset.v1"
-
-
-def test_planner_visible_tool_without_semantic_metadata_fails_closed(
-    registry: ToolRegistry,
-) -> None:
-    incomplete = ToolRegistry(
-        (replace(registry.get("inspect_scATAC"), semantic_planning=None),)
-    )
-
-    with pytest.raises(PlannerError) as caught:
-        build_semantic_planning_catalog(
-            _request("inspect_canonical"), incomplete
-        )
-
-    assert caught.value.code == "PLANNER_CATALOG_INVALID"
-
-
-def test_inspection_catalog_marks_unique_and_ambiguous_request_sources(
-    registry: ToolRegistry,
-) -> None:
-    unique = build_semantic_planning_catalog(
-        _request("inspect_canonical"), registry
-    )
-    unique_port = _tool(unique, "inspect_scATAC")[TOOL_INPUTS]["dataset"]
-    ambiguous_request = AgentRequest(
-        "inspect-ambiguous",
-        "Inspect one dataset.",
-        {
-            "reference_input_path": "/reference.h5ad",
-            "query_input_path": "/query.h5ad",
-        },
-    )
-    ambiguous = build_semantic_planning_catalog(ambiguous_request, registry)
-    ambiguous_port = _tool(ambiguous, "inspect_scATAC")[TOOL_INPUTS][
-        "dataset"
-    ]
-
-    assert unique_port[PORT_REQUIRED] is True
-    assert unique_port[PORT_REQUEST_MODE] == "unique_available"
-    assert unique_port[PORT_REQUEST_SOURCES] == (("input_path", None),)
-    assert ambiguous_port[PORT_REQUEST_MODE] == "explicit_choice_required"
-    assert ambiguous_port[PORT_REQUEST_SOURCES] == (
-        ("query_input_path", "query"),
-        ("reference_input_path", "reference"),
-    )
-    assert _tool(unique, "inspect_scATAC")[TOOL_OUTPUTS]["dataset"] == (
-        "raw_scatac_dataset.v1",
-        "dataset",
-    )
-
-
-def test_grouped_request_source_is_offered_only_when_complete(
-    registry: ToolRegistry,
-) -> None:
-    partial = AgentRequest(
-        "partial-embedding",
-        "Build neighbors.",
-        {"embedding_path": "/private/embedding.npy"},
-    )
-    complete = AgentRequest(
-        "complete-embedding",
-        "Build neighbors.",
-        {
-            "embedding_path": "/private/embedding.npy",
-            "cell_ids_path": "/private/cells.json",
-        },
-    )
-    partial_port = _tool(
-        build_semantic_planning_catalog(partial, registry),
-        "build_cell_neighbors",
-    )[TOOL_INPUTS]["embedding"]
-    complete_port = _tool(
-        build_semantic_planning_catalog(complete, registry),
-        "build_cell_neighbors",
-    )[TOOL_INPUTS]["embedding"]
-
-    assert partial_port[PORT_REQUEST_MODE] == "none_available"
-    assert partial_port[PORT_REQUEST_SOURCES] == ()
-    assert complete_port[PORT_REQUEST_MODE] == "unique_available"
-    assert complete_port[PORT_REQUEST_SOURCES] == (("embedding_path", None),)
-
-
-def test_embedding_and_downstream_catalog_hide_grouped_execution_members(
-    registry: ToolRegistry,
-) -> None:
-    catalog = build_semantic_planning_catalog(
-        _request("inspect_canonical"), registry
-    )
-    embedding_output = _tool(catalog, "epizoo_embed_cells")[TOOL_OUTPUTS][
-        "embedding"
-    ]
-    neighbors_input = _tool(catalog, "build_cell_neighbors")[TOOL_INPUTS][
-        "embedding"
-    ]
-    serialized = json.dumps(catalog, sort_keys=True)
-
-    assert embedding_output == ("epizoo_embedding_bundle.v1", "dataset")
-    assert neighbors_input[PORT_UPSTREAM_TYPES] == (
-        "cell_embedding_bundle.v1",
-        "epizoo_embedding_bundle.v1",
-    )
-    for forbidden in (
-        "cell_ids_path",
-        "analysis_path",
-        "report_path",
-        "ref_output_key",
-        "StepOutputRef",
-        "field_name",
-        '"members"',
-        '"arguments"',
-        '"result_fields"',
-    ):
-        assert forbidden not in serialized
-
-
-def test_label_transfer_catalog_preserves_branch_roles_without_bundle_members(
-    registry: ToolRegistry,
-) -> None:
-    catalog = build_semantic_planning_catalog(
-        _request("label_transfer_canonical"), registry
-    )
-    inputs = _tool(catalog, "transfer_cell_labels")[TOOL_INPUTS]
-
-    assert inputs["reference_dataset"][PORT_REQUEST_SOURCES] == (
-        ("reference_input_path", "reference"),
-    )
-    assert inputs["query_dataset"][PORT_REQUEST_SOURCES] == (
-        ("query_input_path", "query"),
-    )
-    assert inputs["reference_dataset"][PORT_REQUIRED_LINEAGE] == "reference"
-    assert inputs["query_dataset"][PORT_REQUIRED_LINEAGE] == "query"
-    assert inputs["reference_embedding"][PORT_UPSTREAM_TYPES] == (
-        "epizoo_embedding_bundle.v1",
-    )
-    assert inputs["query_embedding"][PORT_UPSTREAM_TYPES] == (
-        "epizoo_embedding_bundle.v1",
-    )
-    assert inputs["reference_embedding"][PORT_GUIDANCE] is None
-    assert "reference_cell_ids_path" not in json.dumps(catalog)
-    assert "query_cell_ids_path" not in json.dumps(catalog)
-
-
-def test_scientific_parameter_guidance_uses_semantic_port_names(
-    registry: ToolRegistry,
-) -> None:
-    catalog = build_semantic_planning_catalog(
-        _request("label_transfer_optional"), registry
-    )
-    transfer_inputs = _tool(catalog, "transfer_cell_labels")[TOOL_INPUTS]
-    neighbor_guidance = transfer_inputs["n_neighbors"][PORT_GUIDANCE]
-    metric_guidance = transfer_inputs["metric"][PORT_GUIDANCE]
-
-    assert neighbor_guidance[GUIDANCE_SCIENTIFIC] is True
-    assert neighbor_guidance[GUIDANCE_DEFAULT] == 20
-    assert metric_guidance[GUIDANCE_MEANING].startswith("Explicit reference")
-    assert metric_guidance[GUIDANCE_CHOICES] == ("euclidean", "cosine")
-    assert metric_guidance[GUIDANCE_DEFAULT] == "euclidean"
-    assert transfer_inputs["overwrite"][PORT_GUIDANCE][
-        GUIDANCE_SCIENTIFIC
-    ] is False
-
-
-def test_scoped_optional_request_inputs_are_exposed_only_to_intended_ports(
-    registry: ToolRegistry,
-) -> None:
-    request = _request("label_transfer_optional")
-    catalog = build_semantic_planning_catalog(request, registry)
-    embedding_overwrite = _tool(catalog, "epizoo_embed_cells")[TOOL_INPUTS][
-        "overwrite"
-    ]
-    transfer_overwrite = _tool(catalog, "transfer_cell_labels")[TOOL_INPUTS][
-        "overwrite"
-    ]
-    instructions = json.loads(
-        build_semantic_planning_prompt(request, registry)
-    )["instructions"]
-    deterministic_rule = next(
-        rule
-        for rule in instructions
-        if "deterministic_scoped" in rule
-    )
-
-    assert embedding_overwrite[PORT_REQUIRED] is False
-    assert transfer_overwrite[PORT_REQUIRED] is False
-    assert "transfer_overwrite" in request.inputs
-    assert "overwrite" not in request.inputs
-    assert embedding_overwrite[PORT_REQUEST_MODE] == "none_available"
-    assert transfer_overwrite[PORT_REQUEST_MODE] == "deterministic_scoped"
-    assert embedding_overwrite[PORT_REQUEST_SOURCES] == ()
-    assert transfer_overwrite[PORT_REQUEST_SOURCES] == (
-        ("transfer_overwrite", None),
-    )
-    assert embedding_overwrite[PORT_GUIDANCE][GUIDANCE_DEFAULT] is False
-    assert transfer_overwrite[PORT_GUIDANCE][GUIDANCE_DEFAULT] is False
-    assert embedding_overwrite[PORT_GUIDANCE][GUIDANCE_MEANING] != (
-        transfer_overwrite[PORT_GUIDANCE][GUIDANCE_MEANING]
-    )
-    assert "compiler-bound" in deterministic_rule
-    assert "do not emit" in deterministic_rule
-    assert "overwrite" not in deterministic_rule
-    assert "epizoo_embed_cells" not in deterministic_rule
-    assert "transfer_cell_labels" not in deterministic_rule
-
-    embedding_request_inputs = dict(request.inputs)
-    embedding_request_inputs.pop("transfer_overwrite")
-    embedding_request_inputs["embedding_overwrite"] = False
-    embedding_request = AgentRequest(
-        "embedding-scoped-overwrite",
-        request.prompt,
-        embedding_request_inputs,
-    )
-    embedding_catalog = build_semantic_planning_catalog(
-        embedding_request, registry
-    )
-    embedding_port = _tool(
-        embedding_catalog, "epizoo_embed_cells"
-    )[TOOL_INPUTS]["overwrite"]
-    transfer_port = _tool(
-        embedding_catalog, "transfer_cell_labels"
-    )[TOOL_INPUTS]["overwrite"]
-
-    assert embedding_port[PORT_REQUEST_SOURCES] == (
-        ("embedding_overwrite", None),
-    )
-    assert embedding_port[PORT_REQUEST_MODE] == "deterministic_scoped"
-    assert transfer_port[PORT_REQUEST_SOURCES] == ()
-
-
-def test_downstream_scoped_overwrites_are_deterministic_not_fanned_out(
-    registry: ToolRegistry,
-) -> None:
-    catalog = build_semantic_planning_catalog(
-        _request("downstream_explicit_steps"), registry
-    )
-    scoped = {
-        ("build_cell_neighbors", "overwrite"): "neighbors_overwrite",
-        ("cluster_cells", "overwrite"): "cluster_overwrite",
-        ("compute_cell_umap", "overwrite"): "umap_overwrite",
-        ("build_cell_neighbors", "random_seed"): "neighbors_random_seed",
-        ("cluster_cells", "random_seed"): "cluster_random_seed",
-        ("compute_cell_umap", "random_seed"): "umap_random_seed",
-    }
-
-    for (tool_name, port_name), selector in scoped.items():
-        port = _tool(catalog, tool_name)[TOOL_INPUTS][port_name]
-        assert port[PORT_REQUEST_MODE] == "deterministic_scoped"
-        assert port[PORT_REQUEST_SOURCES] == ((selector, None),)
-
-    all_sources = {
-        source[0]
-        for tool_name, _port_name in scoped
-        for port in _tool(catalog, tool_name)[TOOL_INPUTS].values()
-        for source in port[PORT_REQUEST_SOURCES]
-    }
-    assert "overwrite" not in all_sources
-    assert "random_seed" not in all_sources
-
-    paired = build_semantic_planning_catalog(
-        _request("differential_accessibility_paired_covariates"), registry
-    )
-    for tool_name in (
-        "validate_scATAC_feature_space",
-        "build_replicate_pseudobulk",
-        "run_replicate_differential_accessibility",
-    ):
-        assert _tool(paired, tool_name)[TOOL_INPUTS]["overwrite"][
-            PORT_REQUEST_MODE
-        ] == "optional_explicit"
-
-
-def test_paired_da_catalog_exposes_artifact_flow_parameters_and_rules(
-    registry: ToolRegistry,
-) -> None:
-    catalog = build_semantic_planning_catalog(
-        _request("differential_accessibility_paired_covariates"), registry
-    )
-    validate = _tool(catalog, "validate_scATAC_feature_space")
-    pseudobulk = _tool(catalog, "build_replicate_pseudobulk")
-    differential = _tool(
-        catalog, "run_replicate_differential_accessibility"
-    )
-
-    assert validate[TOOL_OUTPUTS]["feature_space"][OUTPUT_TYPE] == (
-        "validated_feature_space.v1"
-    )
-    assert pseudobulk[TOOL_INPUTS]["feature_space"][PORT_UPSTREAM_TYPES] == (
-        "validated_feature_space.v1",
-    )
-    assert pseudobulk[TOOL_OUTPUTS]["pseudobulk"][OUTPUT_TYPE] == (
-        "replicate_pseudobulk.v1"
-    )
-    assert differential[TOOL_INPUTS]["pseudobulk"][PORT_UPSTREAM_TYPES] == (
-        "replicate_pseudobulk.v1",
-    )
-    design = differential[TOOL_INPUTS]["design_type"][PORT_GUIDANCE]
-    assert design[GUIDANCE_CHOICES] == ("independent", "paired")
-    assert any("paired design" in note for note in differential[TOOL_CONSTRAINTS])
-    assert "pseudobulk_path" not in json.dumps(catalog)
-
-
-
-
-def test_catalog_exposes_feature_space_parameters_and_conditional_guidance(
-    registry: ToolRegistry,
-) -> None:
-    request = AgentRequest(
-        "conditional",
-        "Validate coordinates.",
-        {
-            "input_path": "/private/data.h5ad",
-            "layer_key": "PRIVATE_LAYER",
-            "feature_chrom_key": "PRIVATE_CHROM",
-            "feature_start_key": "PRIVATE_START",
-            "feature_end_key": "PRIVATE_END",
-            "coordinate_system": "one_based_closed",
-            "semantics_metadata_key": "PRIVATE_SEMANTICS",
-        },
-    )
-    catalog = build_semantic_planning_catalog(request, registry)
-    validate_inputs = _tool(catalog, "validate_scATAC_feature_space")[
-        TOOL_INPUTS
-    ]
-
-    spec = registry.get("validate_scATAC_feature_space")
-    for name in (
-        "layer_key", "feature_chrom_key", "feature_start_key", "feature_end_key",
-        "coordinate_system", "semantics_metadata_key",
-    ):
-        port = validate_inputs[name]
-        argument = spec.optional_arguments[name]
-        assert port[PORT_REQUIRED] is False
-        assert port[PORT_REQUEST_SOURCES] == ((name, None),)
-        assert port[PORT_UPSTREAM_TYPES] == ()
-        assert port[PORT_GUIDANCE][GUIDANCE_SCIENTIFIC] is True
-        assert port[PORT_GUIDANCE][GUIDANCE_CHOICES] == argument.choices
-        assert port[PORT_GUIDANCE][GUIDANCE_CONSTRAINT] == argument.planning.conditional_note
-    assert "Required when matrix_source is layer" in validate_inputs["layer_key"][
-        PORT_GUIDANCE
-    ][GUIDANCE_CONSTRAINT]
-    assert "var_columns" in validate_inputs["coordinate_system"][PORT_GUIDANCE][
-        GUIDANCE_CONSTRAINT
-    ]
-    prompt = build_semantic_planning_prompt(request, registry)
-    for value in request.inputs.values():
-        if value != "one_based_closed":  # A registered choice, independent of input values.
-            assert value not in prompt
-    assert validate_inputs["matrix_source"][PORT_GUIDANCE][
-        GUIDANCE_CHOICES
-    ] == ("X", "layer")
-    assert validate_inputs["matrix_source"][PORT_GUIDANCE][
-        GUIDANCE_CONSTRAINT
-    ] is None
-
-
-def test_prompt_is_compact_semantic_context_not_schema_or_serialization_manual(
-    registry: ToolRegistry,
-) -> None:
-    request = _request("downstream_canonical")
-    prompt = build_semantic_planning_prompt(request, registry)
-    payload = json.loads(prompt)
-
-    assert payload["semantic_prompt_version"] == 1
-    assert payload["user_request"] == request.prompt
-    from catalog_expansion import expand_catalog
-    catalog = payload["catalog"]
-    catalog["tools"] = expand_catalog(catalog)
-    for key in ("catalog_values", "catalog_keys", "catalog_ref_key"): catalog.pop(key)
-    catalog.pop("catalog_phrases", None)
-    catalog.pop("catalog_phrase_marker", None)
-    catalog["catalog_format"].pop("phrase_reference", None)
-    catalog["catalog_format"].pop("catalog_reference")
-    catalog["catalog_format"].pop("guidance_tail")
-    catalog["catalog_format"].pop("input_lineage")
-    modes = catalog["catalog_format"].pop("request_source_mode")
-    for tool in payload["catalog"]["tools"].values():
-        for port in tool[1].values():
-            port[1] = modes[port[1]]
-            if port[5] is not None: port[5].extend([None]*(5-len(port[5])))
-    prepared=payload['catalog'].pop('application_prepared_ports')
-    assert prepared == {'annotate_scATAC_cell_types':['marker_reference_id'],
-                        'epizoo_embed_cells':[], 'run_episcanpy':[], 'run_snapatac2':[]}
-    assert payload["catalog"] == json.loads(
-        json.dumps(build_semantic_planning_catalog(request, registry))
-    )
-    assert payload["wire_v4"] == {
-        "decisions": ["plan", "unsupported"],
-        "schema_version": 4,
-        "source_fields": ["target", "source"],
-        "source_kinds": {
-            "input": ["kind", "input"],
-            "step": ["kind", "step"],
-            "step_port": ["kind", "step", "source_port"],
-        },
-        "step_fields": [
-            "step_id",
-            "tool",
-            "sources",
-            "control_dependencies",
-        ],
-    }
-    assert "$defs" not in prompt
-    assert "additionalProperties" not in prompt
-    assert "StepOutputRef" not in prompt
-    assert "ref_output_key" not in prompt
-    assert any("valid DAG" in rule for rule in payload["instructions"])
-    unsupported_rule = next(
-        rule for rule in payload["instructions"] if "unavailable capabilities or explicit implementations" in rule
-    )
-    assert "unavailable capabilities or explicit implementations" in unsupported_rule
-    assert "ambiguous source identity or invalid DAGs" in unsupported_rule
-    incomplete_rule = next(rule for rule in payload["instructions"]
-                           if "required explicit user declarations" in rule)
-    assert "omitting those unavailable sources" in incomplete_rule
-    assert "prerequisite handling alone decides" in incomplete_rule
-    assert any("no execution permission" in rule for rule in payload["instructions"])
-    assert "downstream" not in unsupported_rule
-
-
-def test_structured_input_values_never_enter_catalog_or_prompt(
-    registry: ToolRegistry,
-) -> None:
-    sentinels = (
-        "/SENTINEL/private/input.h5ad",
-        "SENTINEL-BIOLOGICAL-LABEL",
-        "SENTINEL-CONDITION-VALUE",
-        "/SENTINEL/checkpoint.pt",
-        "/SENTINEL/output-directory",
-        "SENTINEL-ARRAY-ELEMENT",
-        "SENTINEL-OBJECT-VALUE",
-    )
-    request = AgentRequest(
-        "privacy",
-        "Plan from the available named inputs.",
-        {
-            "input_path": sentinels[0],
-            "label_key": sentinels[1],
-            "condition_key": sentinels[2],
-            "checkpoint_path": sentinels[3],
-            "output_dir": sentinels[4],
-            "covariates": [sentinels[5]],
-            "metadata": {"value": sentinels[6]},
-        },
-    )
-    catalog_text = json.dumps(
-        build_semantic_planning_catalog(request, registry),
-        ensure_ascii=False,
-        sort_keys=True,
-    )
-    prompt = build_semantic_planning_prompt(request, registry)
-
-    for sentinel in sentinels:
-        assert sentinel not in catalog_text
-        assert sentinel not in prompt
-    assert set(json.loads(prompt)["catalog"]["request_inputs"]) == set(
-        request.inputs
-    )
-
-
-@pytest.mark.parametrize(
-    "case_id",
-    (
-        "inspect_canonical",
-        "downstream_canonical",
-        "label_transfer_canonical",
-        "differential_accessibility_paired_covariates",
-    ),
-)
-def test_semantic_prompt_and_schema_retain_combined_size_headroom(
-    registry: ToolRegistry,
-    case_id: str,
-) -> None:
-    request = _request(case_id)
-    semantic_prompt = build_semantic_planning_prompt(request, registry)
-    v3_prompt = _build_prompt(request, registry)
-
-    # Complete conditional feature guidance can make the prompt alone larger.
-    # Compare both pieces actually sent to the provider, retaining all metadata.
-    def schema_bytes(schema):
-        return len(json.dumps(schema, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-
-    # Per-port source constraints now exclude illegal bindings at generation,
-    # while the older v3 schema permits a broader generic binding vocabulary.
-    # Retain an absolute bounded payload budget rather than comparing different
-    # authorization contracts merely by byte count. Function-level scientific
-    # inputs and effects raise the largest matched fixture to about 131 kB.
-    # 128 KiB leaves headroom without dropping scientific facts; it is not an API limit.
-    assert len(semantic_prompt.encode("utf-8")) + schema_bytes(
-        build_semantic_wire_v4_schema(registry, request)
-    ) < 128 * 1024
-
-
-def test_registered_choice_index_reuses_exact_catalog_domains(registry):
-    from catalog_expansion import expand_catalog
-    prompt=json.loads(build_semantic_planning_prompt(_request('inspect_canonical'),registry))
-    tools=expand_catalog(prompt['catalog'])
-    offered=prompt['registered_choices']
-    expected={}
-    for name in registry.names():
-        spec=registry.get(name)
-        for port in spec.semantic_planning.consumer_ports:
-            if len(port.members)!=1:continue
-            argument={**spec.required_arguments,**spec.optional_arguments}.get(port.members[0].field_name)
-            if argument is not None and argument.planning.planner_choice:
-                expected.setdefault(name,[]).append(port.name)
-                assert tools[name][1][port.name][PORT_GUIDANCE][GUIDANCE_CHOICES]==list(argument.choices)
-    assert offered==expected
+def request(**kwargs):
+    return AgentRequest('test', 'Analyze selected cells.', kwargs)
+
+
+def wire(tool, *pairs):
+    sources = [dict(target=target, source=dict(kind='input', input=value)) for target, value in pairs]
+    step = dict(step_id='work', tool=tool, sources=sources, control_dependencies=[])
+    return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step])))
+
+
+def test_every_capability_projects_from_the_same_owner(registry):
+    tools = build_semantic_planning_catalog(request(), registry)['tools']
+    overview = scientific_capabilities(registry)
+    assert tuple(tools) == tuple(overview) == registry.planning_names
+    assert set(registry.names()) - tools.keys() == {'invoke_native_function', 'integrate_reference_data'}
+    for name, detail in tools.items():
+        spec = registry.get(name)
+        assert detail['purpose'] == overview[name]['description'] == spec.planning.description
+        assert detail.get('conditions', []) == list(spec.planning.conditional_notes)
+        for port in spec.input_ports.values():
+            target = port.name
+            if port.accepted_upstream_types:
+                role = detail['inputs'][target]
+                assert 'accepts' not in role
+                if port.required_lineage:
+                    assert role['lineage'] == port.required_lineage.value
+            if len(port.members) != 1:
+                continue
+            field = port.members[0].field_name
+            arg = spec.required_arguments.get(field) or spec.optional_arguments[field]
+            if arg.planning.planner_choice:
+                parameter = detail['parameters'][target]
+                assert parameter['planner_choice'] and parameter['choices'] == list(arg.choices)
+        for port in spec.semantic_planning.producer_ports:
+            if port.selectable:
+                assert detail['outputs'][port.name]['type'] == port.semantic_type
+                assert scientific_products(spec)[port.name] == port.product_field
+                assert detail['outputs'][port.name].get('inherits') == port.lineage_from_port
+
+
+def test_declared_defaults_and_editor_choices(registry):
+    for item in editor(registry):
+        tool = registry.get(item['tool'])
+        declarations = {row['argument']: row for row in scientific_parameters(registry, [tool.name])}
+        signature = inspect.signature(tool.function)
+        for row in item['parameters']:
+            name = row['argument']
+            assert declarations[name].items() <= row.items()
+            argument = tool.required_arguments.get(name) or tool.optional_arguments[name]
+            assert row['description'] == argument.planning.description
+            assert row['required'] == (name in tool.required_arguments)
+            if not row['required']:
+                assert row['default_when_omitted'] == signature.parameters[name].default
+            else:
+                assert 'default_when_omitted' not in row
+    detail = registry.get('concat_cells').planning_detail['parameters']
+    assert detail['join']['default_when_omitted'] == 'inner'
+    assert detail['pairwise']['default_when_omitted'] is False
+    assert detail['label']['default_when_omitted'] is None
+    assert detail['join']['choices'] == ('inner', 'outer')
+
+
+def test_named_contract_and_private_values(registry):
+    req = request(input_path='/private/research.h5ad', metadata={'secret': 'SENSITIVE'},
+                  seed=983624102, custom_unknown='private')
+    text = build_semantic_planning_prompt(req, registry, selections={"inspect_scATAC": None})
+    payload = json.loads(text)
+    assert payload['user_request'] == req.prompt
+    assert payload['semantic_prompt_version'] == payload['catalog']['semantic_catalog_version'] == 2
+    for hidden in ('/private/', 'SENSITIVE', '983624102', 'custom_unknown', 'catalog_format', 'catalog_values',
+                   'catalog_keys', 'catalog_phrase', 'output_dir', '_sha256', 'input_7_path', 'dataset_7',
+                   'StepOutputRef', 'additionalProperties', '$defs'):
+        assert hidden not in text
+    detail = payload['catalog']['tools']['inspect_scATAC']
+    assert detail['inputs']['dataset']['supplied'] == [dict(input='input_path')]
+    assert 'n_cells' in detail['products']
+
+
+def test_request_isolated_static_definitions_and_determinism(registry):
+    assert build_default_tool_registry() is registry
+    a = request(input_path='one', species='human')
+    b = request(species='mouse', input_path='two')
+    reversed_registry = ToolRegistry(tuple(registry.get(k) for k in reversed(registry.names())))
+    assert build_semantic_planning_prompt(a, registry) == build_semantic_planning_prompt(b, reversed_registry)
+    first = build_semantic_planning_catalog(a, registry)
+    first['tools']['inspect_scATAC']['inputs'].clear()
+    assert build_semantic_planning_catalog(a, registry) == build_semantic_planning_catalog(b, registry)
+    assert 'supplied' not in build_semantic_planning_catalog(request(), registry)['tools']['inspect_scATAC']['inputs']['dataset']
+    assert PlanningScope(registry) == PlanningScope(reversed_registry)
+    with pytest.raises(TypeError):
+        registry.get('inspect_scATAC').planning_detail['inputs']['dataset']['required'] = False
+
+
+def test_extension_requires_no_family_table_or_prompt_update(registry):
+    original = registry.get('inspect_scATAC')
+    new = replace(original, name='new_inspection', planning=replace(original.planning,
+                  description='Inspect an uploaded dataset.'))
+    extended = ToolRegistry(tuple(registry.get(n) for n in registry.names()) + (new,))
+    assert extended.get(new.name).input_ports == original.input_ports
+    assert new.name in extended.planning_names
+    assert scientific_capabilities(extended)[new.name]['description'] == new.planning.description
+    data = build_semantic_planning_catalog(request(), extended)
+    assert data['tools'][new.name]['outputs']['dataset']['type'] == 'raw_scatac_dataset.v1'
+    assert scientific_products(new) == scientific_products(original)
+    with pytest.raises(PlannerError):
+        PlanningScope(registry).validate(extended)
+
+
+def test_unknown_or_incomplete_authority_is_rejected(registry):
+    with pytest.raises(PlannerError):
+        build_semantic_planning_catalog(request(), registry, visible_tool_names=('invoke_native_function',))
+    with pytest.raises(ValueError):
+        from agent.orchestration.semantic_prompt import capability_details
+        capability_details(registry, {'run_scanpy': {'nonexistent'}})
+
+
+def test_exact_roles_and_atomic_bundles(registry):
+    req = request(reference_input_path='a', query_input_path='b', reference_embedding_path='c')
+    tools = build_semantic_planning_catalog(req, registry)['tools']
+    offers = tools['inspect_scATAC']['inputs']['dataset']['supplied']
+    assert {o['input']: o['lineage'] for o in offers} == {
+        'reference_input_path': 'reference', 'query_input_path': 'query'}
+    role = tools['transfer_cell_labels']['inputs']['reference_embedding']
+    assert role['lineage'] == 'reference' and 'supplied' not in role
+    req = request(reference_embedding_path='a', reference_cell_ids_path='b', reference_species='mouse',
+                  reference_checkpoint_path='private.model')
+    role = build_semantic_planning_catalog(req, registry)['tools']['transfer_cell_labels']['inputs']['reference_embedding']
+    assert role['supplied'] == [dict(input='reference_embedding_path', lineage='reference')]
+    assert 'reference_cell_ids_path' not in json.dumps(role)
+
+
+def test_ordered_sources_cross_the_adapter_once(registry):
+    req = request(input_paths={'source.5': 'b', 'source.9': 'a'})
+    names = ('concat_cells',)
+    payload = json.loads(build_semantic_planning_prompt(req, registry, visible_tool_names=names))
+    role = payload['catalog']['tools']['concat_cells']['inputs']['datasets']
+    assert role['ordered'] and role['minimum'] == 2 and 'maximum' not in role
+    assert role['supplied'] == [dict(input='source.5'), dict(input='source.9')]
+    schema = json.dumps(build_semantic_wire_v4_schema(registry, req, visible_tool_names=names))
+    assert 'source.9' not in schema and 'dataset_1' not in schema
+    raw = wire('concat_cells', ('datasets', 'source.9'), ('datasets', 'source.5'))
+    step, = parse_semantic_wire_v4(raw, req, registry).steps
+    assert [s.input_name for s in step.sources] == ['source.9','source.5']
+    with pytest.raises(PlannerError):
+        parse_semantic_wire_v4(raw, request(input_paths={'source.5':'b'}), registry)
+    with pytest.raises(PlannerError):
+        parse_semantic_wire_v4(wire('concat_cells', ('dataset_1', 'source.9')), req, registry)
+
+
+def test_native_function_names_replace_encoded_scopes(registry):
+    tool, function = 'run_scanpy', 'pp.scale'
+    key = input_name(tool, function, 'kwargs')
+    req = request(**{key: {'max_value': 6}})
+    text = build_semantic_planning_prompt(req, registry, selections={tool:None})
+    assert key not in text and key not in json.dumps(build_semantic_wire_v4_schema(registry, req))
+    row = json.loads(text)['catalog']['tools'][tool]['parameters']['kwargs']
+    assert row['supplied'] == [dict(input=function)]
+    candidate = parse_semantic_wire_v4(wire(tool, ('kwargs', function)), req, registry)
+    assert candidate.steps[0].sources[0].input_name == key
+    for unoffered in (key, 'pp.pca'):
+        with pytest.raises(PlannerError):
+            parse_semantic_wire_v4(wire(tool, ('kwargs', unoffered)), req, registry)
+
+
+def test_conditional_publications_and_dynamic_members(registry):
+    catalog = build_semantic_planning_catalog(request(), registry)
+    for name in registry.planning_names:
+        tool = registry.get(name)
+        if tool.native_functions:
+            for function, members in tool.native_functions.functions.items():
+                row = catalog['tools'][name]['functions'][function]
+                assert set(row['parameters_by_name']) == set(members)
+                products = scientific_products(tool, dict(function_name=function))
+                assert set(row['available_ports']) == set(products).intersection(
+                    p.name for p in tool.semantic_planning.producer_ports)
+    snap = catalog['tools']['run_snapatac2']['functions']
+    assert 'dataset' not in snap['pp.make_fragment_file']['available_ports']
+    assert 'fragments' in snap['pp.make_fragment_file']['available_ports']
+    assert snap['pp.import_fragments']['outputs']['dataset']['x'] is False
+    assert snap['pp.add_tile_matrix']['outputs']['dataset']['x'] is True
+    outputs = catalog['tools']['train_rdi_model']['outputs']
+    assert outputs['model']['companion'] == 'dataset' and outputs['dataset']['companion'] == 'model'
+    split = registry.get('split_cells')
+    assert catalog['tools'][split.name]['collection_members']['name'] == split.collection_port.name
+    assert tuple(catalog['tools'][split.name]['products']) == ('partition',)
+    assert not split.is_collection_member('dataset_99', {'output_collection': []})
+
+
+def test_task_details_expand_without_excluding_other_science(registry):
+    with planning_context(ActivePlanningContext('session', None, 0, (), task={'tool': 'train_rdi_model'})):
+        payload = json.loads(build_semantic_planning_prompt(request(), registry))
+    tools = payload['catalog']['tools']
+    assert set(tools) == {'train_rdi_model'}
+    assert 'overview' not in payload['catalog']
+    assert tools['train_rdi_model']['parameters']['learning_rate']['description']
+    from agent.orchestration.semantic_prompt import capability_details
+    tools = capability_details(registry, {'validate_scATAC_feature_space':None,
+                                          'run_replicate_differential_accessibility':None})['tools']
+    assert 'layer' in tools['validate_scATAC_feature_space']['parameters']['layer_key']['condition']
+    assert tools['run_replicate_differential_accessibility']['parameters']['design_type']['required']
+
+
+def test_discovery_and_detail_requests_keep_the_whole_scope(registry):
+    from agent.orchestration import LLMPlanner
+    names = ['train_rdi_model', 'subset_cells', 'split_cells', 'inspect_scATAC']
+    calls = []
+    class Model:
+        model_id = 'catalog-test'
+        def complete(self, *, prompt, response_schema):
+            catalog = json.loads(prompt)['catalog']
+            if not calls:
+                assert set(catalog['overview']) == set(registry.planning_names)
+            assert set(catalog['tools']) == set(names[len(calls)-1:len(calls)] if calls else ())
+            assert 'inspect_capabilities' in json.dumps(response_schema)
+            calls.append(catalog)
+            if len(calls) <= len(names):
+                return json.dumps(dict(schema_version=4, decision=dict(kind='inspect_capabilities',
+                    requests=[dict(tool=names[len(calls)-1], function=None)])))
+            return wire('inspect_scATAC', ('dataset','input_path'))
+    acquired = LLMPlanner(Model()).acquire_candidate(request(input_path='/fixture.h5ad'), registry)
+    assert acquired.provider_call_count == 5 and not acquired.retry_used and not acquired.repair_used
+    assert 'learning_rate' not in json.dumps(calls[0])
+    assert 'learning_rate' in calls[1]['tools']['train_rdi_model']['parameters']
+
+
+def test_mapped_roles_are_independent_of_registration_order(registry):
+    from agent.application.local_resources import _group_port
+    checked = set()
+    for name in registry.planning_names:
+        spec = registry.get(name)
+        for port in spec.input_ports.values():
+            if port.name not in spec.source_input_types or len(port.request_sources) == 1:
+                continue
+            selected = _group_port(registry, name, port.name)[1]
+            swapped = replace(port, request_sources=port.request_sources[::-1])
+            reordered = replace(spec, semantic_planning=replace(spec.semantic_planning, consumer_ports=tuple(
+                swapped if p == port else p for p in spec.input_ports.values())))
+            assert _group_port(ToolRegistry((reordered,)), name, port.name)[1] == selected
+            checked.add(name)
+    assert {'inspect_scATAC', 'train_pt_model'} <= checked
+
+
+def test_retired_numbered_arguments_are_read_only(registry):
+    from agent.orchestration.historical_evaluation import recorded_registry
+    from agent.schemas import PlanStep
+    from agent.orchestration.registry import ToolArgumentError
+    old = PlanStep('old', 'concat_cells', dict(input_1_path='a',input_2_path='b',output_dir='out'))
+    with pytest.raises(ToolArgumentError):
+        registry.validate_arguments(old.tool_name, old.arguments)
+    reader = recorded_registry(registry, old)
+    reader.validate_arguments(old.tool_name, old.arguments)
+    with pytest.raises(RuntimeError, match='read-only'):
+        reader.get(old.tool_name).function(**old.arguments)
+
+
+def test_register_and_chain_ordinary_callable():
+    from agent.orchestration.registry import ToolSpec, ToolRegistry
+    from agent.orchestration import LLMPlanner
+    from agent.orchestration.executor import PlanExecutor
+    from agent.orchestration.semantic_compiler import (candidate_from_record, candidate_record,
+        analyze_candidate, SemanticPlanCandidate, SemanticPlanStep)
+
+    calls = []
+    def scale(x: int, *, factor: int = 3):
+        """Scale an observation."""
+        calls.append((x, factor))
+        if factor < 0:
+            raise ValueError('Negative scale.')
+        return {'scaled': x * factor}
+
+    def collection(values: list[int]):
+        return {'size': len(values)}
+
+    with pytest.raises(TypeError, match='scalar'):
+        ToolSpec.from_callable(collection, results={'size': (int, 'Count')})
+
+    spec = ToolSpec.from_callable(scale, results={'scaled': (int, 'Scaled count')})
+    registry = ToolRegistry((spec,))
+    request = AgentRequest('scale', 'Scale twice.', {})
+    def operation(name, **sources):
+        return dict(step_id=name, tool='scale', control_dependencies=[],
+                    sources=[dict(target=k, source=v) for k,v in sources.items()])
+    class Model:
+        model_id = 'scripted'
+        def complete(self, *, prompt, response_schema):
+            row = json.loads(prompt)['catalog']['tools']['scale']
+            assert row['parameters']['factor']['default_when_omitted'] == 3
+            assert row['outputs']['scaled']['description'] == 'Scaled count'
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+                operation('first', x=dict(kind='value', value=4)),
+                operation('second', x=dict(kind='step_port', step='first', source_port='scaled'),
+                          factor=dict(kind='value', value=2))])))
+    plan = LLMPlanner(Model()).plan(request, registry)
+    assert 'factor' not in plan.steps[0].arguments
+    outcome = PlanExecutor(registry).execute(plan)
+    assert not outcome.errors and calls == [(4,3),(12,2)]
+    assert outcome.step_results[-1].result['scaled'] == 24
+    missing = SemanticPlanCandidate((SemanticPlanStep('a','scale'),))
+    assert analyze_candidate(request, candidate_from_record(candidate_record(missing)), registry).disposition.value == 'NEEDS_INPUT'
+    from agent.orchestration.semantic_compiler import SemanticValue, compile_semantic_plan
+    rejected = SemanticPlanCandidate((SemanticPlanStep('bad','scale',(
+        SemanticValue('x', 4), SemanticValue('factor', -1))),))
+    restored = candidate_from_record(candidate_record(rejected))
+    failed = PlanExecutor(registry).execute(compile_semantic_plan(request, restored, registry))
+    assert failed.errors and calls[-1] == (4,-1)
+    conflict = analyze_candidate(AgentRequest('explicit', 'Use the supplied factor.', {'factor':9}),
+                                 rejected, registry)
+    assert conflict.error.code == 'EXPLICIT_PARAMETER_CONFLICT'
+
+
+def test_model_values_do_not_provide_paths_or_managed_arguments(registry):
+    from agent.orchestration.semantic_compiler import (SemanticValue, SemanticPlanCandidate,
+                                                      SemanticPlanStep, analyze_candidate)
+    candidate = SemanticPlanCandidate((SemanticPlanStep('a', 'inspect_scATAC',
+        (SemanticValue('dataset', '/not-authorized'),)),))
+    assert analyze_candidate(request(), candidate, registry).error.code == 'INVALID_REQUEST_BINDING'
+
+
+def test_shared_installed_signature_and_native_omission(registry, monkeypatch):
+    from typing import Literal
+    from agent.tools.analysis import native_callable as native, native_callable_worker as worker
+    from agent.orchestration.semantic_prompt import capability_details
+    from agent.orchestration.registry import ToolArgumentError
+
+    def pca(data, n_comps: int | None = None, copy: bool = False,
+            svd_solver: Literal['auto', 'arpack'] = 'arpack', dtype='float32'):
+        return data, n_comps, copy, svd_solver, dtype
+
+    def ranking(data, groupby: str, max_disp=float('inf')):
+        return groupby
+
+    rows = [worker.metadata('pp.pca', pca), worker.metadata('tl.rank_genes_groups', ranking)]
+    monkeypatch.setattr(native, 'executable', lambda package: 'isolated-installed-python')
+    calls = []
+    def run(command, log, **options):
+        from pathlib import Path
+        calls.append(command)
+        Path(command[-1]).write_text(json.dumps(dict(version='fixture', functions=rows)))
+        return 0
+    monkeypatch.setattr(native, 'run', run)
+    native._discover.cache_clear()
+    try:
+        for fn in ('pp.pca', None, None, 'pp.pca'):
+            info = capability_details(registry, {'run_scanpy': {fn} if fn else None})
+            functions = info['tools']['run_scanpy']['functions']
+            if fn:
+                assert set(functions) == {fn}
+            else:
+                assert functions['tl.rank_genes_groups']['parameters_by_name']['groupby']['required']
+            params = functions['pp.pca']['parameters_by_name']
+            assert params['copy']['default_when_omitted'] is False
+            assert params['n_comps']['nullable'] and params['n_comps']['default_when_omitted'] is None
+            assert params['svd_solver']['choices'] == ['auto', 'arpack']
+            assert 'types' not in params['dtype']
+        assert native.discover('scanpy', 'pp.pca')['functions'] == rows[:1]
+        assert native.parameter_metadata('scanpy', 'tl.rank_genes_groups')['max_disp']['native_default'] == 'inf'
+        fields = editor(registry, 'run_scanpy', 'pp.pca')[0]['kwargs']
+        assert next(f for f in fields if f['argument']=='copy')['default_when_omitted'] is False
+        assert len(calls) == 1
+        for kwargs in ({}, {'n_comps': None}, {'copy':False}):
+            values = dict(function_name='pp.pca', kwargs=kwargs)
+            assert registry.validate_arguments('run_scanpy',values,require_complete=False)['kwargs'] == kwargs
+        with pytest.raises(ToolArgumentError):
+            registry.validate_arguments('run_scanpy',dict(function_name='pp.pca',kwargs={'groupby':'A'}),require_complete=False)
+    finally:
+        native._discover.cache_clear()
+
+
+def test_missing_native_signature_is_explicit_and_failed_extraction_is_visible(registry, monkeypatch):
+    from agent.tools.analysis import native_callable as native
+    monkeypatch.delenv('AGENT_SCIENTIFIC_RESOURCE_ROOT', raising=False)
+    monkeypatch.delenv('AGENT_SCANPY_PYTHON', raising=False)
+    tool = registry.get('run_scanpy')
+    item = tool.native_parameters('pp.pca')['copy']
+    assert item['signature_unavailable'] and 'required' not in item and 'default_when_omitted' not in item
+    monkeypatch.setattr(native, 'executable', lambda package: 'operator-runtime')
+    def failed(command, log, **options):
+        log.write_text('worker failed')
+        return 1
+    monkeypatch.setattr(native, 'run', failed)
+    with pytest.raises(ValueError, match='metadata discovery failed'):
+        tool.native_parameters('pp.pca')

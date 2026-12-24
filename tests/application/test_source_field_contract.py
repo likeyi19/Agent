@@ -93,7 +93,9 @@ def test_field_source_assertion_supplies_only_its_registry_dataset_port(tmp_path
     # schema is not the catalog or the authority for that association.
     offered = {row['source']: row['fields'] for row in calls[0]['value']['dialogue']['source_fields']}
     assert LABEL in offered[argument['source']]
-    assert calls[0]['value']['dialogue']['capabilities']['transfer_cell_labels']['parameters'][
+    from agent.orchestration.semantic_prompt import capability_details
+    details = capability_details(app._application.registry, {'transfer_cell_labels': None})
+    assert details['tools']['transfer_cell_labels']['parameters'][
         'reference_label_key']['observation_source'] == 'reference_dataset'
 
 
@@ -108,13 +110,13 @@ def test_wrong_source_unknown_handle_conflicting_role_and_unoffered_name_fail_cl
     assert not state.turns and not state.revisions
 
 
-def test_explicit_literal_outside_bounded_offer_is_a_separate_declaration(tmp_path):
+def test_field_beyond_former_offer_window_is_available_and_binds(tmp_path):
     app, records, group, executor, calls = case(tmp_path, outside_page=True, mode='literal')
     text = f'Transfer labels using reference column "{LABEL}".'
     result = app.submit_turn('session', 'exact', text, expected_generation=0, registered_input=group)
     assert result.error.code == 'TEST_SCIENCE_WITHHELD', result.to_dict()
     row = calls[0]['value']['dialogue']['source_fields'][0]
-    assert not row['complete'] and LABEL not in row['fields']
+    assert row['complete'] and LABEL in row['fields']
     step, = executor.plans[0].steps
     assert step.arguments['reference_h5ad_path'] == records[0].source_path
     assert step.arguments['reference_label_key'] == LABEL

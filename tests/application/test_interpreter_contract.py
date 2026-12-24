@@ -91,18 +91,29 @@ def test_explicit_scale_function_member_schema_and_grounding(registry):
         dict(tool='run_scanpy',argument='kwargs',native_function='pp.scale',members=[dict(name='max_value',kind='number',literal='4',evidence='max_value=4')])])
     schema=decision_schema(public,utterance=text)
     assert valid(schema,value)
-    for field,bad in [('tool','fake'),('argument','made_up'),('native_function','pp.fabricated')]:
-        changed=deepcopy(value);changed['arguments'][1][field]=bad
-        assert not valid(schema,changed)
-    changed=deepcopy(value);changed['arguments'][1]['members'][0]['name']='invented'
+    changed=deepcopy(value)
+    changed['arguments'][1]['tool']='fake'
     assert not valid(schema,changed)
+    from agent.application.turn_decisions import IntentError
+    from agent.application.dialogue_execution import _bind_arguments
+    for key in ('argument', 'member', 'native_function'):
+        changed=deepcopy(value)
+        row=changed['arguments'][1]
+        if key == 'native_function':
+            row[key]='pp.fabricated'
+        elif key == 'member':
+            row['members'][0]['name']='invented'
+        else:
+            row['argument']='made_up'
+        with pytest.raises(IntentError):
+            proposal=interpret(type('Model',(),{'complete':lambda self,**kw: json.dumps(wire(changed))})(),text,public)
+            _bind_arguments(registry,text,{},proposal.arguments)
     changed=deepcopy(value);changed['roles'][0]['source']='source.9'
     assert not valid(schema,changed)
     class Model:
         def complete(self,**kwargs):
             assert kwargs['response_schema']==schema
             return json.dumps(wire(value))
-    from agent.application.dialogue_execution import _bind_arguments
     decision=interpret(Model(),text,public)
     assert _bind_arguments(registry,text,{},decision.arguments)['run_scanpy__pp_scale__kwargs']=={'max_value':4}
 
@@ -113,8 +124,8 @@ def test_registry_method_names_expand_without_package_rank(registry):
     for tool, metadata in public['dialogue']['capabilities'].items():
         for function in metadata.get('functions',{}):
             if function.rsplit('.',1)[-1].lower()=='pca':
-                assert function in d[tool]['function_parameters']
-    assert set(d)==set(registry.names())
+                assert function in d[tool]['functions'] and 'parameters' not in d[tool]
+    assert set(d)==set(registry.planning_names)
     for word in ('epizoo','archr','chromvar','cicero','macs3','monalisa'):
         assert any(word in tool.lower() for tool in d)
     assert public==context(registry)
@@ -343,7 +354,7 @@ def test_empty_role_and_declaration_offers_disable_required_selections():
         if 'roles' in p:assert p['roles']['maxItems']==0
 
 
-def test_qualitative_active_result_expands_exact_recorded_function_only(registry):
+def test_qualitative_active_result_preserves_recorded_function_and_discovery(registry):
     public=context(registry)
     public['dialogue']['outputs']=[dict(handle='r0'),dict(handle='r1')]
     public['dialogue']['result_groups']=[dict(handle='g0',tool='run_scanpy',is_active=True,outputs=['r0'],canonical_output='r0',
@@ -352,10 +363,10 @@ def test_qualitative_active_result_expands_exact_recorded_function_only(registry
         parameters=[dict(argument='function_name',value='tl.pca',native_function='tl.pca')])]
     text='Make this clustering finer.'
     projected=_interpretation_public(public,text)['dialogue']['capabilities']
-    assert set(projected['run_scanpy']['function_parameters'])=={'tl.leiden'}
+    assert set(projected['run_scanpy']) == {'description'}
+    assert _interpretation_public(public,text)['dialogue']['result_groups'] == public['dialogue']['result_groups']
     assert 'function_parameters' not in projected['run_episcanpy']
     value=execute([],target='run_scanpy',roles=[],missing_parameters=[dict(tool='run_scanpy',argument='kwargs',
         native_function='tl.leiden',member='resolution',source=None,port=None,evidence=text)])
     assert valid(decision_schema(public,utterance=text),value)
-    value['missing_parameters'][0]['native_function']='tl.pca'
-    assert not valid(decision_schema(public,utterance=text),value)
+    assert 'offered_function' not in decision_schema(public,utterance=text)['$defs']

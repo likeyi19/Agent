@@ -101,7 +101,7 @@ PUBLIC_ERROR_IDS = {
     'RESPONSE_UNAVAILABLE': ('error.unreadable',),
     'CONNECTION_UNAVAILABLE': ('error.unreachable',),
     'WEB_WORKERS_BUSY': ('error.workersBusy',),
-    'WEB_REQUEST_INVALID': ('error.invalidHttp', 'error.sendJson', 'error.requestSize', 'error.httpOperation'),
+    'WEB_REQUEST_INVALID': ('error.invalidHttp', 'error.sendJson', 'error.httpOperation'),
     'INTERACTIVE_INTENT_BINDING_INVALID': ('error.intentBinding',),
     'WEB_ORIGIN_INVALID': ('error.sameOrigin',),
     'WEB_UPLOAD_UNAVAILABLE': ('error.attachmentsDisabled',),

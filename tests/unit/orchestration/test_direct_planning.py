@@ -36,7 +36,7 @@ def test_one_semantic_call_with_all_registered_tools_and_no_paths():
     prompt, schema = model.calls[0]
     assert 'selection_schema_version' not in prompt
     assert '/private/source.h5ad' not in json.dumps(model.calls)
-    assert {v['properties']['tool']['enum'][0] for v in schema['$defs']['step']['anyOf']} == set(PlanningScope(registry).visible_tool_names)
+    assert set(prompt['catalog']['overview']) == set(PlanningScope(registry).visible_tool_names)
     assert result.plan.steps[0].arguments['path'] == '/private/source.h5ad'
 
 
@@ -44,7 +44,7 @@ def test_registered_extension_needs_no_central_family_description():
     registry = build_default_tool_registry()
     original = registry.get('inspect_scATAC')
     extended = ToolRegistry((replace(original, planning=replace(original.planning,
-        capability_ids=('new_scientific_family',))),))
+        description='Independent registered calculation.')),))
     assert PlanningScope(extended).visible_tool_names == ('inspect_scATAC',)
     model = Model(plan())
     accepted = LLMPlanner(model).plan(AgentRequest('extension', 'Inspect.', {'input_path':'private'}), extended)

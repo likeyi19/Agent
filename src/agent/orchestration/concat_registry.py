@@ -1,5 +1,4 @@
-"""Expose ordered H5AD operands through the planner's existing atomic ports."""
-from inspect import Parameter, Signature
+"""Ordered AnnData operands and scientific preparation."""
 from pathlib import Path
 
 from agent.tools.analysis import cell_concatenation as owner
@@ -21,7 +20,7 @@ def prepare_operation(arguments, context):
         return arguments
     baseline = None
     columns, batches, common = set(), [], None
-    paths = owner.sources(arguments)
+    paths = arguments.get('input_paths', ())
     for source in paths:
         if isinstance(source, (str, Path)):
             path = source
@@ -80,7 +79,7 @@ def _output_properties(port, context, *, seen, names):
     checks = []
     arguments = context.selected[context.step_id][1]
     common = None
-    for source in owner.sources(arguments):
+    for source in arguments.get('input_paths', ()):
         prior = scope.source_facts(source, context.selected).get('matrix_semantics') if scope else None
         path = source if context.observe_existing and isinstance(source, (str, Path)) else None
         if path is None and (existing := context.existing(source)) is not None:
@@ -134,14 +133,13 @@ def scientific_contract(arguments):
 
 
 def tool_spec():
-    from .semantic_wire_v4 import SEMANTIC_WIRE_MAX_SOURCES_PER_STEP
     from .native_delivery import delivery_spec
     from .native_matrix_registry import classify
     from .registry import (ArtifactSemanticKind as A, DurableToolHooks, PlanningSourceEligibility as S,
         PlanningToolRole, ResultContract, ScientificAuthorityHooks, SemanticConsumerPortSpec as Consumer,
         SemanticProducerPortSpec as Producer, SemanticToolSpec, ToolSpec, _planning_argument as arg,
         _planning_result, _semantic_argument_port as scalar, _semantic_member as member,
-        _semantic_request as request, _semantic_request_member as rm, _tool_planning)
+        _tool_planning)
 
     required = dict(output_dir=arg((str, Path), 'Managed publication destination.'))
     exact = dict(scientific_parameter=True, conversational_exact_string=True)
@@ -159,28 +157,15 @@ def tool_spec():
         fill_value=arg((int, float), 'Value for absent entries.', scientific_parameter=True),
         pairwise=arg((bool,), 'Include pairwise observation arrays.', scientific_parameter=True))
     ports = [scalar(k, required=k in required) for k in (*required, *optional)]
-    types = {}
-    # Every input on the wire can be a request, a prior result or a step output.
-    for i in range(1, SEMANTIC_WIRE_MAX_SOURCES_PER_STEP + 1):
-        port, field = f'dataset_{i}', f'input_{i}_path'
-        types[port] = ('h5ad',)
-        (required if i <= 2 else optional)[field] = arg((str, Path), 'Ordered H5AD input.',
-            artifacts=(A.RAW_SCATAC, A.EPIZOO_EMBEDDING), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-        ports.append(Consumer(port, (member('dataset', field),), i <= 2,
-            request_sources=(request(field, rm('dataset', field)),),
-            accepted_upstream_types=('raw_scatac_dataset.v1', 'scatac_matrix_h5ad.v1',
-                'native_matrix_h5ad.v1', 'cell_embedding_h5ad.v1', 'hierarchical_annotation_h5ad.v1')))
-
-    def invoke(**values):
-        return owner.execute(values)
-
-    defaults = {'join': 'inner', 'pairwise': False}
-    invoke.__signature__ = Signature(Parameter(k, Parameter.KEYWORD_ONLY,
-        default=Parameter.empty if k in required else defaults.get(k)) for k in (*required, *optional))
+    required['input_paths'] = arg((str, Path), 'Ordered H5AD inputs.',
+        artifacts=(A.RAW_SCATAC, A.EPIZOO_EMBEDDING), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT)
+    ports.append(Consumer.supplied('datasets', (member('dataset', 'input_paths'),), True, minimum_items=2,
+        accepted_upstream_types=('raw_scatac_dataset.v1', 'scatac_matrix_h5ad.v1',
+            'native_matrix_h5ad.v1', 'cell_embedding_h5ad.v1', 'hierarchical_annotation_h5ad.v1')))
     publication = owner.publication
-    return ToolSpec(name=owner.TOOL, function=invoke, implementation_package='AnnData',
+    return ToolSpec(name=owner.TOOL, function=owner.concat_cells, implementation_package='AnnData',
         required_arguments=required, optional_arguments=optional,
-        source_encodings=types, source_input_types=types,
+        source_input_types={'datasets': ('h5ad',)},
         preparation_owner=prepare_operation, scientific_contract=scientific_contract,
         application_inputs=frozenset(('source_label', 'label')),
         exception_classifier=classify, durable_hooks=DurableToolHooks(owner.execute, publication.recover),
@@ -194,9 +179,9 @@ def tool_spec():
             'matrix_path': _planning_result('Combined H5AD.', bindable=True, artifact=A.RAW_SCATAC),
             'matrix_sha256': _planning_result('Combined H5AD digest.', bindable=True, artifact=A.RAW_SCATAC)}),
         planning=_tool_planning(PlanningToolRole.OPERATION,
-            'Concatenate selected H5ADs by observations in dataset_1, dataset_2, ... order using anndata.concat.',
-            'Use only for joint populations. For separate reference batches feed dataset to integration, excluding queries. Skip for an already merged reference.',
-            'Leave reference batch labeling to preparation unless explicitly requested. Omit unspecified join for preparation.'),
+            'Concatenate ordered H5AD datasets by cells using anndata.concat.',
+            'Use for a joint population. Preserve source keys in input order. Exclude independent queries from a reference population.',
+            'Preparation resolves unspecified joins and any required batch labeling.'),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),
             producer_ports=(Producer('dataset', 'native_matrix_h5ad.v1',
                 (member('dataset', 'matrix_path'), member('sha256', 'matrix_sha256')), multiple_sources=True),)))

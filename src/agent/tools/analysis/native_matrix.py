@@ -7,7 +7,6 @@ import json
 import csv
 import errno
 import os
-from functools import lru_cache
 from pathlib import Path
 import tempfile
 
@@ -253,18 +252,6 @@ def slice_cells(matrix, positions, orientation=None):
             if not isinstance(old_root, (bool, np.bool_)) and positions.count(old_root) == 1:
                 subset.uns['iroot'] = positions.index(old_root)
     return subset
-
-
-@lru_cache(maxsize=128)
-def _installed_parameter_metadata(executable, package, function):
-    import subprocess
-    script = Path(__file__).with_name('native_matrix_worker.py')
-    try:
-        result = subprocess.run([executable, '-B', str(script), '--parameters', package, function],
-            capture_output=True, text=True, check=True)
-        return json.loads(result.stdout)
-    except (OSError, subprocess.CalledProcessError, ValueError):
-        return {}
 
 
 def selected_root_axis(path, arguments):
@@ -702,7 +689,7 @@ class MatrixPackage:
         missing=[name for name in self.FUNCTIONS.get(function,()) if metadata.get(name,{}).get('required') and name not in kwargs]
         # The authorized ASW adapter resolves these native count operands after
         # selected-method execution; an explicit native-default request cannot.
-        if function in ('tl.kmeans','tl.hc') and arguments.get('parameter_selection')!='native_defaults':
+        if function in ('tl.kmeans','tl.hc') and arguments.get('parameter_selection')=='asw':
             missing=[name for name in missing if name!='num_clusters']
         values=dict(arguments);bound_kwargs=dict(kwargs);needs=[]
         for name in missing:
@@ -711,7 +698,7 @@ class MatrixPackage:
                 bound_kwargs[name]=known
                 continue
             observed=context.existing(arguments.get('input_path'))
-            choices=observed.fields('obs')[:64] if observed is not None and name in ('groupby','groups','batch') else ()
+            choices=observed.fields('obs') if observed is not None and name in ('groupby','groups','batch') else ()
             needs.append(ScientificInputRequirement('kwargs','kwargs','scalar',member=name,
                 choices=tuple(choices),dependencies=('source:bytes',),
                 applicability=dict(expected_types=metadata.get(name,{}).get('types',()),native_required=True),
@@ -747,19 +734,14 @@ class MatrixPackage:
             from . import snapatac_raw as raw
             self.invoke = self.invoke_snapatac2
             functions = {**functions, **raw.FUNCTIONS}
-            native_arguments = tuple(native_arguments) + tuple((key, 'Native ' + key + '; omitted retains its installed default.')
-                for key in sorted(set().union(*map(set, raw.FUNCTIONS.values())) - {k for k, _ in native_arguments}))
             self.RESULT_FIELDS = dict(RESULT_FIELDS, matrix_path=(str, type(None)), matrix_sha256=(str, type(None)),
                 n_cells=(int, type(None)), n_features=(int, type(None)),
                 fragments_path=(str, type(None)), fragments_sha256=(str, type(None)))
             self.DELIVERY_FILES = {**DELIVERY_FILES, **raw.RAW_FILES}
         self.FUNCTIONS, self.guidance = functions, guidance
         members = set().union(*map(set, functions.values()))
-        if package == 'scanpy':
-            documented = {key for key, _ in native_arguments}
-            native_arguments = (*native_arguments, *((key, 'Native PAGA plotting ' + key + '.')
-                for key in functions['pl.paga'] if key not in documented))
-        self.NATIVE_ARGUMENTS = tuple((key, text) for key, text in native_arguments if key in members)
+        descriptions = dict(native_arguments)
+        self.NATIVE_ARGUMENTS = tuple((key, descriptions.get(key, 'Native ' + key)) for key in sorted(members))
         self.TOOL = 'run_' + package.lower()
         self.KIND = 'native_' + package.lower() + '_matrix'
         self.CONTRACT = self.KIND.replace('_', '-') + '.v1'
@@ -898,14 +880,10 @@ class MatrixPackage:
 
     def parameter_metadata(self, function):
         """Inspect the same installed runtime used by native dispatch; run no science."""
-        if function not in self.FUNCTIONS or self.package == 'Signac':
+        from . import native_callable
+        if function not in self.FUNCTIONS:
             return {}
-        try:
-            executable = self.python_executable()
-        except NativeExecutionError:
-            executable=None
-        metadata=(_installed_parameter_metadata(str(executable), self.package, function)
-                  if executable is not None else {})
+        metadata = native_callable.parameter_metadata(self.package, function)
         if self.package=='snapatac2':
             from .snapatac_raw import parameter_metadata
             metadata=parameter_metadata(function,metadata)
@@ -960,7 +938,7 @@ class MatrixPackage:
                     implementation_paths.append(script.with_name('target_cluster_count.py'))
         implementation = _pins(implementation_paths)
         request = dict(stage=str(stage), package=self.package, version=self.version,
-            function_name=args['function_name'], kwargs=dict(self.native_arguments(args)), second_matrix=bool(args.get('second_path')))
+            function_name=args['function_name'], kwargs=dict(args['kwargs']), second_matrix=bool(args.get('second_path')))
         if args.get('minimum_cell_proportion') is not None:
             request['minimum_cell_proportion'] = args['minimum_cell_proportion']
         if self.package == 'episcanpy' and args['function_name'] == 'tl.geneactivity':
@@ -1051,7 +1029,7 @@ class MatrixPackage:
             from agent.tools._cancellation import _files
             request['operations'] = [dict(request), *(
                 dict(package=self.package, version=self.version, function_name=op['function_name'],
-                     kwargs=self.native_arguments(op), parameter_selection=op.get('parameter_selection'),
+                     kwargs=op['kwargs'], parameter_selection=op.get('parameter_selection'),
                      require_asw=op.get('require_asw', False), parameter_origin=op.get('parameter_origin'),
                      **({'local_layer': projection['layers'][op['count_slot']]}
                          if projection and op.get('count_slot') not in (None, 'X') else {}))
@@ -1182,6 +1160,8 @@ class MatrixPackage:
                 set(op) - handoff_arguments - {'step_id'}
                 for op in operations):
             raise ValueError('Operation requires an independent native input or publication')
+        members = [dict(op, kwargs=self.native_arguments(op)) for op in members]
+        operations = members[1:]
         if compact and (self.package != 'snapatac2' or args.get('input_orientation') not in (None, 'cells_by_features')):
             raise ValueError('Local peak projection requires the ordered SnapATAC2 peak source')
         root = Path(args['output_dir'])
@@ -1203,7 +1183,7 @@ class MatrixPackage:
                 with h5py.File(source['path'], 'r') as handle:
                     effective = declarations(handle, args)
                     reps = sorted({key for op in members if isinstance(
-                        key := self.native_arguments(op).get('use_rep'), str)})
+                        key := op['kwargs'].get('use_rep'), str)})
                     paths = ['obs', 'var', effective['count_slot']]
                     layers = {}
                     for op in operations:
@@ -1228,6 +1208,7 @@ class MatrixPackage:
             else:
                 effective, direct_input = python_input(args, stage, source)
             effective['input_sha256'] = source['sha256']
+            effective['kwargs'] = members[0]['kwargs']
             receipt = self.native(effective, stage, None, operations=operations,
                                   projection=projection, direct_input=direct_input)
             result_path = stage / 'result.h5ad'
@@ -1244,7 +1225,7 @@ class MatrixPackage:
             measurement = effective['matrix_semantics']
             peak_slot = effective['count_slot']
             for position, (op, completed) in enumerate(zip(members, receipt['operations'], strict=True)):
-                parameters = operation_parameters(dict(kwargs=self.native_arguments(op)), completed,
+                parameters = operation_parameters(op, completed,
                     effective['count_slot'] if position == 0 else op.get('count_slot', 'X'))
                 if position == 0 and '_cell_subset' in effective:
                     parameters['cell_subset'] = effective['_cell_subset']
@@ -1345,6 +1326,7 @@ class MatrixPackage:
                 effective['_second_cells'] = other.obs_names.to_numpy(dtype=str)
                 del other
             effective['input_sha256'] = source['sha256']
+            effective['kwargs'] = kwargs
             staged = stage / 'result.h5ad'
             if matrix is None:
                 receipt = self.native(effective, stage, None, direct_input=direct_input)
@@ -1485,26 +1467,36 @@ EPISCANPY = MatrixPackage('episcanpy', '0.4.0', 'episcanpy-0.4.0', {
     'tl.hc': ('num_clusters',),
     'tl.rank_features': ('groupby', 'omic', 'use_raw', 'groups', 'reference', 'n_features', 'rankby_abs', 'key_added', 'copy', 'method', 'corr_method'),
 }, (
+    ('key_added', 'Key for the native result in AnnData.'),
+    ('method', 'Statistical test for ranking features.'),
+    ('n_components', 'Number of latent semantic indexing components.'),
+    ('n_comps', 'Number of principal components to compute.'),
+    ('n_iter', 'Iteration count for the LSI decomposition.'),
+    ('random_state', 'Random state for the decomposition.'),
+    ('num_clusters', 'Number of clusters for k-means or hierarchical clustering.'),
+    ('omic', 'Modality for feature ranking.'),
+    ('groups', 'Groups to compare.'),
+    ('reference', 'Reference group for the comparison.'),
+    ('rankby_abs', 'Rank by the absolute score.'),
+    ('corr_method', 'Multiple testing correction method.'),
+    ('use_raw', 'Use the raw matrix for ranking.'),
     ('upstream', 'geneactivity upstream window in bp; native default 5000.'),
     ('feature_type', 'geneactivity exact GTF feature type; native default gene.'),
     ('annotation', 'geneactivity exact GTF source category; native default HAVANA, explicit null accepts all sources.'),
     ('layer_name', 'geneactivity native argument; installed 0.4.0 ignores this and returns new X.'),
     ('raw', 'geneactivity selects raw.X; native indexing still uses current var positions. Differing axes are recorded, not repaired or rejected by Agent.'),
-    ('n_comps', 'Native n_comps for the selected function; omitted retains its installed default.'),
-    ('zero_center', 'pca native centering; omitted retains its installed default.'),
+    ('zero_center', 'pca native centering.'),
     ('svd_solver', 'pca installed native solver.'),
-    ('random_state', 'Native random_state for the selected function; omitted retains its installed default.'),
     ('return_info', 'pca native return_info flag; AnnData results retain native slots.'),
     ('use_highly_variable', 'pca uses the existing var highly_variable flag when requested.'),
     ('dtype', 'pca native result dtype.'),
     ('copy', 'Native copy flag; returned AnnData is retained, source bytes stay immutable.'),
     ('chunked', 'pca/log1p native chunked processing flag.'),
     ('chunk_size', 'pca/log1p native processing chunk size.'),
-    ('n_neighbors', 'neighbors native neighborhood size; omitted retains its installed default.'),
+    ('n_neighbors', 'neighbors native neighborhood size.'),
     ('n_pcs', 'neighbors/tsne component count; native representation selection applies.'),
     ('use_rep', 'Exact native representation selector; omission retains installed selection/default.'),
     ('knn', 'neighbors hard nearest-neighbor threshold versus full kernel.'),
-    ('method', 'Native method for the selected function; omitted retains its installed default.'),
     ('metric', 'neighbors native metric name; no executable callable.'),
     ('metric_kwds', 'neighbors JSON metric options; no executable callbacks.'),
     ('n_dcs', 'dpt diffusion component count; existing uns.iroot identifies the supplied root cell.'),
@@ -1514,48 +1506,32 @@ EPISCANPY = MatrixPackage('episcanpy', '0.4.0', 'episcanpy-0.4.0', {
     ('neighbors_key', 'dpt/leiden/louvain existing uns neighborhood key; omitted uses native selection.'),
     ('perplexity', 'tsne native perplexity.'),
     ('early_exaggeration', 'tsne native early exaggeration.'),
-    ('learning_rate', 'tsne native learning rate; omitted retains its installed default.'),
+    ('learning_rate', 'tsne native learning rate.'),
     ('use_fast_tsne', 'tsne native implementation choice; no adapter substitution.'),
     ('n_jobs', 'tsne native worker count.'),
-    ('min_dist', 'umap native min_dist; omitted uses installed default.'),
-    ('spread', 'umap native spread; omitted uses installed default.'),
-    ('n_components', 'Native n_components for the selected function; omitted retains its installed default.'),
-    ('maxiter', 'umap native maxiter; omitted uses installed default.'),
-    ('alpha', 'Native alpha; omitted retains the installed function default.'),
-    ('gamma', 'umap native gamma; omitted uses installed default.'),
-    ('negative_sample_rate', 'umap native negative_sample_rate; omitted uses installed default.'),
-    ('init_pos', 'umap native init_pos; omitted uses installed default.'),
-    ('a', 'umap native a; omitted uses installed default.'),
-    ('b', 'umap native b; omitted uses installed default.'),
+    ('min_dist', 'umap native min_dist.'),
+    ('spread', 'umap native spread.'),
+    ('maxiter', 'umap native maxiter.'),
+    ('gamma', 'umap native gamma.'),
+    ('negative_sample_rate', 'umap native negative_sample_rate.'),
+    ('init_pos', 'umap native init_pos.'),
+    ('a', 'umap native a.'),
+    ('b', 'umap native b.'),
     ('norm', 'tfidf row normalization; installed default l1, not the docstring l2.'),
     ('layer_tfidf_key', 'tfidf destination layer, default tf-idf; X stays unchanged.'),
     ('base', 'log1p logarithm base; omission uses natural log.'),
     ('target_sum', 'normalize_total target library size; omitted uses the native median.'),
     ('exclude_highly_expressed', 'normalize_total excludes high-expression features from normalization-factor calculation.'),
     ('max_fraction', 'normalize_total native high-expression fraction threshold.'),
-    ('key_added', 'Native key_added for the selected function; omitted retains its installed default.'),
     ('layers', 'normalize_total exact layer names or all; no external objects.'),
     ('layer_norm', 'normalize_total layer scaling: null, after, or X.'),
     ('inplace', 'normalize_total: false leaves AnnData unchanged; epiScanpy discards the Scanpy return.'),
     ('tf_idf_layer', 'lsi existing TF-IDF layer; default tf-idf. No adapter-generated TF-IDF.'),
     ('algorithm', 'lsi native TruncatedSVD solver, default arpack.'),
-    ('n_iter', 'Native n_iter; omitted retains the installed function default.'),
     ('resolution', 'leiden/louvain native clustering resolution.'),
-    ('restrict_to', 'Native restrict_to; omitted retains the installed function default.'),
-    ('directed', 'Native directed; omitted retains the installed function default.'),
-    ('use_weights', 'Native use_weights; omitted retains the installed function default.'),
-    ('n_iterations', 'leiden native iterations, -1 until convergence; cap 1000 positive iterations.'),
-    ('obsp', 'Native obsp; omitted retains the installed function default.'),
-    ('flavor', 'Native flavor; omitted retains the installed function default.'),
-    ('num_clusters', 'Native num_clusters; omitted retains the installed function default.'),
+    ('n_iterations', 'leiden native iterations, -1 until convergence.'),
     ('groupby', 'Exact obs grouping field; native statistics retain supplied feature semantics.'),
-    ('omic', 'Native omic; omitted retains the installed function default.'),
-    ('use_raw', 'Native use_raw; omitted retains the installed function default.'),
-    ('groups', 'Native groups; omitted retains the installed function default.'),
-    ('reference', 'Native reference; omitted retains the installed function default.'),
     ('n_features', 'rank_features number of ranked features per group; no matrix subsetting.'),
-    ('rankby_abs', 'Native rankby_abs; omitted retains the installed function default.'),
-    ('corr_method', 'Native corr_method; omitted retains the installed function default.'),
 ), 'Native preprocessing, PCA/TF-IDF/LSI, neighbors, Leiden/Louvain, UMAP/t-SNE, DPT, kmeans/hierarchical clustering and feature ranking. kmeans/hc consume X_pca; graph methods need compatible Scanpy neighbors. DPT also needs diffusion maps and supplied uns.iroot. tfidf adds a layer; lsi consumes it. normalize_total(inplace=False) is a native no-op returning None. rank_features retains native method overrides/errors. No Agent-added preprocessing.')
 
 
@@ -1570,32 +1546,29 @@ SNAPATAC2 = MatrixPackage('snapatac2', '2.9.0', 'native-matrix-1', {
     'tl.marker_regions': ('groupby', 'pvalue'),
     'tl.diff_test': ('cell_group1', 'cell_group2', 'features', 'covariates', 'direction', 'min_log_fc', 'min_pct'),
 }, (
-    ('n_comps', 'Native n_comps for the selected function; omitted retains its installed default.'),
+    ('covariates', 'Additional covariates used in the differential test.'),
     ('use_dims', 'umap/knn/mnc_correct leading component count or exact integer indices.'),
     ('use_rep', 'Exact native representation selector; omission retains installed selection/default.'),
-    ('key_added', 'Native key_added for the selected function; omitted retains its installed default.'),
-    ('random_state', 'Native random_state for the selected function; omitted retains its installed default.'),
     ('inplace', 'Native mutation flag; false preserves independent returns in uns.agent_native_return.'),
-    ('n_neighbors', 'umap/knn/mnc_correct native neighbor count; omitted retains installed default.'),
-    ('min_dist', 'umap.UMAP native min_dist; omitted uses installed default.'),
-    ('spread', 'umap.UMAP native spread; omitted uses installed default.'),
-    ('metric', 'umap.UMAP native metric; omitted uses installed default.'),
-    ('n_epochs', 'umap.UMAP native n_epochs; omitted uses installed default.'),
-    ('learning_rate', 'umap.UMAP native learning_rate; omitted uses installed default.'),
-    ('init', 'umap.UMAP native init; omitted uses installed default.'),
-    ('negative_sample_rate', 'umap.UMAP native negative_sample_rate; omitted uses installed default.'),
-    ('repulsion_strength', 'umap.UMAP native repulsion_strength; omitted uses installed default.'),
-    ('local_connectivity', 'umap.UMAP native local_connectivity; omitted uses installed default.'),
-    ('set_op_mix_ratio', 'umap.UMAP native set_op_mix_ratio; omitted uses installed default.'),
-    ('a', 'umap.UMAP native a; omitted uses installed default.'),
-    ('b', 'umap.UMAP native b; omitted uses installed default.'),
+    ('n_neighbors', 'umap/knn/mnc_correct native neighbor count.'),
+    ('min_dist', 'umap.UMAP native min_dist.'),
+    ('spread', 'umap.UMAP native spread.'),
+    ('metric', 'umap.UMAP native metric.'),
+    ('n_epochs', 'umap.UMAP native n_epochs.'),
+    ('learning_rate', 'umap.UMAP native learning_rate.'),
+    ('init', 'umap.UMAP native init.'),
+    ('negative_sample_rate', 'umap.UMAP native negative_sample_rate.'),
+    ('repulsion_strength', 'umap.UMAP native repulsion_strength.'),
+    ('local_connectivity', 'umap.UMAP native local_connectivity.'),
+    ('set_op_mix_ratio', 'umap.UMAP native set_op_mix_ratio.'),
+    ('a', 'umap.UMAP native a.'),
+    ('b', 'umap.UMAP native b.'),
     ('verbose', 'Native progress verbosity for the selected function.'),
     ('n_jobs', 'Native parallel jobs for the selected function.'),
-    ('method', 'Native method for the selected function; omitted retains its installed default.'),
     ('resolution', 'leiden native clustering resolution.'),
     ('objective_function', 'leiden modularity or CPM objective.'),
     ('min_cluster_size', 'leiden minimum cluster size; smaller groups become -1.'),
-    ('n_iterations', 'leiden native iterations, -1 until convergence; cap 1000 positive iterations.'),
+    ('n_iterations', 'leiden native iterations, -1 until convergence.'),
     ('weighted', 'leiden uses exp(-distance) weights when true.'),
     ('n_features', 'select_features maximum selected features; no matrix subsetting.'),
     ('filter_lower_quantile', 'select_features lower count quantile exclusion.'),
@@ -1608,20 +1581,10 @@ SNAPATAC2 = MatrixPackage('snapatac2', '2.9.0', 'native-matrix-1', {
     ('weighted_by_sd', 'spectral native eigenvector scaling.'),
     ('chunk_size', 'spectral native processing chunk size.'),
     ('num_threads', 'spectral native thread count; installed default 32.'),
-    ('n_clusters', 'Native n_clusters; omitted retains the installed function default.'),
-    ('eps', 'Native eps; omitted retains the installed function default.'),
-    ('min_samples', 'Native min_samples; omitted retains the installed function default.'),
-    ('leaf_size', 'Native leaf_size; omitted retains the installed function default.'),
     ('batch', 'Exact obs batch field for mnc_correct; no invented batch labels.'),
-    ('n_iter', 'Native n_iter; omitted retains the installed function default.'),
     ('groupby', 'Exact obs grouping field; native statistics retain supplied feature semantics.'),
-    ('pvalue', 'Native pvalue; omitted retains the installed function default.'),
     ('cell_group1', 'Explicit ordered source cell names or indices for diff_test.'),
     ('cell_group2', 'Explicit ordered source cell names or indices for diff_test.'),
-    ('covariates', 'Native covariates; omitted retains the installed function default.'),
-    ('direction', 'Native direction; omitted retains the installed function default.'),
-    ('min_log_fc', 'Native min_log_fc; omitted retains the installed function default.'),
-    ('min_pct', 'Native min_pct; omitted retains the installed function default.'),
 ), 'Native BAM/fragments ingestion, QC, filtering and region matrices, alongside AnnData feature selection, spectral embeddings, graphs and clustering. Each call uses its selected native function and actual count unit. Non-inplace returns remain independent in uns.agent_native_return; no automatic embedding or biological validation.')
 
 SIGNAC = MatrixPackage('Signac', '1.16.0', 'signac-1', {
@@ -1633,14 +1596,13 @@ SIGNAC = MatrixPackage('Signac', '1.16.0', 'signac-1', {
     'corSparse': ('cov',),
 }, (
     ('assay', 'RunSVD assay name recorded by native DimReduc; no assay construction.'),
-    ('n', 'RunSVD requested singular components; native clamps to cells minus one; cap 512.'),
+    ('n', 'RunSVD requested singular components; native clamps to cells minus one.'),
     ('scale.embeddings', 'RunSVD native embedding scaling, default true.'),
     ('reduction.key', 'RunSVD native component key, default LSI_.'),
     ('scale.max', 'RunSVD optional symmetric clipping of scaled embeddings.'),
     ('verbose', 'RunTFIDF progress; BinarizeCounts/FindTopFeatures matrix methods accept but ignore it.'),
     ('irlba.work', 'RunSVD native IRLBA work space, default n*3.'),
     ('tol', 'RunSVD native IRLBA convergence tolerance.'),
-    ('method', 'Native method for the selected function; omitted retains its installed default.'),
     ('scale.factor', 'RunTFIDF native scaling, default 10000; method-specific effect.'),
     ('min.cutoff', 'FindTopFeatures matrix method accepts but ignores this assay-only selection argument; returns counts and percentile ranking, no filtering.'),
     ('cov', 'corSparse: return covariance instead of correlation; optional second matrix supplies native Y.'),
@@ -1670,15 +1632,15 @@ SCANPY = MatrixPackage('scanpy', '1.9.8', 'episcanpy-0.4.0', {
     'tl.score_genes': ('gene_list', 'ctrl_size', 'gene_pool', 'n_bins', 'score_name', 'random_state', 'copy', 'use_raw'),
     'tl.dpt': ('n_dcs', 'n_branchings', 'min_group_size', 'allow_kendall_tau_shift', 'neighbors_key', 'copy'),
 }, (
-    ('n_comps', 'Native n_comps for the selected function; omitted retains its installed default.'),
+    ('colorbar', 'Display a color scale for the PAGA plot.'),
+    ('fontweight', 'Font weight for the PAGA graph labels.'),
+    ('left_margin', 'Left margin of the PAGA plot.'),
+    ('use_raw', 'Use raw expression values for plot colors.'),
+    ('parallel', 'Legacy parallel execution option for calculating QC metrics.'),
     ('neighbors_key', 'Existing uns neighborhood key for the selected native function.'),
-    ('random_state', 'Native random_state for the selected function; omitted retains its installed default.'),
     ('copy', 'Native copy flag; returned AnnData is retained, source bytes stay immutable.'),
     ('zero_center', 'pca/scale native centering; centered scale materializes sparse values.'),
     ('max_value', 'scale native clipping threshold; omission does not clip.'),
-    ('layer', 'Native layer for the selected function; omitted retains its installed default.'),
-    ('obsm', 'Native obsm for the selected function; omitted retains its installed default.'),
-    ('expr_type', 'Native expr_type; omitted retains the installed function default.'),
     ('var_type', 'Native QC feature noun only, not biological qualification.'),
     ('min_counts', 'Inclusive minimum total X per feature for filter_genes.'),
     ('max_counts', 'Inclusive maximum total X per feature for filter_genes.'),
@@ -1686,76 +1648,44 @@ SCANPY = MatrixPackage('scanpy', '1.9.8', 'episcanpy-0.4.0', {
     ('max_cells', 'Inclusive maximum number of cells with positive X for each feature.'),
     ('qc_vars', 'Existing boolean var annotation keys for native QC summaries.'),
     ('percent_top', 'Native QC rank positions; omission retains installed defaults.'),
-    ('use_raw', 'Native use_raw; omitted retains the installed function default.'),
     ('inplace', 'Native mutation flag; false preserves independent returns in uns.agent_native_return.'),
-    ('log1p', 'Native log1p; omitted retains the installed function default.'),
-    ('parallel', 'Native parallel; omitted retains the installed function default.'),
     ('target_sum', 'normalize_total target library size; omitted uses the native median.'),
     ('exclude_highly_expressed', 'normalize_total excludes high-expression features from normalization-factor calculation.'),
     ('max_fraction', 'normalize_total native high-expression fraction threshold.'),
-    ('key_added', 'Native key_added for the selected function; omitted retains its installed default.'),
     ('layers', 'normalize_total exact layer names or all; no external objects.'),
     ('layer_norm', 'normalize_total layer scaling: null, after, or X.'),
     ('base', 'log1p logarithm base; omission uses natural log.'),
     ('chunked', 'pca/log1p native chunked processing flag.'),
     ('chunk_size', 'pca/log1p native processing chunk size.'),
-    ('n_top_genes', 'Native n_top_genes; omitted retains the installed function default.'),
-    ('min_disp', 'Native min_disp; omitted retains the installed function default.'),
-    ('max_disp', 'Native max_disp; omitted retains the installed function default.'),
-    ('min_mean', 'Native min_mean; omitted retains the installed function default.'),
-    ('max_mean', 'Native max_mean; omitted retains the installed function default.'),
-    ('span', 'Native span; omitted retains the installed function default.'),
-    ('n_bins', 'Native n_bins; omitted retains the installed function default.'),
-    ('flavor', 'Native flavor; omitted retains the installed function default.'),
     ('subset', 'Native highly_variable_genes subsetting; resulting feature positions and axes are retained.'),
-    ('batch_key', 'Native batch_key; omitted retains the installed function default.'),
-    ('check_values', 'Native check_values; omitted retains the installed function default.'),
     ('svd_solver', 'pca installed native solver.'),
     ('return_info', 'pca native return_info flag; AnnData results retain native slots.'),
     ('use_highly_variable', 'pca uses the existing var highly_variable flag when requested.'),
     ('dtype', 'pca native result dtype.'),
-    ('n_neighbors', 'neighbors native neighborhood size; omitted retains its installed default.'),
+    ('n_neighbors', 'neighbors native neighborhood size.'),
     ('n_pcs', 'neighbors/tsne component count; native representation selection applies.'),
     ('use_rep', 'Exact native representation selector; omission retains installed selection/default.'),
     ('knn', 'neighbors hard nearest-neighbor threshold versus full kernel.'),
-    ('method', 'Native method for the selected function; omitted retains its installed default.'),
     ('metric', 'neighbors/tsne native metric name; no executable callable.'),
     ('metric_kwds', 'neighbors JSON metric options; no executable callbacks.'),
     ('resolution', 'leiden native clustering resolution.'),
-    ('restrict_to', 'Native restrict_to; omitted retains the installed function default.'),
-    ('directed', 'Native directed; omitted retains the installed function default.'),
-    ('use_weights', 'Native use_weights; omitted retains the installed function default.'),
-    ('n_iterations', 'leiden native iterations, -1 until convergence; cap 1000 positive iterations.'),
-    ('obsp', 'Native obsp; omitted retains the installed function default.'),
-    ('min_dist', 'umap native min_dist; omitted uses installed default.'),
-    ('spread', 'umap native spread; omitted uses installed default.'),
-    ('n_components', 'Native n_components for the selected function; omitted retains its installed default.'),
-    ('maxiter', 'umap native maxiter; omitted uses installed default.'),
-    ('alpha', 'Native alpha; omitted retains the installed function default.'),
-    ('gamma', 'umap native gamma; omitted uses installed default.'),
-    ('negative_sample_rate', 'umap native negative_sample_rate; omitted uses installed default.'),
-    ('init_pos', 'umap native init_pos; omitted uses installed default.'),
-    ('a', 'umap native a; omitted uses installed default.'),
-    ('b', 'umap native b; omitted uses installed default.'),
+    ('n_iterations', 'leiden native iterations, -1 until convergence.'),
+    ('min_dist', 'umap native min_dist.'),
+    ('spread', 'umap native spread.'),
+    ('maxiter', 'umap native maxiter.'),
+    ('gamma', 'umap native gamma.'),
+    ('negative_sample_rate', 'umap native negative_sample_rate.'),
+    ('init_pos', 'umap native init_pos.'),
+    ('a', 'umap native a.'),
+    ('b', 'umap native b.'),
     ('perplexity', 'tsne native perplexity.'),
     ('early_exaggeration', 'tsne native early exaggeration.'),
-    ('learning_rate', 'tsne native learning rate; omitted retains its installed default.'),
+    ('learning_rate', 'tsne native learning rate.'),
     ('use_fast_tsne', 'tsne native implementation choice; no adapter substitution.'),
     ('n_jobs', 'tsne native worker count.'),
-    ('groups', 'Native groups; omitted retains the installed function default.'),
-    ('use_rna_velocity', 'Native use_rna_velocity; omitted retains the installed function default.'),
-    ('model', 'Native model; omitted retains the installed function default.'),
     ('groupby', 'Exact obs grouping field; native statistics retain supplied feature semantics.'),
-    ('reference', 'Native reference; omitted retains the installed function default.'),
-    ('n_genes', 'Native n_genes; omitted retains the installed function default.'),
-    ('rankby_abs', 'Native rankby_abs; omitted retains the installed function default.'),
-    ('pts', 'Native pts; omitted retains the installed function default.'),
-    ('corr_method', 'Native corr_method; omitted retains the installed function default.'),
-    ('tie_correct', 'Native tie_correct; omitted retains the installed function default.'),
     ('gene_list', 'Exact supplied feature IDs for score_genes; the native name does not establish gene annotation.'),
-    ('ctrl_size', 'Native ctrl_size; omitted retains the installed function default.'),
     ('gene_pool', 'Exact background feature IDs for score_genes.'),
-    ('score_name', 'Native score_name; omitted retains the installed function default.'),
     ('n_dcs', 'dpt diffusion component count; existing uns.iroot identifies the supplied root cell.'),
     ('n_branchings', 'dpt native branching count.'),
     ('min_group_size', 'dpt minimum group fraction or size.'),

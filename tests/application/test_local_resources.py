@@ -10,7 +10,7 @@ import sys
 import pytest
 
 from agent.application.local_resources import (
-    LocalResourceAdmission, RegisteredInput, ResourceAdmissionError, MAX_RECORD_BYTES,
+    LocalResourceAdmission, RegisteredInput, ResourceAdmissionError,
 )
 from agent.application.session_state import canonical, digest
 from agent.orchestration.registry import build_default_tool_registry, ToolArgumentError, ToolRegistry
@@ -172,7 +172,7 @@ def test_corrupt_or_incomplete_records_fail_closed(local, mutation, input_type):
     elif mutation == 'duplicate':
         payload = path.read_bytes()[:-1] + b',"format":"agent.local-resource.v1"}'
     elif mutation == 'oversize':
-        payload = b' ' * (MAX_RECORD_BYTES + 1)
+        payload = b' ' * (16385)
     else:
         if mutation == 'checksum':
             envelope['record']['label'] = 'changed'

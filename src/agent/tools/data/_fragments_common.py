@@ -8,7 +8,6 @@ import stat
 MAX_SUPPORT = 2**64 - 1
 MAX_TOTAL = 2**128 - 1
 TBI_LIMIT = 2**29
-MAX_LINE = 1024 * 1024
 TOOLCHAIN = json.loads(Path(__file__).with_name('_fragments_toolchain.json').read_text())
 PACKAGING_POLICY = {'bgzip': ['-c', '-l', '6', '-@', '1'], 'tabix': ['-p', 'bed'],
     'index_format': 'TBI', 'sort': ['--parallel=1', '-S', '64M', '-t', '\t',

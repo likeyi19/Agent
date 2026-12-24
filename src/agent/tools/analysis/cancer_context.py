@@ -55,7 +55,7 @@ def prepare_training(args, context, parent):
     if column is None and parent and parent.get('cancer_column') and categorical.has_field(source.path, parent['cancer_column']):
         column = parent['cancer_column']
     if column is None:
-        _ask(args, 'cancer_column', source.fields('obs')[:64], 'Select the observation field with measured cancer-type labels.')
+        _ask(args, 'cancer_column', source.fields('obs'), 'Select the observation field with measured cancer-type labels.')
     try:
         _, raw = categorical.observations(source.path, source.sha256, column)
         choices = _training_values(_exact_values(raw), parent)
@@ -130,7 +130,7 @@ def prepare_inference(args, source, training, *, positions=None):
         if label is None and column is None:
             compatible = _compatible_fields(source, fields, mapping, positions)
             if compatible:
-                _ask(args, 'cancer_column', compatible[:64],
+                _ask(args, 'cancer_column', compatible,
                      'Select the observed field with labels from the trained cancer model.', observed_selection=True)
             _ask(args, 'cancer_label', tuple(mapping), 'Select the trained cancer context shared by the selected cells.')
         values = [label]

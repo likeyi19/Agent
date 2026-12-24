@@ -12,7 +12,7 @@ from .registry import (ArtifactSemanticKind as A, DurableToolHooks, PlanningSour
     PlanningToolRole, ResultContract, ScientificAuthorityHooks, SemanticConsumerPortSpec as Consumer,
     SemanticProducerPortSpec as Producer, SemanticToolSpec, ToolSpec, _planning_argument as arg,
     _planning_result, _semantic_argument_port as scalar, _semantic_member as member,
-    _semantic_request as request, _semantic_request_member as rm, _tool_planning)
+    _tool_planning)
 from .scientific_inputs import ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement
 
 
@@ -128,7 +128,7 @@ def tool_spec():
                 scientific_parameter=True, conversational_json_object=True),
             input_sha256=arg((str,), 'Exact source digest.')),
         application_inputs=frozenset(('input_sha256', 'groups')),
-        source_encodings={'dataset': ('h5ad',)}, source_input_types={'dataset': ('h5ad',)},
+        source_input_types={'dataset': ('h5ad',)},
         preparation_owner=prepare_operation, scientific_contract=scientific_contract,
         collection_port=Producer('dataset', 'native_matrix_h5ad.v1',
             (member('dataset', 'path'), member('sha256', 'sha256')), lineage_from_port='dataset'),
@@ -151,8 +151,7 @@ def tool_spec():
             'Leave the exact field unresolved when the researcher identified a general grouping concept and several observed fields could materially change the result. Preparation offers observed fields.',
             'The resulting named datasets retain the source feature order. Select a published subset in a subsequent request to use it independently.'),
         semantic_planning=SemanticToolSpec(consumer_ports=(
-            Consumer('dataset', (member('dataset', 'input_path'),), True,
-                request_sources=(request('input_path', rm('dataset', 'input_path')),),
+            Consumer.supplied('dataset', (member('dataset', 'input_path'),), True,
                 accepted_upstream_types=('raw_scatac_dataset.v1', 'scatac_matrix_h5ad.v1', 'native_matrix_h5ad.v1',
                                          'cell_embedding_h5ad.v1', 'hierarchical_annotation_h5ad.v1')),
             scalar('output_dir', required=True),

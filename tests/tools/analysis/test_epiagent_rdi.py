@@ -502,7 +502,7 @@ def test_reference_input_routes(tmp_path, monkeypatch, separate):
     from agent.orchestration import AgentRequest, AgentRuntime, FileRunStore, RunStatus, build_default_tool_registry
     from agent.orchestration.semantic_compiler import (SemanticPlanCandidate, SemanticPlanStep, SemanticRegisteredChoiceSource,
         SemanticRequestInputSource as Input, SemanticStepOutputSource as Output,
-        build_semantic_compiler_contract, compile_semantic_plan)
+        compile_semantic_plan)
     from agent.tools.analysis import cell_representation as owner
     from agent.tools import _native_process
 
@@ -514,18 +514,17 @@ def test_reference_input_routes(tmp_path, monkeypatch, separate):
         for i, key in enumerate(['B', 'A'], 1):
             path = tmp_path / f'{key}.h5ad'
             data[data.obs.study == key].copy().write_h5ad(path)
-            args[f'input_{i}_path'] = str(path)
+            args.setdefault('input_paths', {})[f'source.{i-1}'] = str(path)
         steps.append(SemanticPlanStep('combine', 'concat_cells', (
-            Input('dataset_1', 'input_1_path'), Input('dataset_2', 'input_2_path'), Input('output_dir', 'output_dir'),
+            Input('datasets', 'source.0'), Input('datasets', 'source.1'), Input('output_dir', 'output_dir'),
             SemanticRegisteredChoiceSource('source_label', 'dataset'))))
         source = Output('dataset', 'combine', 'dataset')
     else:
         source = Input('dataset', 'input_path')
-    steps.append(SemanticPlanStep('rdi', owner.RDI, (source, *(Input(k, k) for k in args if not k.endswith('_path')))))
+    steps.append(SemanticPlanStep('rdi', owner.RDI, (source, *(Input(k, k) for k in args if k != 'input_paths' and not k.endswith('_path')))))
     registry = build_default_tool_registry()
     request = AgentRequest('reference', 'Integrate the selected reference batches.', args)
-    plan = compile_semantic_plan(request, SemanticPlanCandidate(tuple(steps)), registry,
-                                 build_semantic_compiler_contract(registry))
+    plan = compile_semantic_plan(request, SemanticPlanCandidate(tuple(steps)), registry)
     runtime = AgentRuntime(planner=SimpleNamespace(plan=lambda request, registry: plan),
                            registry=registry, run_store=FileRunStore(tmp_path/'store'))
     run = runtime.run(request)

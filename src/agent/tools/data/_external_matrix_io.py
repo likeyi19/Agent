@@ -13,11 +13,10 @@ from .scatac_fragments_v2_verifier import take_snapshots, check_snapshots
 from .scatac_qc_reference import _fsync_dir
 
 
-def reference(args, limits, *, contract=e):
+def reference(args, *, contract=e):
     snapshots = take_snapshots([args['reference_manifest_path']])
     _, ref, _ = contract.load_reference(args['reference_manifest_path'], expected_sha256=args['reference_manifest_sha256'])
-    if ((ref.species, ref.target_assembly) != (args['species'], args['assembly'])
-            or ref.ccre.feature_count > limits.max_features): m.fail('MATRIX_REFERENCE_MISMATCH')
+    if (ref.species, ref.target_assembly) != (args['species'], args['assembly']): m.fail('MATRIX_REFERENCE_MISMATCH')
     resources = [ref.genome.fasta.path, ref.genome.fai.path, ref.ccre.bed.path]
     if ref.annotation is not None: resources.append(ref.annotation.resource.path)
     snapshots = tuple(sorted(set(snapshots + take_snapshots(resources))))
@@ -28,13 +27,11 @@ def reference(args, limits, *, contract=e):
 
 def safe_h5(f):
     """No indirect storage, aliases, cycles or unbounded metadata trees."""
-    seen = set(); objects = 0
+    seen = set()
     def visit(group, depth):
-        nonlocal objects
         if depth > 2: m.fail('MATRIX_H5AD_INVALID')
         for key in group:
-            objects += 1
-            if objects > 64 or not isinstance(group.get(key, getlink=True), h5py.HardLink): m.fail('MATRIX_H5AD_INVALID')
+            if not isinstance(group.get(key, getlink=True), h5py.HardLink): m.fail('MATRIX_H5AD_INVALID')
             item = group[key]; address = h5py.h5o.get_info(item.id).addr
             if address in seen: m.fail('MATRIX_H5AD_INVALID')
             seen.add(address)
@@ -70,7 +67,7 @@ def inspect_axes(f, ref, args, db, budget, *, published=False):
     dims = np.asarray(f['X'].attrs.get('shape', []))
     if dims.shape != (2,) or dims.dtype.kind not in 'iu': m.fail('MATRIX_CSR_INVALID')
     n, p = map(int, dims)
-    if n > budget.limits.max_selected or p != ref.ccre.feature_count: m.fail('MATRIX_REFERENCE_MISMATCH')
+    if p != ref.ccre.feature_count: m.fail('MATRIX_REFERENCE_MISMATCH')
     oi = axis(f['obs'], n)
     extra = ('chrom','start','end') if 'chrom' in f['var'] else ()
     vi = axis(f['var'], p, extra)
@@ -78,7 +75,7 @@ def inspect_axes(f, ref, args, db, budget, *, published=False):
     digest = hashlib.sha256(b'agent.external-ordered-cells.v1\0')
     for left in range(0, n, io.CHUNK):
         for i, name in enumerate(f['obs'][oi].asstr()[left:left+io.CHUNK], left):
-            if not name or name != name.strip() or len(name.encode('utf-8')) > 4096 or any(ord(c) < 32 or ord(c) == 127 for c in name):
+            if not name or name != name.strip() or any(ord(c) < 32 or ord(c) == 127 for c in name):
                 m.fail('MATRIX_ROW_IDENTITY_INVALID')
             if published:
                 if db.execute('SELECT name FROM external_cells WHERE row=?', (i,)).fetchone() != (name,): m.fail('MATRIX_CONSERVATION_MISMATCH')
@@ -120,7 +117,7 @@ def inspect_axes(f, ref, args, db, budget, *, published=False):
 def build(args, output_dir, limits=io.MatrixLimits(), *, contract=e):
     """Private-stage writer. Final publication uses the existing matrix envelope."""
     source = Path(args['source_path']); root = Path(output_dir); root.mkdir()
-    ref, reference_snapshots = reference(args, limits, contract=contract)
+    ref, reference_snapshots = reference(args, contract=contract)
     before = tuple(sorted(set(reference_snapshots + take_snapshots([source]))))
     if source.stat().st_size > limits.max_scratch_bytes: m.fail('MATRIX_RESOURCE_LIMIT')
     if file_sha256(source) != args['source_sha256']: m.fail('MATRIX_SOURCE_MISMATCH')

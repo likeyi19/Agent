@@ -7,7 +7,6 @@ setwd(req$stage)
 kw <- req$kwargs
 for (key in c('promoterRegion','excludeChr','useSeqnames')) if (is.list(kw[[key]])) kw[[key]] <- unlist(kw[[key]])
 tryCatch({
- if (getArchRThreads() > 16 && is.null(kw$threads)) stop('Native default threads exceeds execution bound 16; explicitly select threads')
  if (req$function_name == 'createArrowFiles') {
    addArchRGenome('hg38', install=FALSE)
    paths <- paste0('input-', seq_len(req$n_inputs)-1L, '.tsv.gz')

@@ -7,14 +7,14 @@ validated against the actual plan before any execution is allowed.
 from collections.abc import Mapping
 from dataclasses import asdict, replace
 import json
-import inspect
 import re
 
 from agent.schemas import AgentRequest
+from agent.orchestration.semantic_prompt import capability_overview, parameter_description
 from agent.schemas.orchestration import _serialize, freeze_json_mapping
 from .session_state import OutputSelection, SessionTurn, SessionConflictError, digest, selection_uses
 from .turn_decisions import (IntentError, ExplicitArgument, ScalarChoiceArgument, SourceFieldArgument, SourceScopedArgument, SourceScopedChoiceArgument, InputRole,
-    _input_roles, _scientific_arguments, is_exact_string_argument, is_json_object_argument,
+    _input_roles, _scientific_arguments,
     visualization_operands,
 )
 
@@ -26,38 +26,12 @@ def _parameter_input(registry, tool_name, argument_name):
     if not registry.contains(tool_name):
         raise IntentError('unsupported_intent')
     tool = registry.get(tool_name)
-    from agent.orchestration.native_parameters import function_choices, input_name
-    native_functions = function_choices(tool)
-    argument = tool.required_arguments.get(argument_name, tool.optional_arguments.get(argument_name))
-    choice = (argument is not None and argument.planning is not None
-        and argument.planning.conversational_choice and str in argument.accepted_types
-        and bool(argument.choices) and all(v is None or type(v) is str and v.strip() for v in argument.choices)
-        and not argument.planning.accepted_artifact_kinds)
-    exact_string = argument is not None and is_exact_string_argument(argument)
-    json_object = argument is not None and is_json_object_argument(argument)
-    if (argument is None or argument.planning is None or not argument.planning.scientific_parameter
-            or not (choice or exact_string or json_object or any(t in argument.accepted_types for t in (bool, int, float)))
-            or tool.semantic_planning is None):
+    if argument_name not in tool.parameter_bindings:
         raise IntentError('unsupported_intent')
-    if exact_string or json_object:
-        ports = [port for port in tool.semantic_planning.consumer_ports
-                 if any(member.field_name == argument_name for member in port.members)]
-        if (len(ports) != 1 or len(ports[0].members) != 1
-                or ports[0].accepted_upstream_types or not ports[0].request_sources):
-            raise IntentError('ambiguous_parameter')
-        if len(ports[0].request_sources) > 1 and not {s.selector for s in ports[0].request_sources[1:]} <= {input_name(tool_name, f, argument_name) for f in native_functions}:
-            raise IntentError('ambiguous_parameter')
-        source = ports[0].request_sources[0]
-        if len(source.members) != 1 or source.members[0].name != ports[0].members[0].name:
-            raise IntentError('ambiguous_parameter')
-        return source.members[0].input_name, argument
-    inputs = {member.input_name for port in tool.semantic_planning.consumer_ports
-              for source in (port.request_sources[:1] if native_functions else port.request_sources) for member in source.members
-              if len(source.members) == 1 and any(field.name == member.name
-                  and field.field_name == argument_name for field in port.members)}
-    if len(inputs) != 1:
+    alias = tool.parameter_bindings[argument_name]
+    if alias is None:
         raise IntentError('ambiguous_parameter')
-    return inputs.pop(), argument
+    return alias, tool.required_arguments.get(argument_name) or tool.optional_arguments[argument_name]
 
 
 def captured_input_group(interaction, preceding=()):
@@ -227,12 +201,9 @@ def parameter_inputs(registry, tools=None):
     """Registered declarations and their exact request aliases."""
     for tool_name in registry.names() if tools is None else tools:
         tool = registry.get(tool_name)
-        for name in (*tool.required_arguments, *tool.optional_arguments):
-            try:
-                alias, spec = _parameter_input(registry, tool_name, name)
-            except IntentError:
-                continue
-            yield tool, name, alias, spec
+        for name, alias in tool.parameter_bindings.items():
+            if alias is not None:
+                yield tool, name, alias, tool.required_arguments.get(name) or tool.optional_arguments[name]
 
 
 def scientific_parameters(registry, tools=None):
@@ -240,54 +211,14 @@ def scientific_parameters(registry, tools=None):
     offered = []
     for tool, name, _, spec in parameter_inputs(registry, tools):
         tool_name = tool.name
-        item = dict(tool=tool_name, argument=name, required=name in tool.required_arguments,
-                    description=spec.planning.description)
-        if spec.planning.default_when_omitted is not inspect.Parameter.empty:
-            from agent.orchestration.semantic_prompt import _safe_registered_value
-            item['default_when_omitted'] = _safe_registered_value(spec.planning.default_when_omitted)
-        if name == 'function_name' and spec.planning.planner_choice:
-            item['native_scope'] = True
-        if spec.accepted_types == (bool,):
-            item['boolean'] = True
-        if spec.planning.conversational_count:
-            item['count'] = True
-        if spec.planning.conversational_percentage:
-            item['accepts_percentage'] = True
-        if spec.planning.conversational_choice:
-            item['choices'] = [value for value in spec.choices if value is not None]
-        elif is_json_object_argument(spec):
-            item['json_object'] = True
-            if spec.planning.conversational_members:
-                item['members'] = dict(spec.planning.conversational_members)
-            if spec.planning.conversational_member_pattern is not None:
-                item['member_pattern'] = spec.planning.conversational_member_pattern
-        elif is_exact_string_argument(spec):
-            if list in spec.accepted_types:
-                item['ordered_list'] = True
-            if spec.planning.selection_options:
-                item['selection_options'] = list(spec.planning.selection_options)
-            item.update(exact_string=True, provenance_role=(spec.planning.provenance_role.value if spec.planning.provenance_role is not None else None))
-            if spec.planning.observation_source in tool.source_input_types:
-                item['observation_source'] = spec.planning.observation_source
-                item['observation_axis'] = spec.planning.observation_axis
+        item = dict(tool=tool_name, argument=name,
+                    **parameter_description(tool, name, spec))
         offered.append(item)
     return offered
 
 
 def scientific_capabilities(registry):
-    """Registry descriptions and native signatures for one transient projection."""
-    result = {}
-    for name in registry.names():
-        tool = registry.get(name)
-        item = dict(description=tool.planning.description if tool.planning else name)
-        if tool.planning and tool.planning.conditional_notes:
-            item['notes'] = list(tool.planning.conditional_notes)
-        if tool.native_functions is not None:
-            item['package'] = tool.native_functions.package
-            item['functions'] = dict(tool.native_functions.functions)
-        result[name] = item
-    return result
-
+    return {name: capability_overview(registry.get(name)) for name in registry.planning_names}
 
 
 def _research_intent(interaction, decision):
@@ -367,7 +298,7 @@ def _research_intent(interaction, decision):
         references.extend(h for h in operands if h.startswith('g') and h not in references)
     if any(handle not in by_handle for handle in references):
         raise IntentError('invalid_reference')
-    if len(references) > (33 if export is not None else 32) or len(set(references)) != len(references):
+    if len(set(references)) != len(references):
         raise IntentError('invalid_reference')
     unfulfilled = get('unfulfilled', ())
     if any(text not in interaction.utterance for text in unfulfilled):
@@ -645,8 +576,7 @@ def _bind_arguments(registry, utterance, inputs, declarations, *, replace_existi
 
 def _replay_initial_inputs(registry, interaction, declarations):
     """Replay captured application policy; it grants no scientific authority."""
-    from .local_resources import (LocalResourceAdmission, RegisteredInput,
-        RegisteredInputGroup, group_role_inputs)
+    from .local_resources import (LocalResourceAdmission, RegisteredInputGroup, group_role_inputs)
     if (interaction.admitted or {}).get('roles'):
         from .local_resources import available_input_view
         interaction = available_input_view(interaction)
@@ -732,7 +662,6 @@ def _validate_argument_record(interaction):
                 raise ValueError('Arguments differ from admitted values.')
         if 'continuation' not in admitted and 'parameter_continuation' not in admitted:
             if interaction.submission is not None:
-                received = _serialize(interaction.submission)['execution_inputs']
                 if _replay_initial_inputs(registry, interaction, declarations) != values:
                     raise ValueError('Arguments changed unrelated received inputs.')
                 if (admitted.get('registered_input') is not None and admitted['registered_input'] != interaction.submission.get('registered_input')):
@@ -779,9 +708,8 @@ def _validate_input_role_record(interaction):
         return
     try:
         from agent.orchestration.historical_evaluation import declaration_registry
-        roles = _input_roles(_serialize(admitted.get('roles', [])))
-        if not grouped or not roles and not received.get('attachment_candidates'):
-            raise ValueError('Missing captured scientific input roles.')
+        if not grouped:
+            raise ValueError('Missing captured scientific input group.')
         declarations = _scientific_arguments(_serialize(admitted.get('arguments', [])))
         expected = _replay_initial_inputs(declaration_registry(), interaction, declarations)
         if expected != _serialize(admitted['inputs']):
@@ -875,7 +803,7 @@ def _missing_parameter_inputs(registry, tool_name, names, values):
 
 def _read_requested_parameters(registry, admitted, names):
     """Read the original unqualified parameter-question contract."""
-    if (not isinstance(names, (list, tuple)) or not 1 <= len(names) <= 8
+    if (not isinstance(names, (list, tuple)) or not names
             or any(not isinstance(name, str) for name in names)
             or len(set(names)) != len(names)):
         raise IntentError('invalid_prerequisite')
@@ -1298,12 +1226,6 @@ def _check_parameter_plan(registry, plan, admitted, interactions, *, interaction
                             if step.arguments.get('function_name') == expected]
             if not selected:raise IntentError('planning_failed')
             authorized.update((step.step_id,'function_name') for step in selected)
-    for step in plan.steps:
-        tool=registry.get(step.tool_name)
-        if tool.native_functions is not None:
-            functions=dict(tool.native_functions.functions);function=step.arguments.get('function_name');kwargs=step.arguments.get('kwargs',{})
-            if function not in functions or not isinstance(kwargs,Mapping) or set(kwargs)-set(functions[function]):
-                raise IntentError('invalid_parameter_value')
     return authorized
 
 
@@ -1357,7 +1279,7 @@ def _role_binding(origin, source, interaction):
     required = (origin.admitted or {}).get('required_roles', ())
     if (type(current) is not type(original) or current.composition != original.composition
             or current.attachment_candidates != original.attachment_candidates
-            or not len(original.members) <= len(current.members) <= (16 if original.attachment_candidates else len(required))
+            or len(current.members) < len(original.members)
             or current.members[:len(original.members)] != original.members
             or current.resource_choice != original.resource_choice
             or current.roles):
@@ -1370,8 +1292,7 @@ def _role_binding(origin, source, interaction):
 
 def _role_completion(registry, origin, source, interaction, roles, declarations):
     """Replay explicit associations and declarations against one captured group."""
-    from .local_resources import (LocalResourceAdmission, RegisteredInputGroup,
-        validate_group_roles, group_role_inputs)
+    from .local_resources import RegisteredInputGroup, validate_group_roles, group_role_inputs
     binding = _role_binding(origin, source, interaction)
     required = _serialize(origin.admitted['required_roles'])
     roles = _source_field_roles(registry, roles, declarations)
@@ -1862,6 +1783,10 @@ def planning_task(interaction, state, registry=None):
     if ordinary:
         task['ordinary_clarification'] = ordinary
     current = interaction.admitted or {}
+    if current.get('candidates'):
+        task['candidates'] = current['candidates']
+    if current.get('tool'):
+        task['tool'] = current['tool']
     if current.get('implementation_evidence'):
         task['requested_implementation'] = current['tool']
     if current.get('requested_parameters'):
@@ -1883,18 +1808,7 @@ def planning_task(interaction, state, registry=None):
             selected_group_column=current.get('annotation_arguments', {}).get('group_column'),
             grouping_columns=_serialize(evidence['grouping_columns']))
         if current['annotation'].get('generate_umap') is not None:
-            task['annotation_umap'] = dict(generate=current['annotation']['generate_umap'],
-                instruction=('Compute optional UMAP using registered native scATAC methods in this same plan, '
-                    'with its necessary representation prerequisites. Do not run Leiden to obtain UMAP. '
-                    'Native prerequisites can consume the registered inspect_scATAC dataset handoff of the selected accessibility input. '
-                    'Native tools expose multiple output ports: explicitly select source_port=dataset for the processed AnnData '
-                    'when chaining default inplace representation and UMAP operations; a bare step source is ambiguous. '
-                    'Use the UMAP dataset as the annotation source when the chain retains the selected accessibility counts, ordered axes and original grouping. Bind the supplied group_column on the retained obs. '
-                    'Inspection and optional UMAP do not require annotation groups, activity or activity_source inputs. '
-                    'The annotation coordinator prepares missing SnapATAC2 Gene Activity once. Retain explicit native kwargs. '
-                    'Include UMAP and annotation in the accepted outputs.'
-                    if current['annotation']['generate_umap'] else
-                    'Skip optional UMAP computation. Continue annotation and its other available figures and downloads.'))
+            task['annotation_umap'] = dict(generate=current['annotation']['generate_umap'])
     from .structured_parameters import parameter_projection
     if registry is None:
         from agent.orchestration.registry import build_default_tool_registry
@@ -1902,7 +1816,7 @@ def planning_task(interaction, state, registry=None):
     group = current.get('registered_input') or {}
     if group.get('roles'):
         from .local_resources import role_sources
-        task['input_roles'] = [dict(role, input=source.selector)
+        task['input_roles'] = [dict(role, input=role['source'] if registry.get(role['tool']).input_ports[role['port']].minimum_items else source.selector)
                                for role, source in role_sources(group['roles'], group['members'], registry)]
     settings, prepared = parameter_projection(current, state.interactions, registry, interaction=interaction)
     if prepared:task['prepared_parameter_values']=list(prepared)
@@ -1969,6 +1883,10 @@ def admit(sessions, interaction, decision, inputs):
                 request_id='turn-' + digest(dict(session=sessions._interaction_session_id, turn=interaction.turn_id)),
                 inputs=values)
     admitted.update(intent)
+    if decision.candidates:
+        if not set(decision.candidates) <= set(sessions._application.registry.planning_names):
+            raise IntentError('unsupported_intent')
+        admitted['candidates'] = list(decision.candidates)
     if decision.implementation_evidence is not None:
         admitted['implementation_evidence'] = decision.implementation_evidence
         _validate_implementation(sessions._application.registry.get(decision.target),
@@ -1985,12 +1903,10 @@ def admit(sessions, interaction, decision, inputs):
         from .local_resources import LocalResourceAdmission, ResourceAdmissionError
         owner = LocalResourceAdmission(sessions._application._workspace, registry=sessions._application.registry)
         original = owner._submission_binding(interaction.submission)
-        if not roles and not original.attachment_candidates:
-            raise IntentError('ambiguous_subject')
         if _serialize(original.execution_inputs) != values:
             raise ResourceAdmissionError('LOCAL_RESOURCE_BINDING_INVALID')
-        roles = [asdict(item) for item in roles]
-        completed = owner.bind_group(original, roles)
+        roles = [asdict(item) for item in roles] or _serialize(original.roles)
+        completed = owner.bind_group(original, roles) if roles else original
         values = _serialize(completed.execution_inputs)
         admitted.update(inputs=values, roles=roles, registered_input=completed.execution_attribution())
     elif roles:

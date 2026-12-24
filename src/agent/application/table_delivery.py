@@ -127,7 +127,7 @@ def _row_count(contract, role, manifest):
         return None
     _reject(manifest['contract_version'] != contract)
     value = manifest['selected_count' if role == 'selected' else 'row_count']
-    _reject(type(value) is not int or not 0 <= value <= qc.MAX_BARCODES
+    _reject(type(value) is not int or value < 0
             or value == 0 and role != 'selected')
     return value
 
@@ -148,8 +148,7 @@ def validate_scientific_table(stream, contract, role, manifest=None):
             _reject(manifest['contract_version'] != contract)
         header = _HEADERS[(contract, role)]
         expected = _row_count(contract, role, manifest)
-        limit = expected if expected is not None else qc.MAX_BARCODES
-        rows = _gzip_lines(stream, limit + int(header is not None))
+        rows = _gzip_lines(stream, None if expected is None else expected + int(header is not None))
         if header is not None:
             _reject(next(rows, None) != header)
         count = 0

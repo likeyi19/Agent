@@ -134,10 +134,10 @@ def validate_record(record):
            'scatac-qc-reference-bundle.v1': 'qc_reference_manifest'}.get(q['profile'])
     if (key is None or set(q['inputs']) != {key+'_path', key+'_sha256'}
             or (q['inputs'][key+'_path'], q['inputs'][key+'_sha256']) != (record.source_path, record.source_sha256)
-            or not isinstance(q['files'], list) or not 2 <= len(q['files']) <= 32):
+            or not isinstance(q['files'], list) or not 2 <= len(q['files'])):
         _fail('Unknown or inconsistent scientific reference version.')
     for name in ('session_id', 'origin_turn_id'):
-        if type(q[name]) is not str or not q[name] or len(q[name]) > 256: _fail('Missing private origin.')
+        if type(q[name]) is not str or not q[name]: _fail('Missing private origin.')
     paths = set()
     for row in q['files']:
         if (set(row) != {'path', 'sha256', 'size_bytes'} or not Path(row['path']).is_absolute()
@@ -249,7 +249,7 @@ class ScientificResourceLibrary:
     def entries(self):
         import json
         if not self.path.exists(): return ()
-        if self.path.is_symlink() or self.path.stat().st_size > 4 * 1024**2:
+        if self.path.is_symlink():
             _fail('Invalid scientific resource index.')
         def _json_object_pairs(pairs):
             result = {}
@@ -260,8 +260,7 @@ class ScientificResourceLibrary:
         def _reject_constant(value): _fail('Nonfinite scientific index value.')
         value = json.loads(self.path.read_text(), object_pairs_hook=_json_object_pairs, parse_constant=_reject_constant)
         if (not isinstance(value, dict) or set(value) != {'version', 'resources'}
-                or type(value['version']) is not int or value['version'] != 1 or not isinstance(value['resources'], list)
-                or len(value['resources']) > 256):
+                or type(value['version']) is not int or value['version'] != 1 or not isinstance(value['resources'], list)):
             _fail('Unsupported scientific resource index.')
         identities = set()
         for row in value['resources']:

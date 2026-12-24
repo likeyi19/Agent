@@ -18,14 +18,6 @@ import tempfile
 from . import scatac_reference as parent
 from .scatac_qc_profile import PROFILE_SHA256, canonical, fail, ScATACQCError
 
-MAX_MANIFEST_BYTES = 1024 * 1024
-MAX_ROW_BYTES = 4096
-MAX_TSS_ROWS = 1_000_000
-MAX_TRANSCRIPTS = 5_000_000
-MAX_SIDECAR_BYTES = 2 * 1024**3
-# Plain GENCODE 49 CHR is 3,323,462,848 bytes. Streaming GTF decoding
-# needs source-only headroom; derived sidecars and synthetic fixtures do not.
-MAX_ANNOTATION_BYTES = 4 * 1024**3
 TSS_DOMAIN = b'agent.qc-ordered-tss.v1\0'
 CONSTRUCTION_PROFILE = 'protein-coding-all-transcript-tss.v1'
 SYNTHETIC_PROFILE = 'synthetic-transcript-tsv.v1'
@@ -102,7 +94,7 @@ def _shape(value, cls):
 
 
 def _text(value):
-    if type(value) is not str or not value or len(value.encode('utf-8')) > 2048 or any(ord(c) < 33 or ord(c) == 127 for c in value):
+    if type(value) is not str or not value or any(ord(c) < 33 or ord(c) == 127 for c in value):
         fail()
 
 
@@ -111,24 +103,16 @@ def _sha(value):
         fail('QC_DIGEST_INVALID')
 
 
-def _integer(value, low=0, high=MAX_TRANSCRIPTS):
-    if type(value) is not int or not low <= value <= high:
+def _integer(value, low=0, high=None):
+    if type(value) is not int or value < low or (high is not None and value > high):
         fail()
 
 
-def _annotation_limit(parser_profile):
-    if parser_profile == GTF_PROFILE:
-        return MAX_ANNOTATION_BYTES
-    if parser_profile == SYNTHETIC_PROFILE:
-        return MAX_SIDECAR_BYTES
-    fail('QC_ANNOTATION_PARSER_UNQUALIFIED')
-
-
-def _resource(value, *, max_bytes=None):
+def _resource(value):
     d = _shape(value, QCResource)
     parent._path_text(d['path'])
     _sha(d['sha256'])
-    _integer(d['size_bytes'], 1, MAX_SIDECAR_BYTES if max_bytes is None else max_bytes)
+    _integer(d['size_bytes'], 1)
     return QCResource(**d)
 
 
@@ -145,8 +129,6 @@ def validate_scatac_qc_reference_bundle(value):
     """Closed, IO-free schema/profile validation; not biological qualification."""
     try:
         d = _shape(value.to_dict() if type(value) is ScATACQCReferenceBundle else value, ScATACQCReferenceBundle)
-        if len(canonical(d)) > MAX_MANIFEST_BYTES:
-            fail('QC_MANIFEST_LIMIT')
         if ((d['species'], d['assembly']) not in (('human', 'hg38'), ('mouse', 'mm10'))
                 or type(d['schema_version']) is not int or d['schema_version'] != 1
                 or d['artifact_type'] != 'agent.scatac-qc-reference-bundle'
@@ -157,7 +139,7 @@ def validate_scatac_qc_reference_bundle(value):
         for k in ('parent_reference_identity_sha256', 'ordered_contig_sha256', 'ordered_tss_sha256', 'resource_identity_sha256'):
             _sha(d[k])
         _text(d['classification_source'])
-        if type(d['contigs']) not in (list, tuple) or not 1 <= len(d['contigs']) <= 4096:
+        if type(d['contigs']) not in (list, tuple) or not d['contigs']:
             fail('QC_CONTIG_INVALID')
         contigs = []
         for c in d['contigs']:
@@ -183,12 +165,12 @@ def validate_scatac_qc_reference_bundle(value):
             fail('QC_ANNOTATION_PARSER_UNQUALIFIED')
         if a['parser_profile'] == GTF_PROFILE and a['source'] != 'GENCODE':
             fail('QC_ANNOTATION_SOURCE_INVALID')
-        a['resource'] = _resource(a['resource'], max_bytes=_annotation_limit(a['parser_profile']))
+        a['resource'] = _resource(a['resource'])
         d['annotation'] = QCAnnotationSource(**a)
         s = QCConstructionSummary(**_shape(d['construction'], QCConstructionSummary))
         for v in asdict(s).values():
             _integer(v)
-        _integer(d['tss_rows'], 1, MAX_TSS_ROWS)
+        _integer(d['tss_rows'], 1)
         if (s.transcript_rows != s.non_protein_coding + s.outside_qc_contigs + s.incomplete_window + s.eligible_transcripts
                 or s.eligible_transcripts != d['tss_rows'] + s.collapsed_tss_duplicates):
             fail('QC_CONSTRUCTION_INVALID')
@@ -207,17 +189,15 @@ def canonical_qc_reference_bundle_bytes(value):
     return canonical(validate_scatac_qc_reference_bundle(value).to_dict())
 
 
-def _file(path, *, max_bytes=None):
+def _file(path):
     p = parent._source_path(path)
-    if p.stat().st_size > (MAX_SIDECAR_BYTES if max_bytes is None else max_bytes):
-        fail('QC_RESOURCE_LIMIT')
     return QCResource(str(p), parent._file_hash(p), p.stat().st_size)
 
 
 def _lines(path):
     with open(path, 'rb') as f:
-        while line := f.readline(MAX_ROW_BYTES + 1):
-            if len(line) > MAX_ROW_BYTES or not line.endswith(b'\n') or b'\r' in line or b'\0' in line:
+        for line in f:
+            if not line.endswith(b'\n') or b'\r' in line or b'\0' in line:
                 fail('QC_ROW_INVALID')
             yield line
 
@@ -236,9 +216,7 @@ def _transcripts(path, parser_profile=SYNTHETIC_PROFILE):
         return
     if parser_profile != SYNTHETIC_PROFILE:
         fail('QC_ANNOTATION_PARSER_UNQUALIFIED')
-    for n, line in enumerate(_lines(path), 1):
-        if n > MAX_TRANSCRIPTS:
-            fail('QC_RESOURCE_LIMIT')
+    for line in _lines(path):
         a = line.decode('utf-8').rstrip('\n').split('\t')
         if len(a) != 7:
             fail('QC_ROW_INVALID')
@@ -268,8 +246,6 @@ def ordered_tss_sha256(records):
             fail('QC_TSS_INVALID')
         h.update(f'{chrom}\t{position}\t{position+1}\t{strand}\n'.encode())
         n += 1
-        if n > MAX_TSS_ROWS:
-            fail('QC_RESOURCE_LIMIT')
     if not n:
         fail('QC_TSS_EMPTY')
     return h.hexdigest()
@@ -304,7 +280,7 @@ def build_scatac_qc_reference_bundle(*, parent_manifest_path, parent_manifest_sh
         cs = tuple(classifications)
         if any(type(c) is not QCContig for c in cs) or [(c.name, c.length) for c in cs] != list(dictionary.items()):
             fail('QC_CONTIG_INVALID')
-        annotation = _file(annotation_path, max_bytes=_annotation_limit(parser_profile))
+        annotation = _file(annotation_path)
         before = [parent._snapshot(Path(x.path)) for x in (pr, annotation)]
         final = Path(output_dir).absolute()
         if final.exists() or final.is_symlink():
@@ -335,8 +311,6 @@ def build_scatac_qc_reference_bundle(*, parent_manifest_path, parent_manifest_sh
                     key = (rank, pos, strand)
                     if key != previous:
                         tss.write(f'{chrom}\t{pos}\t{pos+1}\t{strand}\n'.encode()); n += 1
-                        if n > MAX_TSS_ROWS:
-                            fail('QC_RESOURCE_LIMIT')
                     lineage.write(f'{chrom}\t{pos}\t{strand}\t{gene}\t{tx}\n'.encode())
                     previous = key
                 counts[5] = counts[4] - n
@@ -409,9 +383,7 @@ def reinspect_scatac_qc_reference_bundle_sources(value):
     try:
         resources = (b.parent_manifest, b.annotation.resource, b.tss, b.lineage)
         before = [parent._snapshot(Path(r.path)) for r in resources]
-        limits = (MAX_SIDECAR_BYTES, _annotation_limit(b.annotation.parser_profile),
-                  MAX_SIDECAR_BYTES, MAX_SIDECAR_BYTES)
-        if any(_file(r.path, max_bytes=limit) != r for r, limit in zip(resources, limits)):
+        if any(_file(r.path) != r for r in resources):
             fail('QC_RESOURCE_MISMATCH')
         p, dictionary = _parent(b.parent_manifest)
         if (p.reference_identity_sha256 != b.parent_reference_identity_sha256
@@ -471,24 +443,17 @@ def _pairs(items):
 
 
 def load_scatac_qc_reference_bundle(path, *, expected_sha256=None):
-    """Bounded manifest-only IO; no declared resource access."""
+    """Manifest-only IO; no declared resource access."""
     try:
         p = parent._source_path(path)
         from . import neutral_qc_reference as neutral
         with p.open('rb') as f:
-            raw = f.read(neutral.MAX_BYTES + 1)
-        if len(raw) > neutral.MAX_BYTES:
-            fail('QC_MANIFEST_LIMIT')
+            raw = f.read()
         sha = hashlib.sha256(raw).hexdigest()
         if expected_sha256 is not None and sha != expected_sha256:
             fail('QC_MANIFEST_MISMATCH')
-        try:
-            d = json.loads(raw.decode('utf-8'), object_pairs_hook=_pairs,
-                           parse_constant=lambda _: fail('QC_JSON_INVALID'))
-        except (ValueError, TypeError, RecursionError):
-            if len(raw) > MAX_MANIFEST_BYTES:
-                fail('QC_MANIFEST_LIMIT')
-            raise
+        d = json.loads(raw.decode('utf-8'), object_pairs_hook=_pairs,
+                       parse_constant=lambda _: fail('QC_JSON_INVALID'))
         if type(d) is dict and d.get('contract_version') == neutral.CONTRACT:
             if canonical(d) != raw:
                 fail('QC_JSON_INVALID')

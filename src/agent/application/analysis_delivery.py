@@ -500,7 +500,7 @@ def composed_analysis(sessions, session_id, resolved_export, *, turn_id):
     for name, slot in (('observations', 'obs'), ('representations', 'obsm')):
         for selection in resolved_export[name]:
             locator, field, destination = selection['accepted_output'], selection['field'], selection['destination']
-            if (type(destination) is not str or not destination.strip() or len(destination) > 256
+            if (type(destination) is not str or not destination.strip()
                     or destination in ('.', '..', '_index', '__categories') or '/' in destination or '\\' in destination
                     or any(ord(c) < 32 or ord(c) == 127 for c in destination)
                     or _unsafe_fact_field(destination) or _unsafe_fact_value(destination)
@@ -546,8 +546,8 @@ def composed_analysis(sessions, session_id, resolved_export, *, turn_id):
                         column not in _observation_fields(artifact, h, original=field.startswith('source:'))):
                     raise ExportSelectionError('selected_field_unavailable')
             components.append(dict(row, slot=slot, source_index=source_index))
-    if not 1 <= len(components) <= 32:
-        raise ValueError('Select between one and 32 accepted export fields.')
+    if not components:
+        raise ValueError('Select at least one accepted export field.')
     with _open_matrix_source(base['path'], base['managed_root']) as stream, h5py.File(stream, 'r') as supplied:
         for row in components:
             if row['destination'] in supplied.get(row['slot'], {}):

@@ -9,7 +9,7 @@ import pytest
 from agent.application import ResearchAgentApplication, SessionConflictError
 from agent.application import scientific_guidance as guidance
 from agent.application import scientific_dialogue as dialogue
-from agent.application.turn_decisions import parse_decision, IntentError, decision_schema
+from agent.application.turn_decisions import parse_decision, decision_schema
 from agent.schemas.orchestration import _serialize
 from agent.orchestration.executor import PlanExecutor
 from test_dialogue_evidence import app, accepted, forbid_work
@@ -279,12 +279,9 @@ def test_catalog_is_shared_projection_and_no_recommendation_rule(app, monkeypatc
     b = ask(app, 'other', model=Model(tools=('evaluate_cell_clustering',)))
     assert a.status == b.status == 'answered'
     assert a.guidance.candidates[0].reference['capability'] != b.guidance.candidates[0].reference['capability']
-    from agent.orchestration.semantic_prompt import build_semantic_planning_catalog
-    from agent.schemas import AgentRequest
-    assert guidance.catalog(app.registry) == build_semantic_planning_catalog(AgentRequest('g','g',{}),app.registry)
-    catalog = guidance.catalog(app.registry)
-    assert set(catalog['tools']) == set(app.registry.names()) - {'invoke_native_function'}
-    assert 'numerator_condition' in catalog['tools']['run_replicate_differential_accessibility'][1]
+    catalog = guidance.capability_details(app.registry, {'run_replicate_differential_accessibility':None})
+    assert set(catalog['tools']) == {'run_replicate_differential_accessibility'}
+    assert 'numerator_condition' in catalog['tools']['run_replicate_differential_accessibility']['parameters']
 
 
 def test_retry_preserves_candidate_identity_not_model_order(app, monkeypatch):
@@ -356,10 +353,9 @@ def test_bounds_and_corrupt_reference_validation(app,monkeypatch):
     a[0]['capability']='fake'
     with pytest.raises(ValueError):
         replace(s,interactions=(replace(i,guidance_candidates=a),))
-    monkeypatch.setattr(guidance,'MAX_CONTEXT_BYTES',1)
-    assert ask(app,'overflow').status=='unavailable'
-    with pytest.raises(IntentError):
-        parse_decision(json.dumps(dict(turn_schema_version=1,decision=decision(*(['r0']*5)))))
+    targets = [f'r{i}' for i in range(12)]
+    question = parse_decision(json.dumps(dict(turn_schema_version=1,decision=decision(*targets))))
+    assert [t.output for t in question.guidance.targets] == targets
 
 
 def test_navigation_during_generation_marks_captured_result_historical(app,monkeypatch):
@@ -426,7 +422,7 @@ def test_guidance_schema_remains_strict_and_source_scoped(app,monkeypatch):
                 assert set(candidate)=={'capability','explanation'}
                 assert 'inspect_scATAC' in candidate['capability']['enum']
                 assert candidate['explanation']['properties']['paragraphs']['minItems']==1
-                assert candidate['explanation']['properties']['paragraphs']['maxItems']==6
+                assert 'maxItems' not in candidate['explanation']['properties']['paragraphs']
             return response
     assert ask(app,model=ValidatingModel()).status=='answered'
     state=app.sessions.load('session')
@@ -434,8 +430,8 @@ def test_guidance_schema_remains_strict_and_source_scoped(app,monkeypatch):
     public=dialogue.public(captured,state,app.registry,sessions=app.sessions,utterance='What next?')
     assert 'guidance_predecessor' in public
     # Registry descriptions and precise input requirements, not a runnable flag.
-    c=guidance.catalog(app.registry)['tools']['run_replicate_differential_accessibility']
-    assert c[1]['design_type'][0] and c[1]['design_type'][5][2]
+    c=guidance.capability_details(app.registry, {'run_replicate_differential_accessibility':None})['tools']['run_replicate_differential_accessibility']
+    assert c['parameters']['design_type']['required'] and c['parameters']['design_type']['choices']
 
 
 def test_plain_m16_interaction_serialization_has_no_guidance_field(app):

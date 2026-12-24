@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Callable, Sequence
 
+from agent.schemas.orchestration import argument_items
 from agent.schemas import (
     AgentError,
     AgentPlan,
@@ -1871,7 +1872,7 @@ def _invalid_reference_diagnostic(
     arguments = getattr(step, "arguments", {})
     dependencies = getattr(step, "depends_on", ())
     step_id = getattr(step, "step_id", None)
-    for argument_name, argument in arguments.items():
+    for argument_name, _, argument in argument_items(arguments):
         if not isinstance(argument, StepOutputRef):
             continue
         producer = steps_by_id.get(argument.step_id)

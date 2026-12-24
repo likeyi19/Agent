@@ -20,9 +20,6 @@ from .scatac_reference import ResourceIdentity, SourceProvenance
 LIBRARY_CONTEXT_ARTIFACT_TYPE = "agent.scatac-library-processing-context"
 LIBRARY_CONTEXT_SCHEMA_VERSION = 1
 LIBRARY_CONTEXT_CONTRACT_VERSION = "scatac-library-processing-context.v1"
-MAX_CONTEXT_BYTES = 4 * 1024 * 1024
-MAX_GROUPS = 4096
-MAX_BARCODE_LENGTH = 256
 WHITELIST_SET_ALGORITHM = "sha256-ascii-sorted-lf.v1"
 WHITELIST_SYNTAX = "uppercase-acgt-uniform.v1"
 
@@ -147,16 +144,16 @@ def _shape(value, cls):
     return dict(value)
 
 
-def _text(value, maximum=4096):
+def _text(value):
     if (type(value) is not str or not value or value != value.strip()
-            or len(value) > maximum or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+            or any(ord(c) < 32 or ord(c) == 127 for c in value)):
         _fail("Invalid context text.")
     value.encode("utf-8")
 
 
 def _namespace(value):
     # Safe explicit labels, not file/group hashes or a final cell-ID encoding.
-    if type(value) is not str or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value) is None:
+    if type(value) is not str or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value) is None:
         _fail("Namespace requires an explicit safe label.", "LIBRARY_NAMESPACE_INVALID")
 
 
@@ -172,14 +169,14 @@ def _sha(value):
         _fail("Invalid SHA-256 identity.")
 
 
-def _positive(value, maximum=2**63 - 1):
-    if type(value) is not int or not 0 < value <= maximum:
+def _positive(value):
+    if type(value) is not int or value <= 0:
         _fail("Invalid positive integer.")
 
 
 def _collection(value):
-    if type(value) not in (list, tuple) or not 0 < len(value) <= MAX_GROUPS:
-        _fail("Expected a nonempty bounded collection.")
+    if type(value) not in (list, tuple) or not value:
+        _fail("Expected a nonempty collection.")
     return value
 
 
@@ -213,7 +210,7 @@ def _whitelist(value):
     r["provenance"] = _provenance(r["provenance"])
     d["resource"] = ResourceIdentity(**r)
     _positive(d["n_barcodes"])
-    _positive(d["barcode_length"], MAX_BARCODE_LENGTH)
+    _positive(d["barcode_length"])
     _sha(d["barcode_set_sha256"])
     if d["syntax"] != WHITELIST_SYNTAX or d["set_identity_algorithm"] != WHITELIST_SET_ALGORITHM:
         _fail("Unsupported whitelist syntax or identity algorithm.")
@@ -225,7 +222,7 @@ def _group_binding(value):
     _group_ids((d["group_id"],))
     if d["source"] not in ("fastq_read", "bam_cell_identifier", "bam_raw_sequence"):
         _fail("Barcode source is unresolved.", "LIBRARY_BARCODE_INVALID")
-    _text(d["locator"], 128)
+    _text(d["locator"])
     return GroupBarcodeBinding(**d)
 
 
@@ -241,7 +238,7 @@ def _library(value):
     if d["namespace_basis"] != "caller_declaration" or d["interpretation_basis"] != "caller_declaration":
         _fail("Namespace and interpretation require explicit caller declarations.")
     if d["source_library_id"] is not None:
-        _text(d["source_library_id"], 128)
+        _text(d["source_library_id"])
     basis = d["membership_basis"]
     if ((basis is MembershipBasis.SINGLE_GROUP and len(groups) != 1)
             or (basis is MembershipBasis.CALLER_SHARED_LIBRARY and len(groups) < 2)
@@ -251,7 +248,7 @@ def _library(value):
         d["whitelist"] = _whitelist(d["whitelist"])
     length = d["declared_barcode_length"]
     if length is not None:
-        _positive(length, MAX_BARCODE_LENGTH)
+        _positive(length)
         if d["whitelist"] is not None and length != d["whitelist"].barcode_length:
             _fail("Declared barcode length contradicts the whitelist.", "LIBRARY_BARCODE_INVALID")
     raw = d["barcode_interpretation"] is BarcodeInterpretation.RAW_SEQUENCE
@@ -285,8 +282,6 @@ def _context_digest(context):
 
 def _parse_context(value, *, check_digest):
     d = _shape(value.to_dict() if type(value) is LibraryProcessingContext else value, LibraryProcessingContext)
-    if len(_json_bytes(d)) > MAX_CONTEXT_BYTES:
-        _fail("Context byte limit exceeded.")
     if (d["artifact_type"] != LIBRARY_CONTEXT_ARTIFACT_TYPE
             or type(d["schema_version"]) is not int or d["schema_version"] != 1
             or d["contract_version"] != LIBRARY_CONTEXT_CONTRACT_VERSION):
@@ -364,15 +359,13 @@ def _reject_constant(value):
 
 def load_scatac_library_processing_context(path: str | Path, *, expected_sha256: str | None = None
                                          ) -> tuple[Path, LibraryProcessingContext, str]:
-    """Read only bounded context JSON; no M10 artifact, whitelist or raw IO."""
+    """Read only context JSON; no M10 artifact, whitelist or raw IO."""
     try:
         if expected_sha256 is not None:
             _sha(expected_sha256)
         resolved = _local_path(path)
         with resolved.open("rb") as handle:
-            payload = handle.read(MAX_CONTEXT_BYTES + 1)
-        if len(payload) > MAX_CONTEXT_BYTES:
-            _fail("Context byte limit exceeded.", "LIBRARY_JSON_INVALID")
+            payload = handle.read()
         digest = hashlib.sha256(payload).hexdigest()
         if expected_sha256 is not None and digest != expected_sha256:
             _fail("Context manifest byte identity changed.", "LIBRARY_DIGEST_MISMATCH")

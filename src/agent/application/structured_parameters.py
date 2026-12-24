@@ -44,14 +44,14 @@ def parameter_slots(registry, target, requests):
         declaration_input(registry, d, ordinary)
         if member is not None:
             native = registry.get(d.tool).native_functions
-            allowed = (dict(native.functions).get(d.native_function, ()) if native is not None
+            allowed = (native.functions.get(d.native_function, ()) if native is not None
                        else dict(spec.planning.conversational_members))
             if d.argument != 'kwargs' or member not in allowed:
                 raise IntentError('invalid_parameter_value')
             row['member'] = member
         key = 'parameter.value_' + digest(row)[:16]
         slots[key] = row
-    if not 1 <= len(slots) <= 8:
+    if not slots:
         raise IntentError('invalid_prerequisite')
     return slots
 
@@ -496,15 +496,16 @@ def bind_plan(plan, rows, inputs, registry, admitted):
     steps = list(plan.steps)
     for row in rows:
         from agent.orchestration.native_parameters import resolved_parameter
-        step, value = resolved_parameter(plan.steps,row,registry,admitted,effective_value(row,rows,inputs,registry))
+        step, value = resolved_parameter(steps,row,registry,admitted,effective_value(row,rows,inputs,registry))
         arguments = dict(step.arguments)
         if row['argument'] == 'kwargs':
             value = {**_serialize(arguments.get('kwargs', {})), **value}
         arguments[row['argument']] = value
-        registry.validate_arguments(step.tool_name, arguments)
         steps[steps.index(step)] = replace(step, arguments=arguments)
-        plan = replace(plan, steps=tuple(steps))
-    return plan
+    for before, step in zip(plan.steps, steps):
+        if step is not before:
+            registry.validate_arguments(step.tool_name, step.arguments)
+    return replace(plan, steps=tuple(steps))
 
 
 def check_plan(plan, rows, inputs, registry, admitted):
@@ -543,6 +544,7 @@ def assert_parameter_projection(plan, rows, registry, admitted, *, prepared_valu
     """Final admission asserts the same rows consumed by compiler binding."""
     from agent.orchestration.native_parameters import resolved_parameter, assert_native_parameter_scopes
     authorized = set()
+    owned = {}
     for prepared, settings in ((False, rows), (True, prepared_values)):
         for row in settings:
             step, expected = resolved_parameter(plan.steps, row, registry, admitted, row['value'],
@@ -563,7 +565,9 @@ def assert_parameter_projection(plan, rows, registry, admitted, *, prepared_valu
                     or row['argument']!='kwargs' and actual!=expected):
                 raise IntentError('planning_failed')
             authorized.add((step.step_id, row['argument']))
-    assert_native_parameter_scopes(plan.steps, (*rows, *prepared_values), registry, admitted)
+            if row['argument'] == 'kwargs' and registry.get(step.tool_name).native_functions:
+                owned.setdefault(step.step_id, set()).update(row['value'])
+    assert_native_parameter_scopes(plan.steps, owned, registry, admitted)
     return authorized
 
 
@@ -572,36 +576,26 @@ def catalog(registry, tool_name=None, function=None):
     from .dialogue_execution import scientific_parameters
     names = [tool_name] if tool_name else registry.names()
     tools = []
-    parameters = scientific_parameters(registry, names)
     for name in names:
         tool = registry.get(name)
         specs = {**tool.required_arguments, **tool.optional_arguments}
         rows = []
-        for parameter in parameters:
-            if parameter['tool'] != name or parameter['argument'] in ('kwargs', 'function_name'):
+        for parameter in scientific_parameters(registry, (name,)):
+            if parameter['argument'] in ('kwargs', 'function_name'):
                 continue
             spec = specs[parameter['argument']]
-            row = dict(parameter, types=[kind.__name__ for kind in spec.accepted_types])
+            row = parameter
             if spec.minimum is not None:
                 row['minimum'] = spec.minimum
             rows.append(row)
-        functions = [] if tool.native_functions is None else list(dict(tool.native_functions.functions))
+        functions = [] if tool.native_functions is None else list(tool.native_functions.functions)
         item = dict(tool=name, functions=functions, parameters=rows)
         if function is not None:
-            if function not in functions:
-                raise ValueError('Choose a registered native function.')
-            spec = tool.optional_arguments['kwargs']
-            descriptions = dict(spec.planning.conversational_members)
-            metadata = ({} if tool.native_functions.parameter_metadata is None else
-                        tool.native_functions.parameter_metadata(function))
             kwargs = []
-            for key in dict(tool.native_functions.functions)[function]:
-                row = dict(argument=key, description=descriptions.get(key, 'Native ' + key), types=[])
-                row.update(metadata.get(key, {}))
+            for key, metadata in tool.native_parameters(function).items():
+                row = {'argument': key, 'types': [], **metadata}
                 if 'editor_types' in row:
                     row['types'] = row.pop('editor_types')
-                if 'editor_choices' in row:
-                    row['choices'] = row.pop('editor_choices')
                 kwargs.append(row)
             item['kwargs'] = kwargs
         if rows or functions:
@@ -1128,7 +1122,8 @@ def prepare_result_edit(sessions, interaction):
                     raise ParameterEditUnavailable('Select canonical species and tissue values from the managed marker reference.')
                 args.update(scoped)
         semantic = registry.get(step.tool_name).semantic_planning
-        for name, value in args.items():
+        from agent.schemas.orchestration import argument_items
+        for name, index, value in argument_items(args):
             if isinstance(value, StepOutputRef) and value.step_id not in affected:
                 producer = registry.get(planned[value.step_id].tool_name).semantic_planning
                 consumers = [p for p in semantic.consumer_ports if any(m.field_name == name for m in p.members)]
@@ -1145,7 +1140,13 @@ def prepare_result_edit(sessions, interaction):
                         continue
                 if len(compatible) != 1:
                     raise ParameterEditUnavailable('This recorded dependency has no unambiguous supported accepted-output binding.')
-                args[name] = PriorOutputRef(compatible[0], value.output_key)
+                reference = PriorOutputRef(compatible[0], value.output_key)
+                if index is None:
+                    args[name] = reference
+                else:
+                    if not isinstance(args[name], list):
+                        args[name] = list(args[name])
+                    args[name][index] = reference
             elif name == 'output_dir' and isinstance(value, str):
                 try:
                     args[name] = str(new_root / Path(value).relative_to(old_root))

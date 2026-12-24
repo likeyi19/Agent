@@ -13,7 +13,7 @@ from agent.orchestration.registry import PlanningSourceEligibility
 from agent.orchestration.preparation_dependencies import accepted_source_identity, requirement_sources
 from agent.orchestration.semantic_compiler import (
     resolve_candidate, prepare_analysis, compile_analysis, AnalysisDisposition, ScientificRequirement, ScientificInputRequired,
-    ScientificInputRequirement, SemanticContextSource,
+    ScientificInputRequirement, SemanticContextSource, SemanticRequestInputSource,
 )
 from . import preparation_state as records
 from .session_state import digest
@@ -71,16 +71,18 @@ def pending_plan(previous, interactions, registry, context=None):
         return {}
     candidate = records.amended_products(candidate, interactions, previous)
     handles = {item.binding:item.handle for item in context.items} if context else {}
-    def operand(source):
+    def operand(tool, source):
         row = dict(port=source.target_port)
         if isinstance(source, SemanticContextSource):
             row['handle'] = handles.get(source.binding)
         else:
             row.update({k:v for k,v in asdict(source).items() if k != 'target_port'})
+            if 'input_name' in row:
+                row['input_name'] = tool.source_label(source.target_port, row['input_name'])
         return row
     return dict(operations=[dict(step_id=s.step_id, tool=s.tool_name,
         choices=list(scientific_products(registry.get(s.tool_name))),
-        sources=[operand(source) for source in s.sources], control_dependencies=s.control_dependencies)
+        sources=[operand(registry.get(s.tool_name), source) for source in s.sources], control_dependencies=s.control_dependencies)
         for s in candidate.steps], products=[asdict(p) for p in candidate.products],
         retain=candidate.retain)
 
@@ -147,15 +149,50 @@ def _context(sessions, state, interaction, admitted):
     return state, current, replace(context, task=product_context(current, context), parameter_utterance=objective)
 
 
+def _bind_selected_files(candidate, group, registry):
+    """Use the plan's explicit handles with the same binder as preassigned roles."""
+    from .local_resources import resolve_group_roles
+    roles = [dict(tool=step.tool_name, port=s.target_port, source=s.input_name)
+             for step in candidate.steps for s in step.sources
+             if isinstance(s, SemanticRequestInputSource) and s.input_name.startswith('source.')]
+    if not roles:
+        return candidate, None
+    values, resolved = resolve_group_roles(group, roles, registry)
+    bound = replace(group, roles=roles, execution_inputs=values)
+    selectors = {(r['tool'], r['port'], r['source']): spec.selector
+                 for r, spec in resolved
+                 if not registry.get(r['tool']).input_ports[r['port']].minimum_items}
+    if selectors:
+        def resolve(step, source):
+            if isinstance(source, SemanticRequestInputSource):
+                name = selectors.get((step.tool_name, source.target_port, source.input_name))
+                if name:
+                    return replace(source, input_name=name)
+            return source
+        candidate = replace(candidate, steps=tuple(replace(step,
+            sources=tuple(resolve(step, s) for s in step.sources)) for step in candidate.steps))
+    return candidate, bound
+
+
 def _bind_candidate_history(analysis, registry, context):
     operations = {op.step_id: op for op in analysis.operations}
     steps = []
     for step in analysis.candidate.steps:
         # Freeze the actual operands, including corrections and deliberately
         # unresolved ports. A proposed handle is never a continuation receipt.
-        sources = [s for s in step.sources if not isinstance(s, SemanticContextSource)]
         arguments = operations[step.step_id].arguments
-        for port in registry.get(step.tool_name).semantic_planning.consumer_ports:
+        tool = registry.get(step.tool_name)
+        ordered = {port.name: iter(arguments.get(field, ())) for field, port in tool.ordered_arguments.items()}
+        sources = []
+        for source in step.sources:
+            if source.target_port in ordered:
+                value = next(ordered[source.target_port])
+                if isinstance(value, PriorOutputRef):
+                    source = SemanticContextSource(source.target_port, binding=value.binding)
+            elif isinstance(source, SemanticContextSource):
+                continue
+            sources.append(source)
+        for port in tool.input_ports.values():
             value = arguments.get(port.members[0].field_name)
             if isinstance(value, PriorOutputRef):
                 sources.append(SemanticContextSource(port.name, binding=value.binding))
@@ -263,7 +300,6 @@ def source_field_offers(registry, interaction, preceding, tool, argument, argume
                                            retained_obs=spec.planning.observation_axis == 'obs')
     if observed is None:
         return []
-    from itertools import islice
     axis = spec.planning.observation_axis
     sources = []
     if binding is not None and port.request_sources and not observed.filters and not overwritten:
@@ -280,14 +316,14 @@ def source_field_offers(registry, interaction, preceding, tool, argument, argume
         sources.append((dict(tool=tool.name, argument=argument, port=port.name, axis=axis, **observed.identity()), ()))
     offers = []
     for identity, fields in sources:
-        if not fields or len(fields) == 64 and (excluded or applicable_fields):
+        if not fields:
             fields = observed.fields(axis, include_numeric=axis == 'obs')
         eligible = (name for name in fields if name not in excluded and name not in overwritten
                     and (not applicable_fields or name in applicable_fields))
         offers.extend(dict(handle='field.' + digest(dict(identity, value=name)),
                            label=axis + '.' + name, argument=argument, value=name, source_field=identity,
                            component=dict(path=observed.path, sha256=observed.sha256))
-                      for name in islice(eligible, 64))
+                      for name in eligible)
     return offers
 
 
@@ -426,6 +462,14 @@ def prepare(sessions, state, interaction, admitted, *, record=None, intake_needs
     from .dialogue_execution import captured_input_group
     from .scientific_context import ScientificContext
     source_group = captured_input_group(current, state.interactions)
+    if 'roles' in admitted and not admitted['roles'] and source_group:
+        from .local_resources import group_sources
+        # The captured group can also contain unrelated Session history.
+        received = (current.submission or {}).get('registered_input', {})
+        selected = {m['resource_id'] for m in received.get('members', ())}
+        if selected:
+            context = replace(context, task=dict(context.task,
+                selected_sources=group_sources(source_group, selected)))
     view = ScientificContext.for_task(sessions, state, current, context, admitted, source_group)
     selected_source_pins = {}
     port_offers = {}
@@ -487,12 +531,17 @@ def prepare(sessions, state, interaction, admitted, *, record=None, intake_needs
     from agent.orchestration.prior_outputs import session_runs
     from .structured_parameters import prepared_values, scalar_bindings
     previous_candidate, previous_answers = candidate, history
+    selected_group = None
     bindings, answers_by_step = {}, {}
 
-    def analyze(request, proposal, registry, contract=None):
+    def analyze(request, proposal, registry):
         # A repair can replace the proposal. Always start from the confirmed
         # history, never the subset inherited by an unsuccessful attempt.
-        nonlocal candidate, context, history, answers_by_step, bindings
+        nonlocal candidate, context, history, answers_by_step, bindings, selected_group
+        if context.task.get('selected_sources'):
+            proposal, selected_group = _bind_selected_files(proposal, source_group, registry)
+            if selected_group:
+                request = replace(request, inputs=dict(request.inputs, **selected_group.execution_inputs))
         candidate = proposal
         port_offers.clear()
         selected_source_pins.clear()
@@ -503,7 +552,7 @@ def prepare(sessions, state, interaction, admitted, *, record=None, intake_needs
         answers_by_step = records.resource_bindings(state.interactions, record, history=history)
         bindings = scalar_bindings(context.task.get('prepared_parameter_values', ()), history)
         with planning_context(context):
-            return resolve_candidate(request, proposal, registry, contract, bindings=bindings,
+            return resolve_candidate(request, proposal, registry, bindings=bindings,
                                      resolve_ports=resolve_ports)
 
     with (scientific_resource_scope(None if reference_owner is None else reference_owner.library),
@@ -523,6 +572,11 @@ def prepare(sessions, state, interaction, admitted, *, record=None, intake_needs
             analysis = acquired.attempt.analysis
             candidate = analysis.candidate
             if analysis.disposition is not AnalysisDisposition.INVALID:
+                if selected_group:
+                    admitted = dict(admitted, roles=_serialize(selected_group.roles),
+                        registered_input=selected_group.attribution(),
+                        inputs=dict(admitted['inputs'], **_serialize(selected_group.execution_inputs)))
+                    current = replace(current, admitted=admitted)
                 candidate = _bind_candidate_history(analysis, app.registry, context)
                 # An offered handle may have been displaced by an exact input role.
                 # Resolve again only if that changed which answers apply.
@@ -862,11 +916,6 @@ def prepare(sessions, state, interaction, admitted, *, record=None, intake_needs
         from .dialogue_execution import _parameter_input
         for index, requested in enumerate(admitted.get('requested_parameters', ())):
             row = dict(tool=admitted['tool'], argument=requested) if isinstance(requested, str) else requested
-            optional = app.registry.get(row['tool']).optional_arguments.get(row['argument'])
-            evidence = row.get('evidence')
-            if optional and optional.planning and optional.planning.clarification_terms and evidence:
-                if not any(term in evidence.casefold() for term in (row['argument'], *optional.planning.clarification_terms)):
-                    continue
             matches = [op for op in analysis.operations if op.tool_name == row['tool']
                 and (row.get('native_function') is None or op.arguments.get('function_name') == row['native_function'])
                 and (row.get('step_id') is None or op.step_id == row['step_id'])]

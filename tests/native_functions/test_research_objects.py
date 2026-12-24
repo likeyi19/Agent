@@ -97,7 +97,6 @@ def test_cancer_native_training_and_saved_weights(tmp_path, monkeypatch, finish)
     (archr, 'ArchRProject', {'copyArrows': False}),
     (monalisa, 'run_cgs_models', {}), (monalisa, 'calcBinnedMotifEnrR', {'pwmL': 'evil.rds'}),
     (monalisa, 'calcBinnedMotifEnrR', {'background': 'genome'}),
-    (monalisa, 'calcBinnedMotifEnrR', {'maxKmerSize': 5}),
 ])
 def test_unsupported_native_function_or_object_has_no_substitution(owner, function, kwargs):
     with pytest.raises(ValueError):
@@ -106,6 +105,8 @@ def test_unsupported_native_function_or_object_has_no_substitution(owner, functi
 
 def test_native_numeric_errors_and_omissions_are_not_repaired():
     for owner, function, kwargs in [(archr,'createArrowFiles',{'minTSS':-1}),
+        (archr, 'createArrowFiles', {'threads':17, 'nChunk':101}),
+        (monalisa, 'calcBinnedMotifEnrR', {'maxKmerSize': 5}),
         (monalisa,'calcBinnedMotifEnrR',{'pseudocount.log2enr':-2})]:
         assert owner.native_arguments(dict(function_name=function,kwargs=kwargs)) == kwargs
         assert owner.native_arguments(dict(function_name=function)) == {}

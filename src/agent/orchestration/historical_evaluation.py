@@ -91,6 +91,28 @@ def declaration_registry(current=None):
 def recorded_registry(registry, step):
     """Select the declaration reader only for a retired input on an accepted step."""
     args = step.arguments
+    if step.tool_name == 'concat_cells' and 'input_paths' not in args:
+        # Keep signed arguments intact. Reconstruct only the observed fields of
+        # an old accepted step, never an executable version of its adapter.
+        tool = registry.get(step.tool_name)
+        fields = [key for key in args if key.startswith('input_') and key.endswith('_path')]
+        port = tool.ordered_arguments['input_paths']
+        if len(fields) < port.minimum_items or set(fields) != {f'input_{i+1}_path' for i in range(len(fields))}:
+            return registry
+        required = dict(tool.required_arguments)
+        member = required.pop('input_paths')
+        required.update(dict.fromkeys(fields, member))
+        inputs = [p for p in tool.input_ports.values() if p != port]
+        types = {}
+        for field in fields:
+            name = 'dataset_' + field.split('_')[1]
+            types[name] = tool.source_input_types[port.name]
+            inputs.append(SemanticConsumerPortSpec.supplied(name, (_semantic_member('dataset', field),),
+                True, accepted_upstream_types=port.accepted_upstream_types))
+        reader = replace(tool, function=_read_only, durable_hooks=None, preparation_owner=None,
+            required_arguments=required, source_input_types=types, source_encodings=types,
+            semantic_planning=replace(tool.semantic_planning, consumer_ports=tuple(inputs)))
+        return ToolRegistry(tuple(reader if name == tool.name else registry.get(name) for name in registry.names()))
     if (step.tool_name == 'map_query_data' and 'query_truth_label' in args
             or step.tool_name == 'transfer_cross_species_cell_labels' and 'label_correspondence' in args
             or step.tool_name == 'predict_osp_response' and 'ot_max_iterations' in args

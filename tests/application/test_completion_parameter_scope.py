@@ -59,10 +59,14 @@ def test_completion_excludes_unrelated_settings_but_followup_keeps_conversation(
     )
     assert result.text == 'local / 8192' and prompts[0]['question'] == current.utterance
     assert prompts[0]['conversation'] == [] and old.utterance not in json.dumps(prompts[0])
-    followup = replace(continuation, turn_id='read', utterance='What changed from my earlier request?')
+    followup = replace(continuation, turn_id='read', admitted=dict(focus='method', predecessor=old.turn_id), utterance='What changed from my earlier request?')
     rows.append(followup)
     scientific_dialogue.answer(sessions, 's', followup, model)
-    assert prompts[1]['conversation'] == [i.utterance for i in rows]
+    assert prompts[1]['conversation'] == [
+        dict(researcher=old.utterance, selected_predecessor=True),
+        dict(researcher=continuation.utterance),
+    ]
+    assert prompts[1]['question'] == followup.utterance
 
 
 def test_partial_correction_keeps_registry_grounded_sibling_operands(monkeypatch):

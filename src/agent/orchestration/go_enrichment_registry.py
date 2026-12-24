@@ -12,7 +12,7 @@ from .registry import (
     PlanningToolRole, ResultContract, ScientificAuthorityHooks, SemanticConsumerPortSpec as Consumer,
     SemanticProducerPortSpec as Producer, SemanticToolSpec, ToolSpec, _planning_argument as arg,
     _planning_result, _semantic_argument_port as scalar, _semantic_member as member,
-    _semantic_request as request, _semantic_request_member as rm, _tool_planning,
+    _tool_planning,
 )
 
 
@@ -66,8 +66,7 @@ def tool_spec():
         mapping_resources=arg((dict,), 'Installed same-species gene identifier mapping selections.', **structured),
     )
     table_types = ('gene_set_table.v1', 'native_genomic_table.v1')
-    source_ports = tuple(Consumer(port if port == 'study' else 'background_file', (member('dataset', port + '_path'),), False,
-            request_sources=(request(port + '_path', rm('dataset', port + '_path')),),
+    source_ports = tuple(Consumer.supplied(port if port == 'study' else 'background_file', (member('dataset', port + '_path'),), False,
             accepted_upstream_types=table_types) for port in ('study', 'background'))
     macro = Consumer('macro', (member('path', 'macro_path'), member('sha256', 'macro_sha256')), False,
                      accepted_upstream_types=(ccre_evolution.OWNERS[ccre_evolution.MACRO].CONTRACT,))
@@ -97,8 +96,7 @@ def tool_spec():
             'A planned macro-cCRE result can supply group and species options from '
             'its selected accepted landscape and exact pairing. If the requested choice depends on an as-yet unknown '
             'upstream publication, deliver that prerequisite and explain the accepted-result continuation. '
-            'Never substitute nearest genes or infer pooling, species, cluster names or IDs.',
-            capability_ids=('gene_ontology',)),
+            'Never substitute nearest genes or infer pooling, species, cluster names or IDs.'),
         semantic_planning=SemanticToolSpec(consumer_ports=(*source_ports, macro, plot_source, *(
             scalar(key, required=key in required) for key in (*required, *options)
             if key not in ('study_path', 'background_path', 'macro_path', 'macro_sha256', *go.PLOT_SOURCE))),

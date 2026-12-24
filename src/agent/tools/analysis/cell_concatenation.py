@@ -29,37 +29,36 @@ publication = NativePublication(tool=TOOL, kind=KIND, contract=CONTRACT,
 load, result = publication.load, publication.result
 
 
-def sources(values):
-    # JSON storage can sort field names lexically. Preserve numerical port order.
-    fields = (k for k in values if k.endswith('_path'))
-    return [values[k] for k in sorted(fields, key=lambda k: int(k.split('_')[1]))]
-
-
 def execute(values, execution_identity=None):
     from agent.tools._native_process import call
     return call(TOOL, dict(values=arguments(values), execution_identity=execution_identity),
                 lambda: _execute(values, execution_identity))
 
 
-def concat_cells(input_paths, output_dir, **options):
-    return execute(dict(output_dir=output_dir, **options,
-        **{f'input_{i}_path': path for i, path in enumerate(input_paths, 1)}))
+def concat_cells(input_paths, output_dir, *, join='inner', merge=None, uns_merge=None, label=None,
+                 source_label=None, keys=None, index_unique=None, fill_value=None, pairwise=False):
+    values = {key: value for key, value in locals().items() if value is not None}
+    values['input_paths'] = [str(path) for path in input_paths]
+    return execute(values)
 
 
 def _execute(values, execution_identity):
     import anndata as ad
     import h5py
     from . import peak_h5ad
+    from agent.tools.data.scatac_matrix_contract import absolute_path
 
-    args = arguments(values)
+    args = arguments(dict(values, input_paths=[str(p) for p in values['input_paths']]))
+    for path in args['input_paths']:
+        absolute_path(path)
     root = Path(args['output_dir'])
     root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()):
         raise ValueError('Concatenation destination must be empty.')
-    paths = sources(args)
+    paths = args['input_paths']
     if len(paths) < 2:
         raise ValueError('Select at least two H5AD inputs.')
-    options = {k: v for k, v in args.items() if k != 'output_dir' and not k.endswith('_path')}
+    options = {k: v for k, v in args.items() if k not in ('output_dir', 'input_paths')}
     before = snapshots(paths)
     inputs = []
     for path in paths:

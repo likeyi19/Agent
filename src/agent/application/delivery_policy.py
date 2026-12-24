@@ -7,25 +7,25 @@ import os
 
 @dataclass(frozen=True)
 class DeliveryPolicy:
-    source_bytes: int = 1024**3
-    delivered_bytes: int = 1024**3
+    source_bytes: int | None = None
+    delivered_bytes: int | None = None
     logical_bytes: int = 2 * 1024**3
     temporary_bytes: int = 16 * 1024**3
     chunk_bytes: int = 16 * 1024**2
     transfers: int = 2
-    checkpoint_bytes: int = 16 * 1024**3
+    checkpoint_bytes: int | None = None
 
     def __post_init__(self):
-        if any(type(value) is not int or value < 1 for value in vars(self).values()):
+        if any(type(value) is not int or value < 1 for key, value in vars(self).items()
+               if value is not None or key not in ('source_bytes', 'delivered_bytes', 'checkpoint_bytes')):
             raise ValueError('Scientific delivery limits must be finite positive integers.')
-        if self.chunk_bytes > self.logical_bytes or self.transfers > 32:
-            raise ValueError('Invalid scientific delivery chunk/concurrency policy.')
+        if self.chunk_bytes > self.logical_bytes:
+            raise ValueError('Invalid scientific delivery chunk policy.')
 
     @classmethod
-    def configured(cls, *, source_default=1024**3):
-        defaults = cls(source_bytes=source_default, delivered_bytes=source_default)
-        return cls(**{name: int(os.environ.get('AGENT_DELIVERY_' + name.upper(), value))
-                      for name, value in vars(defaults).items()})
+    def configured(cls):
+        return cls(**{name: int(os.environ['AGENT_DELIVERY_' + name.upper()])
+                      for name in cls.__dataclass_fields__ if 'AGENT_DELIVERY_' + name.upper() in os.environ})
 
 
 _POLICY = ContextVar('scientific_delivery_policy', default=None)

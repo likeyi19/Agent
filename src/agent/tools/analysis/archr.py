@@ -42,7 +42,7 @@ NATIVE_ARGUMENTS = tuple((k, {
     'addTileMat': 'createArrowFiles native default true.',
     'minTSS': 'Native TSS enrichment filtering threshold.',
     'minFrags': 'Native minimum fragment filtering threshold.',
-    'threads': 'Native thread count; execution cap 16. Omitted upstream default retained.',
+    'threads': 'Native thread count.',
 }.get(k, 'Native ArchR ' + k + '; applicable only to its registered functions.')) for k in dict.fromkeys(k for keys in FUNCTIONS.values() for k in keys))
 FACT_FIELDS = ('function_name', 'object_type', 'n_cells', 'available_matrices', 'assembly', 'parameters', 'source_identity', 'software_versions', 'measurement', 'limitations')
 RESULT_FIELDS = dict(status=(str,), contract_version=(str,), manifest_path=(str,), manifest_sha256=(str,),
@@ -71,12 +71,7 @@ def publication_files(value):
 
 
 def native_arguments(args):
-    kw = native_kwargs(FUNCTIONS, args)
-    if type(kw.get('threads')) in (int, float) and kw['threads'] > 16:
-        raise ValueError('ArchR threads exceeds execution bound 16')
-    if type(kw.get('nChunk')) in (int, float) and kw['nChunk'] > 100:
-        raise ValueError('ArchR nChunk exceeds execution bound 100')
-    return kw
+    return native_kwargs(FUNCTIONS, args)
 
 
 def parameter_prerequisites(args):
@@ -87,15 +82,12 @@ def parameter_prerequisites(args):
 
 
 def fragment_input(path, target, genome):
-    """Exact decoded records, bounded parsing and private BGZF/tabix packaging."""
+    """Exact decoded records, streamed parsing and private BGZF/tabix packaging."""
     with pysam.FastaFile(genome['genome']['fasta']['path']) as ref:
         bounds = {n: (i, size) for i, (n, size) in enumerate(zip(ref.references, ref.lengths))}
-    n = 0; decoded = 0
+    n = 0
     with pysam.BGZFile(str(target), 'wb') as out:
         for line in fragment_io.lines(path, fragment_io.encoding(path)):
-            decoded += len(line)
-            if len(line) > 4096 or decoded > 16 * 1024**3:
-                raise ValueError('ArchR fragments exceed bounded decoded storage')
             if line.startswith(b'#'):
                 out.write(line); continue
             if not line.endswith(b'\n') or b'\r' in line or b'\0' in line:
@@ -104,8 +96,6 @@ def fragment_input(path, target, genome):
             if width != 5 or '#' in barcode:
                 raise ValueError('ArchR entrance requires five-column fragments and barcodes without its sample separator #')
             n += 1
-            if n > 200_000_000:
-                raise ValueError('ArchR fragments exceed 200 million records')
             out.write(line)
     if not n:
         raise ValueError('Empty fragment input')
@@ -129,11 +119,11 @@ def accepted_snapshot(args, stage):
     archive = Path(path).parent / 'native-object.zip'
     with zipfile.ZipFile(archive) as bundle:
         names = bundle.namelist()
-        if len(names) != len(set(names)) or len(names) > 1024 or sum(x.file_size for x in bundle.infolist()) > 16 * 1024**3:
+        if len(names) != len(set(names)) or sum(x.file_size for x in bundle.infolist()) > shutil.disk_usage(stage).free:
             raise AuthorityError('Invalid or oversized native snapshot closure')
         for name in names:
             p = Path(name)
-            if p.is_absolute() or '..' in p.parts or len(p.parts) > 4:
+            if p.is_absolute() or '..' in p.parts:
                 raise AuthorityError('Invalid native snapshot member')
             target = stage / 'snapshot' / p
             target.parent.mkdir(parents=True, exist_ok=True)

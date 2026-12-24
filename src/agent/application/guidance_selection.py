@@ -109,7 +109,7 @@ def _check(sessions, state, interaction, selected, catalog_sha256):
     if selected['base_revision_id'] != interaction.base_revision_id:
         raise IntentError('ambiguous_revision')
     registry = sessions._application.registry
-    if selected['capability'] not in registry.names() or digest(guidance.catalog(registry)) != catalog_sha256:
+    if selected['capability'] not in registry.planning_names or registry.catalog_digest != catalog_sha256:
         raise IntentError('unavailable_context')
     for target in selected['targets']:
         view = dialogue._load(sessions, state.session_id, target)

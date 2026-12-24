@@ -9,7 +9,7 @@ from .registry import (
     PlanningToolRole, ResultContract, ScientificAuthorityHooks, SemanticConsumerPortSpec as Consumer,
     SemanticProducerPortSpec as Producer, SemanticToolSpec, ToolSpec, _planning_argument as arg,
     _planning_result, _semantic_argument_port as scalar, _semantic_member as member,
-    _semantic_request as request, _semantic_request_member as rm, _tool_planning,
+    _tool_planning,
 )
 
 
@@ -26,8 +26,7 @@ def tool_spec():
         options[path] = arg((str, Path), 'FASTA or genomic intervals for the ' + role + ' population.',
             source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.DNA_SEQUENCES, Artifact.SCATAC_PEAKS))
         options[sha] = arg((str,), 'Exact captured source checksum.', source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-        ports.append(Consumer(role, (member('path', path), member('sha256', sha)), False,
-            request_sources=(request(path, rm('path', path), rm('sha256', sha)),),
+        ports.append(Consumer.supplied(role, (member('path', path), member('sha256', sha)), False,
             accepted_upstream_types=('dna_sequences.v1', 'scatac_peaks.v2')))
         encodings[role] = ('fasta', 'bed', 'tsv', 'csv')
         input_types[role] = ('fasta', 'attachment')
@@ -122,8 +121,7 @@ def tool_spec():
             'unstratified input and pooling. Leave group and control correspondences unresolved when the researcher asks to choose.',
             'Use an accepted or planned landscape for analysis of its original cCRE members. Respect the exact requested '
             'cluster grouping, species, and category. If a selection depends on unknown future groups, publish the upstream '
-            'landscape before continuing with its actual groups. No model or macro-cCRE pairing is needed for standalone inputs.',
-            capability_ids=('motif_enrichment',)),
+            'landscape before continuing with its actual groups. No model or macro-cCRE pairing is needed for standalone inputs.'),
         semantic_planning=SemanticToolSpec(consumer_ports=(*ports, *(
             scalar(key, required=key in required) for key in (*required, *options) if key not in operands)),
             producer_ports=(Producer('enrichment', owner.CONTRACT,

@@ -255,7 +255,7 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
     # AnalysisSessions.respond supplies a per-call facade over the shared store.
     sessions._interaction_session_id = session_id
     answerer = interpreter if answerer is None else answerer
-    if type(utterance) is not str or (not utterance.strip() and not (submission or {}).get('resume_task_id') and not (submission or {}).get('rerun_revision_id') and not (submission or {}).get('parameter_overrides') and not (submission or {}).get('clarification_choice')) or len(utterance) > 4096:
+    if type(utterance) is not str or (not utterance.strip() and not (submission or {}).get('resume_task_id') and not (submission or {}).get('rerun_revision_id') and not (submission or {}).get('parameter_overrides') and not (submission or {}).get('clarification_choice')):
         raise ValueError('A bounded nonempty utterance is required.')
     try:
         state = sessions.load(session_id)
@@ -490,21 +490,18 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
         visible['dialogue']['resource_source'] = source_kind(submission)
         visible['dialogue']['reference_supplementation'] = (reference_resources is not None
             and source_kind(submission) == 'h5ad')
-        from .dialogue_execution import scientific_parameters, scientific_capabilities
+        from .dialogue_execution import scientific_capabilities
         source_fields = captured['dialogue'].get('source_fields', ())
         visible['dialogue']['source_fields'] = [dict(source=row['source'], fields=list(row['fields']),
                                                    complete=row['complete']) for row in source_fields]
         visible['dialogue']['coordinate_slots'] = [
             row['source'] + ':' + slot for row in source_fields
             for slot in row.get('axes', {}).get('obsm', {}).get('fields', ())]
-        visible['dialogue']['scientific_parameters'] = scientific_parameters(sessions._application.registry)
         visible['dialogue']['capabilities'] = scientific_capabilities(sessions._application.registry)
         if reference_resources is not None and reference_resources.library is not None:
             visible['dialogue']['sequence_models'] = reference_resources.library.sequence_models()
         from .local_resources import available_input_view
         role_submission = available_input_view(interaction, allow_empty=True).submission
-        if (submission or {}).get('available_input_overflow'):
-            visible['dialogue']['session_source_candidates_overflow'] = True
         if (role_submission is not None
                 and role_submission.get('registered_input', {}).get('composition') == 'scientific-role-selection.v1'):
             from .local_resources import LocalResourceAdmission, group_choices
@@ -583,8 +580,12 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
             from .structured_parameters import resolve_sources
             from .dialogue_execution import captured_input_group
             authoritative = resolve_sources(settings, captured_input_group(interaction))
-            decision, language = interpret(interpreter, utterance, visible, diagnostic_context=diagnostic_context,
-                authoritative=authoritative, include_language=True, inherited_language=inherited_language)
+            from .shared_resources import scientific_resource_scope
+            resources = getattr(sessions, '_reference_resources', None)
+            with scientific_resource_scope(resources.library if resources else None):
+                decision, language = interpret(interpreter, utterance, visible, registry=sessions._application.registry,
+                    diagnostic_context=diagnostic_context, authoritative=authoritative, include_language=True,
+                    inherited_language=inherited_language)
             if language is not None:
                 _update(sessions, turn_id, language=language, language_source='authored')
                 interaction = replace(interaction, language=language, language_source='authored')

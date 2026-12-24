@@ -42,7 +42,7 @@ def matrix_adoption_tool_spec():
     from .registry import (ToolSpec,DurableToolHooks,ResultContract,ArtifactSemanticKind as A,
         PlanningToolRole,PlanningSourceEligibility as S,SemanticToolSpec,SemanticConsumerPortSpec,
         SemanticProducerPortSpec,_planning_argument,_planning_result,_tool_planning,
-        _semantic_member as member,_semantic_request as request,_semantic_request_member as input_member,_semantic_argument_port)
+        _semantic_member as member,_semantic_argument_port)
     required={}
     for key in public.ARGUMENTS:
         description = ('Declared external value meaning; fragment_counts, insertion_counts or binary_accessibility. No historical counting proof.'
@@ -52,8 +52,8 @@ def matrix_adoption_tool_spec():
         required[key]=AdoptionArgument(spec.accepted_types,planning=spec.planning,choices={'species':('human','mouse'),'assembly':('hg38','mm10'),'matrix_semantics':e.SEMANTICS}.get(key,()))
     ports=[]
     for port,prefix in (('source','source'),('reference','reference_manifest')):
-        ports.append(SemanticConsumerPortSpec(port,tuple(member(s,prefix+'_'+s) for s in ('path','sha256')),True,
-            request_sources=(request(prefix+'_path',*(input_member(s,prefix+'_'+s) for s in ('path','sha256'))),)))
+        ports.append(SemanticConsumerPortSpec.supplied(port,
+            tuple(member(s, prefix + '_' + s) for s in ('path', 'sha256')), True))
     ports.extend(_semantic_argument_port(k,required=True) for k in ('species','assembly','matrix_semantics','output_dir'))
     ints={'artifact_schema_version','n_cells','n_features','nnz','total_count','zero_row_count'}
     return ToolSpec(scientific_contract=public.scientific_contract, name='adopt_scATAC_cell_by_ccre',function=public.adopt_scATAC_cell_by_ccre,required_arguments=required,optional_arguments={},
@@ -64,9 +64,9 @@ def matrix_adoption_tool_spec():
         durable_hooks=DurableToolHooks(public.execute_matrix,public.recover_matrix),
         planning=_tool_planning(PlanningToolRole.OPERATION,'Adopt exact external canonical cell-by-cCRE H5AD.',
             'Requires full ordered reference vocabulary, unique source cells, canonical int64 CSR and explicit value semantics.',
-            'Conserves external values and identities. No peak projection, fragment/QC/selection lineage or model-readiness claim.', capability_ids=('exact_matrix_adoption',)),
+            'Conserves external values and identities. No peak projection, fragment/QC/selection lineage or model-readiness claim.'),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(
-            SemanticProducerPortSpec('matrix','scatac_cell_by_ccre.external.v1',(member('manifest_path'),member('manifest_sha256'))),
+            SemanticProducerPortSpec('matrix','scatac_cell_by_ccre.external.v1',(member('manifest_path'),member('manifest_sha256')), companion='dataset'),
             SemanticProducerPortSpec('dataset','scatac_matrix_h5ad.v1',(member('dataset','matrix_path'),)),)))
 
 
@@ -130,7 +130,7 @@ def neutral_adoption_tool_spec():
     return replace(canonical, name='adopt_scATAC_cell_by_features',
         function=neutral_matrix_tool.adopt_scATAC_cell_by_features, required_arguments=required,
         scientific_contract=neutral_matrix_tool.scientific_contract,
-        source_encodings={'source': ('h5ad',)}, source_input_types={'source': ('h5ad',)},
+        source_input_types={'source': ('h5ad',)}, source_encodings=None,
         durable_hooks=DurableToolHooks(neutral_matrix_tool.execute, neutral_matrix_tool.recover),
         recovery_policy_version=neutral_matrix_tool.RECOVERY_POLICY,
         result_contract=replace(contract, name='NeutralMatrixResult',

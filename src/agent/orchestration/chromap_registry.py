@@ -12,10 +12,10 @@ def tool_spec():
     from .native_parameters import scalar_port
     from .native_matrix_registry import classify
     from .native_delivery import delivery_spec
+    native = NativeFunctionCatalog('Chromap', owner.FUNCTIONS, parameter_metadata=owner.parameter_metadata, output_available=owner.output_available)
     required = dict(reference_path=arg((str, Path), 'Exact native FASTA reference.', artifacts=(A.RAW_SCATAC,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
         output_dir=arg((str, Path), 'Managed native publication destination.'),
-        function_name=arg((str,), 'Native CLI operation: index or paired-end BED mapping.', choices=tuple(owner.FUNCTIONS),
-            scientific_parameter=True, conversational_choice=True, planner_choice=True))
+        function_name=native.function_argument('Native CLI operation: index or paired-end BED mapping.'))
     # AgentRequest freezes ordered lane arrays into tuples. This is the same
     # captured collection; the native owner still validates paths/lane pairing.
     optional = {field: arg((str, Path, list, tuple), 'Exact native ' + port + ' input; read/barcode lists are lanes of one declared library.',
@@ -30,7 +30,7 @@ def tool_spec():
     pub = owner.publication
     from agent.application.native_raw_handoff import prepare_operation
     return ToolSpec(source_encodings={p.name:(('fasta',) if p.name=='reference' else ('fastq',) if p.name in ('read1','read2','barcode') else ('chromap_index',) if p.name=='index' else ('barcode_whitelist',)) for p in ports}, source_input_types={p.name:(('fasta',) if p.name=='reference' else ('fastq',) if p.name in ('read1','read2','barcode') else ('attachment',)) for p in ports}, preparation_owner=prepare_operation, name=owner.TOOL, function=owner.invoke, required_arguments=required, optional_arguments=optional,
-        native_functions=NativeFunctionCatalog('Chromap', tuple(owner.FUNCTIONS.items()), output_available=owner.output_available),
+        native_functions=native,
         scientific_contract=owner.scientific_contract,
         result_contract=ResultContract('NativeChromapResult', owner.RESULT_FIELDS, planning_fields={key: result(
             'Exact native publication/file; null means unavailable for this operation.', bindable=True, artifact=A.RAW_SCATAC)

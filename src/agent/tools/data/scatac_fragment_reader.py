@@ -81,7 +81,7 @@ class VerifiedFragments:
 
     def iter_fragments(self, namespace):
         """Iterate one explicitly selected library in its canonical order."""
-        from .fragment_io import _bgzf_lines
+        from .fragment_io import lines
         entries = self.manifest['libraries']
         matches = [e for e in entries if e['namespace'] == namespace]
         if len(matches) != 1:
@@ -92,7 +92,7 @@ class VerifiedFragments:
         self.verification.check_unchanged()
         digest = hashlib.sha256()
         try:
-            for line in _bgzf_lines(path):
+            for line in lines(path, 'bgzf'):
                 digest.update(line)
                 yield _record(line, namespace, present)
             if digest.hexdigest() != entry['canonical_record_stream_sha256']:

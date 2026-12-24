@@ -16,10 +16,6 @@ from ._fragments_common import MAX_SUPPORT, MAX_TOTAL, canonical
 ARTIFACT_TYPE = 'agent.scatac-fragments'
 SCHEMA_VERSION = 2
 CONTRACT_VERSION = 'scatac-fragments.v2'
-MAX_BYTES = 8 * 1024 * 1024
-MAX_LIBRARIES = 4096
-MAX_SOURCES = 4096  # Across the whole manifest, not per library.
-MAX_IDENTIFIER = 256
 SEMANTICS = {
     'coordinates': '0-based-half-open',
     'order': 'fai-rank,start-numeric,end-numeric,barcode-ascii,strand-ascii.v2',
@@ -62,19 +58,19 @@ def number(value, low=1, high=MAX_TOTAL):
         fail('FRAGMENTS_V2_SUPPORT_INVALID')
 
 
-def text(value, maximum=2048):
-    if (type(value) is not str or not value or len(value.encode('utf-8')) > maximum
+def text(value):
+    if (type(value) is not str or not value
             or any(ord(c) < 32 or ord(c) == 127 for c in value)):
         fail()
 
 
 def token(value):
-    if type(value) is not str or re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', value) is None:
+    if type(value) is not str or re.fullmatch('[A-Za-z0-9][A-Za-z0-9_.-]*', value) is None:
         fail()
 
 
 def absolute_path(value):
-    text(value, 4096)
+    text(value)
     path = Path(value)
     if not path.is_absolute() or str(path) != value or '..' in path.parts:
         fail()
@@ -101,7 +97,7 @@ def _provenance(value):
     # An opaque, content-bound profile document is a policy identity, never
     # arbitrary executable configuration or an automatically accepted profile.
     sources = value['sources']
-    if type(sources) is not list or not 1 <= len(sources) <= MAX_SOURCES:
+    if type(sources) is not list or not sources:
         fail('FRAGMENTS_V2_PROVENANCE_INVALID')
     roles = []
     identities = []
@@ -196,9 +192,9 @@ def validate_fragments_manifest_v2(value):
         from ._fragment_reference import validate as validate_reference
         validate_reference(r)
         libraries = value['libraries']
-        if type(libraries) is not list or not 1 <= len(libraries) <= MAX_LIBRARIES:
+        if type(libraries) is not list or not libraries:
             fail()
-        namespaces = []; total = records = source_count = 0
+        namespaces = []; total = records = 0
         for entry in libraries:
             shape(entry, ('namespace', 'strand', 'provenance', 'bgzf', 'tabix', *SUMMARY_KEYS))
             token(entry['namespace']); namespaces.append(entry['namespace'])
@@ -215,9 +211,6 @@ def validate_fragments_manifest_v2(value):
                     or (entry['provenance']['kind'] == 'bam_fragment_production'
                         and entry['provenance']['profile']['id'] in ('agent-cb-paired-atac.primary-neutral.v1', 'agent-cb-paired-atac.primary-neutral.v2'))):
                 fail('FRAGMENTS_V2_REFERENCE_MISMATCH')
-            source_count += len(entry['provenance']['sources'])
-            if source_count > MAX_SOURCES:
-                fail()
             sha(entry['canonical_record_stream_sha256'])
             for key in ('n_fragment_records', 'sum_support', 'n_distinct_barcodes'):
                 number(entry[key])
@@ -238,8 +231,6 @@ def validate_fragments_manifest_v2(value):
         sha(value['fragments_identity_sha256'])
         if fragments_identity(value) != value['fragments_identity_sha256']:
             fail('FRAGMENTS_V2_DIGEST_MISMATCH')
-        if len(canonical(value)) > MAX_BYTES:
-            fail()
         return deepcopy(value)
     except FragmentsV2Error:
         raise
@@ -264,9 +255,7 @@ def read_manifest_bytes(path, expected_sha256):
     sha(expected_sha256)
     try:
         with Path(path).open('rb') as stream:
-            payload = stream.read(MAX_BYTES + 1)
-        if len(payload) > MAX_BYTES:
-            fail()
+            payload = stream.read()
         if hashlib.sha256(payload).hexdigest() != expected_sha256:
             fail('FRAGMENTS_V2_DIGEST_MISMATCH')
         value = json.loads(payload.decode('utf-8'), object_pairs_hook=_pairs,

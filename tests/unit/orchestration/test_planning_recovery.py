@@ -379,13 +379,14 @@ def test_policy_is_frozen_versioned_bounded_and_deterministic() -> None:
     assert first.max_repairs == 1
     assert first.max_profile_failovers == 1
     assert first.max_primary_local_recovery_actions == 1
-    assert first.max_total_provider_calls == 3
+    assert first.max_total_provider_calls is None
+    assert first.permits_call(10) and not PlanningRecoveryPolicy(max_total_provider_calls=1).permits_call(1)
     assert first.max_retry_delay_seconds == 5.0
     assert first.fingerprint == second.fingerprint
     with pytest.raises(ValueError):
         PlanningRecoveryPolicy(max_transport_retries=2)
     with pytest.raises(ValueError):
-        PlanningRecoveryPolicy(max_total_provider_calls=4)
+        PlanningRecoveryPolicy(max_total_provider_calls=0)
 
 
 @pytest.mark.parametrize(

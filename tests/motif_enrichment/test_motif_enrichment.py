@@ -6,7 +6,6 @@ import pytest
 
 from agent.orchestration.registry import build_default_tool_registry
 from agent.orchestration.scientific_inputs import ScientificInputRequired
-from agent.orchestration.semantic_compiler import build_semantic_compiler_contract
 from agent.tools.analysis import meme_suite, motif_enrichment, motif_inputs, motif_resources, motif_results
 
 
@@ -14,9 +13,8 @@ def test_registered_inputs_and_complete_publication():
     registry = build_default_tool_registry()
     spec = registry.get(motif_enrichment.TOOL)
     assert spec.scientific_delivery.complete_output == ('manifest_path', 'Motif discovery and enrichment')
-    sources = {(rule.producer_tool_name, rule.target_port)
-               for rule in build_semantic_compiler_contract(registry).step_output_channels
-               if rule.consumer_tool_name == spec.name}
+    sources = {(name, port.name) for name in registry.planning_names for port in spec.input_ports.values()
+               for output in registry.get(name).semantic_planning.producer_ports if port.accepts_output(output)}
     assert {
         ('call_scATAC_peaks', 'primary'),
         ('prepare_scatac_regulatory_sequences', 'primary'),

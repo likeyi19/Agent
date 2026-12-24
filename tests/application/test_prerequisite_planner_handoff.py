@@ -15,7 +15,7 @@ from agent.orchestration.executor import PlanExecutor
 from agent.orchestration.planning_recovery import PLANNING_RECOVERY_POLICY_VERSION
 from agent.orchestration.registry import build_default_tool_registry
 from agent.orchestration.semantic_compiler import (
-    build_semantic_compiler_contract, compile_semantic_plan,
+    compile_semantic_plan,
 )
 from agent.orchestration.semantic_prompt import build_semantic_planning_catalog
 from agent.orchestration.semantic_wire_v4 import parse_semantic_wire_v4
@@ -140,12 +140,12 @@ def test_recorded_failure_and_supported_candidate_have_distinct_authoritative_ou
     assert interaction.utterance == text
     catalog = build_semantic_planning_catalog(AgentRequest(case, text, inputs), app._application.registry)
     for port in missing:
-        specification = catalog['tools'][tool][1][port]
-        assert specification[0] is True and specification[1] == 'none_available'
-        assert not specification[2]
-    instructions = next(call['instructions'] for call in model.calls if 'semantic_prompt_version' in call)
-    assert any('required explicit user declarations' in r for r in instructions)
-    assert any('no execution permission' in r for r in instructions)
+        detail = catalog['tools'][tool]
+        specification = (detail['inputs'] | detail['parameters'])[port]
+        assert specification['required'] and not specification.get('supplied')
+    sent = next(call for call in model.calls if 'semantic_prompt_version' in call)
+    assert tool in sent['catalog']['tools']
+    assert not state.turns
     if decision == 'recorded_unsupported':
         assert view.status == 'failed' and view.error.code == 'UNSUPPORTED_REQUEST'
         assert interaction.prerequisite is None
@@ -192,7 +192,7 @@ def test_incomplete_candidate_permission_does_not_weaken_source_or_graph_validat
     from agent.orchestration import PlannerError
     with pytest.raises(PlannerError) as caught:
         candidate = parse_semantic_wire_v4(json.dumps(response), request, registry)
-        compile_semantic_plan(request, candidate, registry, build_semantic_compiler_contract(registry))
+        compile_semantic_plan(request, candidate, registry)
     assert caught.value.code != 'MISSING_REQUIRED_SOURCE'
 
 
@@ -204,7 +204,7 @@ def test_required_reference_resource_absence_is_not_numeric_parameter_pending(tm
         sources=[dict(target='function_name',source=dict(kind='registered_choice',choice='index'))],control_dependencies=[])]))
     with pytest.raises(SemanticPlanCompileError) as caught:
         candidate=parse_semantic_wire_v4(json.dumps(response),request,registry)
-        compile_semantic_plan(request,candidate,registry,build_semantic_compiler_contract(registry))
+        compile_semantic_plan(request,candidate,registry)
     assert caught.value.code=='MISSING_REQUIRED_SOURCE'
     reference=registry.get('run_chromap').required_arguments['reference_path']
     assert not reference.planning.scientific_parameter
@@ -234,7 +234,7 @@ def test_selection_omission_uses_native_defaults_without_parameter_clarification
         sources=[dict(target='dataset',source=dict(kind='input',input='input_path')),
             dict(target='function_name',source=dict(kind='registered_choice',choice='pp.filter_cells'))],control_dependencies=[])]))
     candidate=parse_semantic_wire_v4(json.dumps(response),request,registry)
-    plan=compile_semantic_plan(request,candidate,registry,build_semantic_compiler_contract(registry))
+    plan=compile_semantic_plan(request,candidate,registry)
     arguments=plan.steps[0].arguments
     assert arguments['function_name']=='pp.filter_cells'
     assert 'kwargs' not in arguments

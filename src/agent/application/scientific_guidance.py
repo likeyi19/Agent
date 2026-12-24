@@ -5,18 +5,15 @@ binding, scientific verification, recommendation rules, or advice authority live
 """
 from dataclasses import dataclass, replace
 import json
-import logging
 import re
+from collections.abc import Mapping
 
-from agent.schemas import AgentRequest
 from agent.schemas.orchestration import _JsonModel, _serialize, freeze_json_mapping
-from agent.orchestration.semantic_prompt import build_semantic_planning_catalog
+from agent.orchestration.semantic_prompt import capability_details
 from . import scientific_dialogue as dialogue
 from .session_state import canonical, digest, SessionConflictError
 from .turn_decisions import IntentError, ScientificQuestion, _object, _shape
 
-MAX_CANDIDATES = 4
-MAX_CONTEXT_BYTES = 131072
 LIMITATIONS = (
     'Conditional model reasoning is not accepted scientific evidence or execution authorization.',
     'Capability registration and accepted evidence presence do not establish runnable readiness or scientific advisability.',
@@ -44,12 +41,6 @@ class GuidanceResponse(_JsonModel):
     limitations: tuple[str, ...] = ()
 
 
-def catalog(registry):
-    # Reuse the execution catalog projection itself, without invoking a Planner.
-    # No execution inputs or bindings are asserted by this read-only operation.
-    return build_semantic_planning_catalog(AgentRequest('guidance', 'Read-only capability semantics.', {}), registry)
-
-
 def _references(interaction):
     if interaction is None or interaction.admitted is None or interaction.admitted.get('intent') != 'guidance':
         return ()
@@ -60,7 +51,7 @@ def predecessor_public(interaction):
     refs = _references(interaction)
     ordinals = ('first', 'second', 'third', 'fourth')
     return [dict(handle=f'option {n+1}', capability=r['capability'],
-                 references=[f'option {n+1}', f'{ordinals[n]} option', r['candidate_id']])
+                 references=[f'option {n+1}', *([f'{ordinals[n]} option'] if n < len(ordinals) else []), r['candidate_id']])
             for n, r in enumerate(refs)]
 
 
@@ -90,13 +81,13 @@ def validate_admitted(state, interaction, preceding):
                'predecessor', 'objective_turn_id', 'catalog_sha256', 'candidate_id') +
            (('capability_details',) if 'capability_details' in a else ()))
     details = a.get('capability_details', [])
-    if (type(details) is not list or len(details) > 8 or any(type(t) is not str or not t.isidentifier() for t in details)
+    if (type(details) is not list or any(type(t) is not str or not t.isidentifier() for t in details)
             or len(set(details)) != len(details)):
         raise ValueError('Invalid guidance capability details.')
     if a['kind'] != 'answer' or a['intent'] != 'guidance' or a['comparison'] is not None or a['previous_subject'] is not None:
         raise ValueError('Invalid guidance admission.')
     targets = a['targets']
-    if not isinstance(targets, list) or len(targets) > 4 or a['target'] != (targets[0] if len(targets) == 1 else None):
+    if not isinstance(targets, list) or a['target'] != (targets[0] if len(targets) == 1 else None):
         raise ValueError('Invalid guidance evidence set.')
     if len({digest(t) for t in targets}) != len(targets): raise ValueError('Duplicate guidance target.')
     for t in targets:
@@ -104,7 +95,7 @@ def validate_admitted(state, interaction, preceding):
         if not any(all(t[k] == o[k] for k in ('revision_id','output_name','accepted_step_sha256'))
                    for o in interaction.snapshot['dialogue']['outputs']):
             raise ValueError('Guidance target outside captured evidence.')
-        if t['subject'] is not None and (type(t['subject']) is not str or not 0 < len(t['subject']) <= 128):
+        if t['subject'] is not None and (type(t['subject']) is not str or not t['subject']):
             raise ValueError('Invalid guidance subject.')
     if a['predecessor'] != interaction.snapshot['dialogue']['predecessor']:
         raise ValueError('Guidance predecessor changed.')
@@ -128,7 +119,7 @@ def validate_admitted(state, interaction, preceding):
     if refs is None:
         if interaction.status == 'answered': raise ValueError('Missing answered candidate references.')
         return
-    if not isinstance(refs, list) or not 0 <= len(refs) <= MAX_CANDIDATES:
+    if not isinstance(refs, list):
         raise ValueError('Invalid candidate count.')
     if selected is not None and refs != [selected]: raise ValueError('Selected candidate changed.')
     names = [r['capability'] for r in refs]
@@ -179,11 +170,11 @@ def admit(sessions, interaction, question):
     if selected is not None:
         for t in targets:
             dialogue._load(sessions, state.session_id, t)
-    registry_catalog = catalog(sessions._application.registry)
+    registry = sessions._application.registry
     details = [selected['capability']] if selected else list(question.capability_details)
-    if any(name not in registry_catalog['tools'] for name in details):
+    if any(name not in registry.planning_names for name in details):
         raise IntentError('unavailable_context')
-    catalog_sha256 = digest(registry_catalog)
+    catalog_sha256 = registry.catalog_digest
     if selected is not None and catalog_sha256 != prior.admitted['catalog_sha256']:
         raise IntentError('unavailable_context')
     return dict(kind='answer', intent='guidance', targets=targets,
@@ -196,19 +187,20 @@ def admit(sessions, interaction, question):
 
 def context(sessions, session_id, interaction):
     a = interaction.admitted
-    capabilities = catalog(sessions._application.registry)
-    if digest(capabilities) != a['catalog_sha256']: raise IntentError('unavailable_context')
+    registry = sessions._application.registry
+    if sessions._application.registry.catalog_digest != a['catalog_sha256']: raise IntentError('unavailable_context')
     evidence, claims = dialogue.context(sessions, session_id, a, evidence_targets=a['targets'])
+    capabilities = dict(tools={name: registry.get(name).planning.description for name in registry.planning_names})
     readiness = {}
-    for tool, (_, ports, _, _) in capabilities['tools'].items():
-        readiness[tool] = dict(capability_registered=True, readiness='not_fully_checked',
-            request_scope='no_execution_inputs_bound',
-            accepted_evidence_handles=[t['handle'] for t in evidence['targets']],
-            required_ports_without_supplied_request_source=[name for name, port in ports.items()
-                if port[0] and port[1] == 'none_available'],
-            required_scientific_parameters=[name for name, port in ports.items()
-                if port[0] and port[5] is not None and port[5][1]],
-            explicit_request_source_choices=[name for name, port in ports.items() if port[1] == 'explicit_choice_required'])
+    for name in registry.planning_names:
+        tool = registry.get(name)
+        required = [port for port in tool.input_ports.values() if port.required]
+        readiness[name] = dict(capability_registered=True, readiness='not_fully_checked',
+            request_scope='no_execution_inputs_bound', accepted_evidence_handles=[t['handle'] for t in evidence['targets']],
+            explicit_request_source_choices=[],
+            required_ports_without_supplied_request_source=[p.name for p in required
+                if p.members[0].field_name not in tool.application_inputs],
+            required_scientific_parameters=[p.name for p in required if p.members[0].field_name in tool.parameter_bindings])
     public = dict(evidence=evidence, catalog=capabilities, readiness=readiness,
                   question=interaction.utterance, objective=a['focus'],
                   limitations=list(LIMITATIONS),
@@ -225,6 +217,12 @@ def context(sessions, session_id, interaction):
             scope='Captured research objective, user declarations and unresolved owner '
                   'requirements. These are not accepted scientific facts, input '
                   'qualification, execution authorization or completed prerequisites.')
+    requested = set(a.get('capability_details', ()))
+    pending = public.get('pending_prerequisite', {}).get('request') or {}
+    requested.add(pending.get('tool'))
+    requested.update(row.get('tool_name') for row in pending.get('missing', ()) if isinstance(row, Mapping))
+    details = capability_details(registry, dict.fromkeys(sorted(requested.intersection(registry.planning_names))))
+    capabilities['details'] = details['tools']
     return public, claims
 
 
@@ -243,40 +241,13 @@ def _model_readiness(readiness, detailed):
               'execution input; static catalog semantics do not establish runnable readiness.')
 
 
-def _model_context(public, *, detailed_tools=()):
-    """Overview for every registered capability, exact contracts for the question."""
-    rendered = _serialize(public)
-    catalog = rendered['catalog']
-    detailed = set(detailed_tools)
-    pending = rendered.get('pending_prerequisite', {}).get('request') or {}
-    detailed.add(pending.get('tool'))
-    detailed.update(row.get('tool_name') for row in pending.get('missing', ()) if isinstance(row, dict))
-    contracts = catalog['tools']
-    rendered['catalog'] = dict(
-        tools={tool: contract[0] for tool, contract in contracts.items()},
-        details={tool: contract for tool, contract in contracts.items() if tool in detailed},
-        scientific_contracts={tool: row for tool, row in catalog.get('scientific_contracts', {}).items()
-                              if tool in detailed},
-        catalog_format=catalog['catalog_format'] if detailed.intersection(contracts) else {})
-    rendered['readiness'] = _model_readiness(rendered['readiness'], detailed)
-    def byte_count():
-        return len(json.dumps(rendered, ensure_ascii=False, separators=(',', ':')).encode())
-
-    size = byte_count()
-    if size > MAX_CONTEXT_BYTES:
-        # Drop only redundant wording and optional inventory counts. Keep the
-        # exact question, any distinct objective, evidence and capability data.
-        if rendered.get('objective') == rendered.get('question'):
-            rendered.pop('objective', None)
-        for field in ('captured_output_count', 'selected_evidence_count'):
-            rendered.pop(field, None)
-        size = byte_count()
-    logging.getLogger(__name__).info('Guidance model context bytes=%d limit=%d', size, MAX_CONTEXT_BYTES)
-    if size > MAX_CONTEXT_BYTES:
-        raise dialogue._AnswerFailure('request_preparation', 'request_resource_limit')
-    # Keep the selected evidence and its scope together before the capability inventory.
-    return {key: rendered[key] for key in ('evidence', 'readiness', 'catalog')} | {
-        key: value for key, value in rendered.items() if key not in ('evidence', 'readiness', 'catalog')}
+def _model_context(public):
+    """All purposes stay visible. Only the requested contracts need readiness detail."""
+    rendered = {key: value for key, value in public.items() if key != 'readiness'}
+    rendered['readiness'] = _model_readiness(public['readiness'], public['catalog']['details'])
+    if rendered['objective'] == rendered['question']:
+        del rendered['objective']
+    return _serialize(rendered)
 
 
 def answer(sessions, session_id, interaction, model):
@@ -302,14 +273,12 @@ def answer(sessions, session_id, interaction, model):
         schema = _object(dict(
             advice={'anyOf': [explanation_schema, {'type': 'null'}]},
             candidates={'type':'array','minItems':1 if fixed else 0,
-                'maxItems':len(fixed) if fixed is not None else MAX_CANDIDATES,
+                'maxItems':len(tools),
                 'items':_object(dict(capability={'type':'string','enum':tools or sorted(public['catalog']['tools'])},
                     explanation=explanation_schema))}))
         from .responses import CONVERSATION_LANGUAGE, conversation_language, discussion_history
         state = sessions.load(session_id)
-        detailed = set(interaction.admitted.get('capability_details', ()))
-        detailed.update(r['capability'] for r in fixed or ())
-        model_context = _model_context(public, detailed_tools=detailed)
+        model_context = _model_context(public)
         prompt = json.dumps(dict(guidance_schema_version=2, question=interaction.utterance,
             conversation=discussion_history(state, interaction.turn_id, interaction.admitted['predecessor']),
             conversation_language=conversation_language(state.interactions, through_turn=interaction.turn_id),
@@ -336,7 +305,7 @@ def answer(sessions, session_id, interaction, model):
         _shape(raw, ('advice', 'candidates'))
         diagnostic.update(candidate=raw, evidence=public['evidence'])
         rows = raw['candidates']
-        if type(rows) is not list or len(rows) > MAX_CANDIDATES:
+        if type(rows) is not list:
             raise ValueError('Invalid candidates.')
         advice = raw['advice']
         if advice is None and not rows:

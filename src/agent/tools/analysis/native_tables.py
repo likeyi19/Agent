@@ -1,5 +1,4 @@
 """Native genomic tables: managed files/objects, shared publication and delivery."""
-import csv
 import math
 from pathlib import Path
 import shutil
@@ -40,12 +39,9 @@ def bedgraph_record(line):
 
 
 def observe_table_format(path):
-    """Disprove bedGraph from a bounded exact prefix, never by suffix."""
+    """Check submitted bedGraph syntax without relying on a file extension."""
     with Path(path).open('rb') as stream:
-        for _ in range(64):
-            line=stream.readline(4097)
-            if not line or len(line)>4096:
-                return None
+        for line in stream:
             if line.startswith((b'#',b'track',b'browser')):
                 continue
             try:
@@ -71,11 +67,38 @@ def bedgraph(path, *, empty=False):
             if chrom in ends and start != ends[chrom]:
                 raise ValueError('MACS3 requires sorted continuous nonoverlapping intervals within each chromosome')
             ends[chrom] = end; n += 1
-            if n > 5_000_000:
-                raise ValueError('bedGraph exceeds the 5000000-record execution bound')
     if not n and not empty:
         raise ValueError('Empty bedGraph input')
     return n
+
+
+def inspect_table(path, function, result_format):
+    """Check the native tabular format in one pass without retaining every row."""
+    if result_format == 'bedGraph':
+        return bedgraph(path, empty=True), result_format
+    n = 0
+    width = None
+    with path.open() as stream:
+        rows = (line.rstrip('\n').split('\t') for line in stream if line != '\n' and not line.startswith(('track', '#')))
+        if function in ('generate_ccans', 'find_overlapping_ccans'):
+            header = ['Peak', 'CCAN'] if function == 'generate_ccans' else ['CCAN1', 'CCAN2']
+            if next(rows, None) != header:
+                raise AuthorityError('Invalid native CCAN table')
+            for n, row in enumerate(rows, 1):
+                if len(row) != 2:
+                    raise AuthorityError('Invalid native CCAN table')
+        elif function == 'filterdup':
+            for n, row in enumerate(rows, 1):
+                if len(row) not in (3, 6) or width is not None and width != len(row):
+                    raise AuthorityError('Unrepresented native read output')
+                width = len(row)
+            result_format = {3:'MACS3 BEDPE', 6:'BED6', None:'native_read_intervals (empty)'}[width]
+        else:
+            expected = 5 if function == 'bdgdiff' else 10 if result_format == 'narrowPeak' else 15
+            for n, row in enumerate(rows, 1):
+                if len(row) != expected or not 0 <= int(row[1]) < int(row[2]):
+                    raise AuthorityError('Invalid native intervals')
+    return n, result_format
 
 
 class TablePackage:
@@ -120,10 +143,10 @@ class TablePackage:
             raise ValueError('Unreviewed native function or argument')
         for key, value in kw.items():
             vector = value if key == 'extra-param' and type(value) is list else [value]
-            if len(vector) > 16 or any(not (v is None or type(v) in (bool, int)
+            if any(not (v is None and self.package != 'MACS3' or type(v) in (bool, int)
                     or type(v) is float and math.isfinite(v)
-                    or type(v) is str and 0 < len(v) <= 128 and not any(ord(c) < 32 for c in v)) for v in vector):
-                raise ValueError('Native arguments must be bounded ordinary scalars; no files or executable objects')
+                    or type(v) is str and v and not any(ord(c) < 32 for c in v)) for v in vector):
+                raise ValueError('Native arguments must be ordinary scalars; no files or executable objects')
         if args.get('seed') is not None and (self.package != 'cicero' or name != 'generate_ccans'
                 or type(args['seed']) is not int or not 0 <= args['seed'] <= 2147483647):
             raise ValueError('R seed applies to generate_ccans and must fit a native integer')
@@ -131,10 +154,6 @@ class TablePackage:
             raise ValueError('The second track is used only by bdgcmp/cmbreps')
         if name != 'bdgdiff' and any(args.get(k + suffix) is not None for k in ('treatment2', 'control2') for suffix in ('_path', '_sha256')):
             raise ValueError('Additional condition tracks apply only to bdgdiff')
-        if type(kw.get('threads')) in (int,float) and kw['threads'] > 16:
-            raise ValueError('Native threads exceeds execution bound 16')
-        if type(kw.get('buffer-size')) in (int,float) and kw['buffer-size'] > 10_000_000:
-            raise ValueError('Native parser buffer exceeds execution bound')
         return kw
 
     def parameter_prerequisites(self, args):
@@ -149,7 +168,7 @@ class TablePackage:
         return arguments
 
     def native(self, args, stage):
-        kw = self.native_arguments(args); name = args['function_name']
+        kw = args.get('kwargs', {}); name = args['function_name']
         if self.package == 'MACS3':
             from .native_runtimes import macs3
             executable = macs3().resolve()
@@ -223,8 +242,8 @@ class TablePackage:
 
     def execute(self, values, execution_identity=None):
         args = arguments(values); kw = self.native_arguments(args)
-        if self.parameter_prerequisites(args):
-            raise ValueError('Missing native input declarations: ' + ', '.join(self.parameter_prerequisites(args)))
+        if missing := self.parameter_prerequisites(args):
+            raise ValueError('Missing native input declarations: ' + ', '.join(missing))
         root = Path(args['output_dir']); root.mkdir(parents=True, exist_ok=True)
         if any(root.iterdir()):
             raise ValueError('Native output directory must be empty; no retry authority')
@@ -237,41 +256,13 @@ class TablePackage:
             stage = Path(temp)
             for key, target in ((k + '_path', k + '.tsv') for k in ports):
                 if args.get(key):
-                    if Path(args[key]).stat().st_size > 256 * 1024**2:
-                        raise ValueError('Native table exceeds 256 MiB execution bound')
                     shutil.copyfile(args[key], stage / target)
                     if self.package == 'MACS3' and args['function_name'] not in ('pileup', 'filterdup'):
                         bedgraph(stage / target)
             receipt = self.native(args, stage)
             result_format, measurement = self.output_semantics(args)
             table = stage / 'result.tsv'
-            if table.stat().st_size > 256 * 1024**2:
-                raise AuthorityError('Native output exceeds table size bound')
-            if result_format == 'bedGraph':
-                n_rows = bedgraph(table, empty=True)
-            else:
-                with table.open() as stream:
-                    rows = [r for r in csv.reader(stream, delimiter='\t') if r and not r[0].startswith(('track', '#'))]
-                if self.package == 'cicero':
-                    header = ['Peak', 'CCAN'] if args['function_name'] == 'generate_ccans' else ['CCAN1', 'CCAN2']
-                    if not rows or rows[0] != header or any(len(r) != 2 for r in rows[1:]):
-                        raise AuthorityError('Invalid native CCAN table')
-                    n_rows = len(rows) - 1
-                elif args['function_name'] == 'bdgdiff':
-                    if any(len(r) != 5 or not 0 <= int(r[1]) < int(r[2]) for r in rows):
-                        raise AuthorityError('Invalid native differential BED5 intervals')
-                    n_rows = len(rows)
-                elif args['function_name'] == 'filterdup':
-                    widths = {len(r) for r in rows}
-                    if not widths <= {3, 6} or len(widths) > 1:
-                        raise AuthorityError('Unrepresented native read output')
-                    result_format = 'MACS3 BEDPE' if widths == {3} else 'BED6' if widths else 'native_read_intervals (empty)'
-                    n_rows = len(rows)
-                else:
-                    expected = 10 if result_format == 'narrowPeak' else 15
-                    if any(len(r) != expected or not 0 <= int(r[1]) < int(r[2]) for r in rows):
-                        raise AuthorityError('Invalid native peak intervals')
-                    n_rows = len(rows)
+            n_rows, result_format = inspect_table(table, args['function_name'], result_format)
             summary = dict(status='success', contract_version=self.CONTRACT,
                 function_name=self.package + ('::' if self.package == 'cicero' else ' ') + args['function_name'],
                 n_rows=n_rows, result_format=result_format, measurement=measurement,
@@ -285,13 +276,7 @@ class TablePackage:
                 counts = {'result.tsv': n_rows}
                 for name in ('condition2.tsv', 'common.tsv'):
                     path = stage/name
-                    if path.stat().st_size > 256 * 1024**2:
-                        raise AuthorityError('Native differential table exceeds size bound')
-                    with path.open() as stream:
-                        rows = [r for r in csv.reader(stream, delimiter='\t') if r and not r[0].startswith(('track', '#'))]
-                    if any(len(r) != 5 or not 0 <= int(r[1]) < int(r[2]) for r in rows):
-                        raise AuthorityError('Invalid native differential BED5 intervals')
-                    counts[name] = len(rows)
+                    counts[name], _ = inspect_table(path, 'bdgdiff', result_format)
                     shutil.copyfile(path, root/name)
                 summary['result_files'] = counts
             shutil.copyfile(table, root / 'result.tsv')
@@ -370,7 +355,7 @@ MACS3 = TablePackage('MACS3', '3.1.0', {
     ('both-direction', 'pileup native bidirectional extension switch.'),
     ('extsize', 'pileup native read extension in bases.'),
     ('buffer-size', 'Native parser allocation increment.'),
-    ('threads', 'Native CPU budget; execution cap 16.'),
+    ('threads', 'Native thread count.'),
     ('gsize', 'filterdup native effective genome size or installed alias.'),
     ('tsize', 'filterdup explicit native tag size.'),
     ('pvalue', 'filterdup native binomial cutoff.'),

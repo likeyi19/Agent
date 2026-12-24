@@ -9,7 +9,7 @@ import tempfile
 
 from . import scatac_matrix_contract as m, scatac_fragments_v2 as v2
 from ._cell_selection_contract import SELECTED_HEADER
-from ._barcode_qc_contract import gzip_lines, MAX_BARCODES
+from ._barcode_qc_contract import gzip_lines
 from .scatac_selection_profile import encode_cell_id, decode_cell_id
 from .scatac_fragments_v2_verifier import file_sha256, take_snapshots, check_snapshots
 from .scatac_qc_reference import _fsync_dir
@@ -34,7 +34,7 @@ def validate(value):
             or value['schema_version'] != 1 or value['contract_version'] != CONTRACT):
         m.fail('EXPLICIT_CELLS_CONTRACT_INVALID')
     v2.text(value['declaration'])
-    m.integer(value['selected_count'], 0, MAX_BARCODES)
+    m.integer(value['selected_count'])
     m.sha(value['ordered_selected_sha256']); m.sha(value['identity_sha256'])
     m.shape(value['table'], ('path', 'sha256', 'size_bytes'))
     if value['table']['path'] != 'cells.tsv.gz': m.fail('EXPLICIT_CELLS_CONTRACT_INVALID')
@@ -45,8 +45,8 @@ def validate(value):
 
 def load_manifest(path, expected_sha256):
     m.absolute_path(str(path)); m.sha(expected_sha256)
-    with Path(path).open('rb') as f: raw = f.read(m.MAX_MANIFEST_BYTES + 1)
-    if len(raw) > m.MAX_MANIFEST_BYTES or hashlib.sha256(raw).hexdigest() != expected_sha256:
+    with Path(path).open('rb') as f: raw = f.read()
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
         m.fail('EXPLICIT_CELLS_MANIFEST_MISMATCH')
     value = validate(json.loads(raw, object_pairs_hook=v2._pairs, parse_constant=lambda _: m.fail()))
     if raw != m.canonical(value): m.fail('EXPLICIT_CELLS_CONTRACT_INVALID')
@@ -54,7 +54,7 @@ def load_manifest(path, expected_sha256):
 
 
 def iter_rows(path):
-    lines = gzip_lines(path, MAX_BARCODES + 1)
+    lines = gzip_lines(path)
     if next(lines, None) != SELECTED_HEADER: m.fail('EXPLICIT_CELLS_AXIS_INVALID')
     for index, line in enumerate(lines):
         fields = line.decode('ascii').rstrip('\n').split('\t')
@@ -109,7 +109,6 @@ def publish_explicit_cells(*, cells, declaration, output_dir):
                 for pair in cells:
                     if not isinstance(pair, (tuple, list)) or len(pair) != 2: m.fail('EXPLICIT_CELLS_AXIS_INVALID')
                     ns, bc = pair; rendered = encode_cell_id(ns, bc)
-                    if count >= MAX_BARCODES: m.fail('MATRIX_RESOURCE_LIMIT')
                     f.write(f'{count}\t{ns}\t{bc}\t{rendered}\n'.encode('ascii'))
                     digest.update((ns + '\t' + bc + '\n').encode('ascii')); count += 1
                     if count % 4096 == 0: cancellation_checkpoint()

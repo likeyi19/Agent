@@ -148,7 +148,7 @@ is implemented and has passed bounded acceptance and final engineering review.
 The current interface projects
 accepted facts with reviewed field meanings, generates cited natural prose and
 validates references, comparison operands and evidence freshness before delivery.
-Guidance generates its bounded candidate set in one call and binds it to the Registry. Numeric and
+Guidance generates its candidate set in one call and binds it to the Registry. Numeric and
 category scanning, whole-claim assembly and evidence-only answer recovery are
 retired on this path. Historical displayed responses remain unchanged. Default
 v4 planning selects tools directly from the Registry in one semantic planning
@@ -245,9 +245,8 @@ executable, and both full-reference Chromap indexes complete the existing handof
 `AGENT_QC_RESOURCE_CATALOG`, `AGENT_QC_BEDTOOLS`, `AGENT_MATRIX_BEDTOOLS`,
 `AGENT_CHROMAP_BIN`, and `AGENT_CHROMAP_INDEX_ROOT`.
 
-The accepted GTF-only 4 GiB annotation-source guard changes only an engineering
-bound; other QC resources/sidecars retain 2 GiB and QC scientific semantics are
-unchanged. Full lightweight acceptance passed 3,579 tests, with 83 skipped and
+QC reference sources and sidecars retain exact size and digest checks. The
+historical lightweight acceptance passed 3,579 tests, with 83 skipped and
 7 existing warnings. Both indexes were constructed on the current lab host:
 human native size ≈12.55 GB, mouse ≈11.78 GB; human child RSS was observed at
 ≈26.1 GiB. Mouse RSS was not isolated. These are operator observations, not
@@ -515,66 +514,31 @@ ports, authorized deterministic request binding, exact argument/result mappings,
 `StepOutputRef` construction, induced dependencies, defaults, canonicalization,
 validation, and whole-plan preflight.
 
-The default LLM semantic wire-v4 path is:
+### From request to scientific call
 
-```text
-AgentRequest
-→ Registry-derived scientific catalog and v4 response schema
-→ one LLM semantic workflow planning call
-→ strict v4 parser
-→ full-registry semantic compiler and exact source binding
-→ AgentPlan
-→ whole-plan preflight/runtime
-```
+For ordinary AI Research, the first decision interprets the objective and selects
+candidate names from a short purpose overview. The next decision sees their
+definitions and the relevant operands. It returns calls, arguments, references
+and desired products together. A request for more information retrieves the
+named tool or function. Repeated lookups are allowed. A question, a saved
+download or an explicit Native Functions call can take a shorter path.
 
-All planner-visible registered tools are offered directly. `PlanningScope`
-records immutable visibility; normal execution needs no model-selected family
-or additional classification call. Tools describe scientific purpose, accepted
-inputs/outputs, compatibility restrictions, adjustable parameters and native
-defaults through their existing Registry metadata. Engineering paths and
-execution identities remain Agent-owned. Explicit requested values remain exact;
-missing necessary scientific declarations retain typed clarification.
+The v4 response uses one operation shape. For example, a source can be
+`{"target":"dataset","source":{"kind":"input","input":"input_path"}}`.
+A producer reference creates its own dependency. Specify the output name when
+the producer supplies several choices. Repeat an ordered target in operand
+order. Use a scalar `value` only on settings marked `model_value`. Explicit
+researcher settings and selected objects retain their own identities.
 
-The former two-stage scope-selection experiments remain historical evidence.
-Their live runners are retired; no historical result is regenerated or scored
-as an R5 result. Explicit v3 remains a supported LLM planning contract. No keyword routing or automatic workflow completion is added.
+ToolRegistry supplies the callable, scientific description, parameters, native
+defaults and products. Agent binds exact inputs and authenticated results,
+asks for missing requirements, preflights the plan and executes its dependencies.
+The selected implementation owns scientific computation and validation. See
+the [binding guide](docs/guides/scientific-binding.md) for registration and reuse.
 
-The compiler deterministically lowers semantic choices into executable plan
-contracts. It derives only unique mappings explicitly authorized by reviewed
-`ToolSpec.semantic_planning` metadata. Zero or multiple legitimate semantic
-choices fail closed when a choice is required. It never fills in a workflow
-using step names/order, first-match behavior, generic input fanout, hidden
-scientific inference, or automatic workflow completion. Scientifically valid
-noncanonical DAGs remain allowed. Executable values come from structured
-`AgentRequest.inputs` or verified upstream references; the LLM cannot invent
-paths, parameters, or executable literals. Structured input values are excluded
-from the planning catalog/prompt; input names and basic types may be exposed,
-and the natural-language request itself is sent to the model.
-
-Semantic **v4 is the default for LLM planning**, removing model-authored execution
-argument dictionaries, raw result keys, references, and redundant dependency
-serialization. Wire **v3 remains an explicit compatibility mode** through
-`--wire-mode v3` or `PlanningWireMode.V3` in Python. Its registry-derived schema
-retains exact keyed argument bindings. There is no automatic schema switching,
-version detection, combined schema, or hidden v4-to-v3 fallback.
-
-The static target-port follow-up projects each tool's legal target ports from
-`ToolSpec.semantic_planning.consumer_ports` into the v4 provider schema:
-
-```json
-{
-  "target": "dataset",
-  "source": {"kind": "input", "input": "input_path"}
-}
-```
-
-The closed outer object constrains the selected tool's target; inner source
-variants discriminate only on `kind` (`input`, `step`, or `step_port`). This
-resolves Groq's `discriminator_multiple_candidates` rejection of the earlier
-flat target/kind alternatives. The parser validates targets early and still
-accepts historical flat v4 sources through the same strict checks. The compiler
-retains authoritative `UNKNOWN_TARGET_PORT` defense. The registry remains the
-single semantic authority; this fix adds no workflow inference or planner layer.
+Semantic **v4 is the default**. Explicit `--wire-mode v3` or
+`PlanningWireMode.V3` selects the older keyed transport for existing integrations.
+AI Research uses v4 without automatic version switching or fallback.
 
 `PlanningModelProfile` and adapter-only `PlanningModelFactoryRegistry` separate
 configuration from planning. OpenAI, Gemini, Groq, and custom `PlanningModel`
@@ -1095,8 +1059,9 @@ uses `agent_integrated_export`. Private metadata is omitted, while scientific
 arrays keep their values and sparse representation. Newly derived graphs and
 PCA fit arrays are omitted from integrated exports; original source graphs remain.
 An unavailable integrated export leaves accepted science and compact downloads
-intact. The shared two-transfer/1 GiB scientific-download bounds remain separate
-from the upload limit; downloads stream directly to the browser. If capacity is
+intact. Scientific downloads stream to the browser under a shared temporary
+storage budget and two transfer slots by default. Operators can configure
+separate byte budgets for downloads. If capacity is
 busy, return to the analysis tab and retry shortly. Figures are listed once per
 accepted scientific identity, with existing physical-copy download handles intact.
 

@@ -33,7 +33,7 @@ def _verify_external(path, value, expected_sha256, limits, scratch_parent):
     rp = value['reference']
     args = dict(reference_manifest_path=rp['manifest_path'],reference_manifest_sha256=rp['manifest_sha256'],
                 species=value['species'],assembly=value['assembly'],matrix_semantics=value['matrix_semantics'])
-    ref, reference_snapshots = external.reference(args, limits, contract=contract)
+    ref, reference_snapshots = external.reference(args, contract=contract)
     before = tuple(sorted(set(reference_snapshots + take_snapshots([path,source,payload]))))
     if (ref.reference_identity_sha256 != rp['identity_sha256']
             or ref.ccre.ordered_feature_sha256 != value['ordered_feature_sha256']): m.fail('MATRIX_REFERENCE_MISMATCH')

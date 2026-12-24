@@ -68,9 +68,9 @@ def test_unknown_diagnostic_codes_are_never_logged_as_text(caplog):
 
 def test_oversized_or_non_json_details_are_omitted_without_truncated_fingerprints(caplog):
     dialogue._diagnose('response_schema', 'malformed_provider_output',
-        candidate=dict(text='x' * 16385), evidence=dict(text='y' * (dialogue.MAX_TARGET_CONTEXT_BYTES + 1)))
+        candidate=dict(text='x' * 16385), evidence=dict(text='y' * (131073)))
     _, row = record(caplog)
-    assert not any(key.startswith(('candidate_', 'evidence_')) for key in row)
+    assert row['candidate_bytes'] > 16384 and row['evidence_bytes'] > 131072
     caplog.clear()
     dialogue._diagnose('parsing', 'malformed_provider_output',
         candidate=PRIVATE, evidence=dict(invalid=float('nan')))

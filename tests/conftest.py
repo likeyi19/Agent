@@ -29,7 +29,7 @@ def isolated_binding_catalog(monkeypatch):
             {key:(str,) for key in ('embedding_path','cell_ids_path','analysis_path')},
             planning_fields={k:r._planning_result('Simulated fixture output',bindable=True) for k in ('embedding_path','cell_ids_path','analysis_path')}),
         recovery_policy_version='fixture-embedding-v1',
-        planning=r._tool_planning(r.PlanningToolRole.OPERATION,'Nonexecuting test embedding fixture',capability_ids=('embedding_analysis',)),
+        planning=r._tool_planning(r.PlanningToolRole.OPERATION,'Nonexecuting test embedding fixture'),
         semantic_planning=r.SemanticToolSpec(consumer_ports=(dataset,r._semantic_argument_port('output_dir',required=True),
             r._semantic_argument_port('n_components',required=False)),
             producer_ports=(r.SemanticProducerPortSpec('embedding','cell_embedding_bundle.v1',

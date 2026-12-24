@@ -106,7 +106,7 @@ def test_outcome_language_and_exact_scientific_identities(utterance,text,state_k
     else:
         assert result.text==model.text
         prompt=model.calls[0]
-        assert prompt['question']==utterance and prompt['conversation']==[utterance]
+        assert prompt['question']==utterance and prompt['conversation']==[]
         assert CONVERSATION_LANGUAGE in prompt['instructions']
         assert result.text.endswith('cellranger_graphclust GRCh38')
         assert len(model.calls)==1

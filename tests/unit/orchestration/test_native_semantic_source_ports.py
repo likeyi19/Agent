@@ -5,7 +5,7 @@ import pytest
 
 from agent.orchestration import AgentRuntime, LLMPlanner, PlanningModelProfile, build_default_tool_registry
 from agent.orchestration.semantic_compiler import (
-    SemanticPlanCompileError, build_semantic_compiler_contract, compile_semantic_plan,
+    SemanticPlanCompileError, compile_semantic_plan,
 )
 from agent.orchestration.semantic_wire_v4 import parse_semantic_wire_v4
 from agent.schemas import AgentRequest, RunMode, StepOutputRef
@@ -37,7 +37,7 @@ def agent_request(tmp_path):
 
 def _compile(payload, agent_request, registry):
     return compile_semantic_plan(agent_request, parse_semantic_wire_v4(payload, agent_request, registry),
-                                 registry, build_semantic_compiler_contract(registry))
+                                 registry)
 
 
 def _bindings(plan):

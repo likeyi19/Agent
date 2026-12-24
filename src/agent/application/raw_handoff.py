@@ -12,8 +12,6 @@ import re
 from agent.schemas.orchestration import _serialize
 from .session_state import digest
 
-MAX_CONTEXT_TEXT = 128
-MAX_FASTQ_NAMESPACE = 64
 
 
 def _context_text(*values):
@@ -21,7 +19,6 @@ def _context_text(*values):
     for value in values:
         if value is not None:
             identifier(value)
-            if len(value) > MAX_CONTEXT_TEXT: raise ValueError('Source declaration exceeds its bound')
 
 
 def _normalize_species(value):
@@ -44,7 +41,7 @@ class FastqMember:
 
     def __post_init__(self):
         from agent.tools.data._raw_fastq import ReadRole
-        if (type(self.source) is not str or re.fullmatch(r'source\.(?:[0-9]|1[0-5])', self.source) is None
+        if (type(self.source) is not str or re.fullmatch(r'source\.(?:0|[1-9][0-9]*)', self.source) is None
                 or self.role not in {r.value for r in ReadRole}
                 or any(type(v) is not str or re.fullmatch(r'[0-9]{3}', v) is None for v in (self.lane, self.chunk))):
             raise ValueError('Invalid FASTQ member declaration.')
@@ -71,15 +68,13 @@ class FastqDeclaration:
             raise ValueError('Unsupported FASTQ assay/layout declaration.')
         if self.namespace is not None:
             _namespace(self.namespace)
-            if len(self.namespace) > MAX_FASTQ_NAMESPACE:
-                raise ValueError('Library namespace exceeds the member admission bound.')
         object.__setattr__(self, 'species', _normalize_species(self.species))
         _context_text(self.tissue_context)
         if self.barcode_policy not in (None, 'raw_sequence_whitelist'):
             raise ValueError('FASTQ requires declared raw barcode sequences and whitelist correction.')
         if self.resource is not None and (type(self.resource) is not str or re.fullmatch(r'resource\.[a-z][a-z0-9_-]{0,63}', self.resource) is None):
             raise ValueError('Invalid FASTQ resource handle.')
-        if (type(self.members) is not tuple or len(self.members) > 16
+        if (type(self.members) is not tuple
                 or any(type(m) is not FastqMember for m in self.members)
                 or len({m.source for m in self.members}) != len(self.members)
                 or len({(m.lane, m.chunk, m.role) for m in self.members}) != len(self.members)):
@@ -105,7 +100,7 @@ class BamDeclaration:
         validate_preference(self.resource_preference)
         from agent.tools.data.scatac_library_context import _namespace
         handles = source_handles(self)
-        if (any(type(value) is not str or re.fullmatch(r'source\.(?:[0-9]|1[0-5])', value) is None
+        if (any(type(value) is not str or re.fullmatch(r'source\.(?:0|[1-9][0-9]*)', value) is None
                 for value in handles) or len(set(handles)) != len(handles)):
             raise ValueError('BAM and region roles require distinct captured sources.')
         if self.namespace is not None:
@@ -146,7 +141,7 @@ class FragmentsDeclaration:
         from agent.tools.data.scatac_library_context import _namespace
         from agent.tools.data.external_fragment_manifest import PROFILE_ID
         for value in (self.source, self.index_source, self.feature_source, self.genome_source, self.genome_index_source):
-            if value is not None and (type(value) is not str or re.fullmatch(r'source\.(?:[0-9]|1[0-5])', value) is None):
+            if value is not None and (type(value) is not str or re.fullmatch(r'source\.(?:0|[1-9][0-9]*)', value) is None):
                 raise ValueError('Invalid external source handle.')
         handles = source_handles(self)
         if len(handles) != len(set(handles)):
@@ -195,7 +190,7 @@ class AnnotationDeclaration:
             raise ValueError('Invalid annotation Gene Activity method.')
         for name in ('source', 'groups_source'):
             value = getattr(self, name)
-            if value is not None and (type(value) is not str or re.fullmatch(r'source\.(?:[0-9]|1[0-5])', value) is None):
+            if value is not None and (type(value) is not str or re.fullmatch(r'source\.(?:0|[1-9][0-9]*)', value) is None):
                 raise ValueError('Invalid annotation source handle.')
         if self.source is not None and self.source == self.groups_source:
             raise ValueError('Counts and group TSV require distinct sources.')
@@ -211,8 +206,6 @@ class AnnotationDeclaration:
             value = getattr(self, name)
             if value is not None:
                 identifier(value)
-                if len(value) > 128:
-                    raise ValueError('Annotation declaration exceeds its 128-character bound.')
         if self.resource is not None and (type(self.resource) is not str or re.fullmatch(r'resource\.[a-z][a-z0-9_-]{0,63}', self.resource) is None):
             raise ValueError('Invalid annotation resource handle.')
 
@@ -301,7 +294,7 @@ def merge(previous, additions, *, pending=False, unknown_fields=()):
     """
     if type(previous) is not type(additions):
         raise ValueError('Raw declaration kind cannot change.')
-    if (type(unknown_fields) is not tuple or len(unknown_fields) > 16
+    if (type(unknown_fields) is not tuple
             or len(set(unknown_fields)) != len(unknown_fields)
             or any(type(name) is not str or name not in scientific_metadata_fields(previous)
                    or getattr(additions, name) is not None for name in unknown_fields)
@@ -368,19 +361,17 @@ def schema(field='fastq'):
     def optional(choices):
         return ({'anyOf': [{'type': 'string', 'enum': list(choices)}, {'type': 'null'}]}
                 if choices else {'type': 'null'})
-    identity = {'anyOf': [{'type': 'string', 'minLength': 1, 'maxLength': 256}, {'type': 'null'}]}
-    context_text = {'anyOf': [{'type': 'string', 'minLength': 1, 'maxLength': MAX_CONTEXT_TEXT}, {'type': 'null'}]}
-    species = {'anyOf': [*context_text['anyOf'], {'type': 'integer', 'minimum': 1, 'maximum': 2**31 - 1}]}
-    tissue_context = dict(context_text, description='Optional exact specimen anatomy stated for this source. Record species separately. Preserve the most specific stated anatomical wording, without guessing from filenames or choosing a marker scope.')
+    identity = {'anyOf': [{'type': 'string', 'minLength': 1}, {'type': 'null'}]}
+    species = {'anyOf': [*identity['anyOf'], {'type': 'integer', 'minimum': 1, 'maximum': 2**31 - 1}]}
+    tissue_context = dict(identity, description='Optional exact specimen anatomy stated for this source. Record species separately. Preserve the most specific stated anatomical wording, without guessing from filenames or choosing a marker scope.')
     if field == 'annotation':
-        text = {'anyOf': [{'type': 'string', 'maxLength': 128}, {'type': 'null'}]}
         grouping_file = dict(identity, description='A distinct uploaded cell_id/group TSV attachment only. '
             'Use null for a grouping column inside the original H5AD; bind that column through group_column instead.')
         return _object(dict(source=identity, groups_source=grouping_file, groups_result=identity,
-            species=species, **{k:text for k in ('assembly','measurement','grouping_provenance')},
+            species=species, **{k:identity for k in ('assembly','measurement','grouping_provenance')},
             context=tissue_context,
             context_result=dict(identity, description='Exact offered result group owning the original researcher quote, only when reusing its verbatim specimen anatomy. Null for an anatomical declaration in the current request.'),
-            tissue_scope=dict(context_text, description='Explicit marker-reference tissue scope override only. Use ALL if the researcher explicitly says the tissue is unknown or requests unrestricted markers. Leave omitted for unstated tissue or a specimen description alone.'),
+            tissue_scope=dict(identity, description='Explicit marker-reference tissue scope override only. Use ALL if the researcher explicitly says the tissue is unknown or requests unrestricted markers. Leave omitted for unstated tissue or a specimen description alone.'),
             activity_method=dict(optional(('GA-F', 'GA-X')), description='Capture explicit annotation Gene Activity requests only. GA-F uses native fragments and GA-X uses peak counts. Leave unspecified for the scientific default.'),
             grouping_strategy=optional(('reuse_only','compute_if_needed')), resource=identity,
             generate_umap={'anyOf': [{'type': 'boolean'}, {'type': 'null'}]}))
@@ -391,8 +382,8 @@ def schema(field='fastq'):
             feature_source=identity,
             genome_source=identity,
             genome_index_source=identity,
-            namespace={'anyOf': [{'type': 'string', 'maxLength': 128}, {'type': 'null'}]},
-            species=species, assembly=context_text, tissue_context=tissue_context,
+            namespace={'anyOf': [{'type': 'string'}, {'type': 'null'}]},
+            species=species, assembly=identity, tissue_context=tissue_context,
             source_profile=dict(optional(('10x-atac-fragments.v1',)), description=(
                 'Map explicitly supplied 10x ATAC/ARC provenance, already Tn5-adjusted zero-based half-open '
                 'intervals, corrected barcodes and read-pair support to this choice. The researcher need '
@@ -405,18 +396,18 @@ def schema(field='fastq'):
         return _object(dict(source=identity,
             resource=identity,
             assay=optional(('SCATAC', 'TENX_ATAC')),
-            namespace={'anyOf': [{'type': 'string', 'maxLength': 128}, {'type': 'null'}]},
-            species=species, assembly=context_text, tissue_context=tissue_context,
+            namespace={'anyOf': [{'type': 'string'}, {'type': 'null'}]},
+            species=species, assembly=identity, tissue_context=tissue_context,
             barcode_policy=optional(('corrected_cb_already_corrected',)),
             source_profile=optional(('agent-cb-paired-atac.v2',)),
             feature_source=dict(identity, description='Exact attached BED when the researcher requests counts over those supplied regions.'),
             resource_preference=preference_schema()))
     return _object(dict(resource=identity, assay=optional(('TENX_ATAC',)), layout=optional((FastqLayout.A.value, FastqLayout.B.value)),
-        namespace={'anyOf': [{'type': 'string', 'minLength': 1, 'maxLength': MAX_FASTQ_NAMESPACE}, {'type': 'null'}]},
+        namespace={'anyOf': [{'type': 'string', 'minLength': 1}, {'type': 'null'}]},
         species=species, tissue_context=tissue_context, barcode_policy=optional(('raw_sequence_whitelist',)),
         resource_preference=preference_schema(),
-        members={'type': 'array', 'maxItems': 16, 'items': _object(dict(
-            source={'type': 'string', 'minLength': 1, 'maxLength': 128},
+        members={'type': 'array', 'items': _object(dict(
+            source={'type': 'string', 'minLength': 1},
             role={'type': 'string', 'enum': [r.value for r in ReadRole]},
             lane={'type': 'string', 'pattern': '^[0-9]{3}$'}, chunk={'type': 'string', 'pattern': '^[0-9]{3}$'}))}))
 

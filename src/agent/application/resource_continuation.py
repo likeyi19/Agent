@@ -100,16 +100,16 @@ def selected_answer(interaction, preceding):
 
 def preference_schema():
     from .turn_decisions import _object
-    text = dict(type='string', minLength=1, maxLength=512)
+    text = dict(type='string', minLength=1)
     return {'anyOf': [_object(dict(literal=text, evidence=text)), {'type': 'null'}],
         'description': 'Explicit reference choice and verbatim evidence; otherwise null.'}
 
 
 def validate_preference(value):
     if value is not None and (type(value) is not dict or set(value) != {'literal','start','end'}
-            or type(value['literal']) is not str or not value['literal'].strip() or len(value['literal']) > 512
+            or type(value['literal']) is not str or not value['literal'].strip()
             or type(value['start']) is not int or type(value['end']) is not int
-            or not 0 <= value['start'] < value['end'] <= 4096
+            or not 0 <= value['start'] < value['end']
             or value['end'] - value['start'] != len(value['literal'])):
         raise ValueError('Invalid grounded resource preference')
 

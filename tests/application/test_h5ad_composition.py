@@ -11,7 +11,7 @@ from agent.orchestration import build_default_tool_registry
 from agent.orchestration.llm_planner import LLMPlanner, PlanningWireMode
 from agent.orchestration.semantic_compiler import (
     SemanticPlanCandidate, SemanticPlanStep, SemanticStepOutputSource,
-    build_semantic_compiler_contract, compile_semantic_plan,
+    compile_semantic_plan,
 )
 from agent.schemas import AgentRequest
 from agent.schemas.orchestration import AgentPlan, PlanStep, StepOutputRef, _serialize
@@ -121,8 +121,7 @@ def test_existing_compiler_supports_exact_direct_and_same_plan_consumption(regis
                      sources=(SemanticStepOutputSource('dataset', 'source'),))]
     request = AgentRequest('request', 'Embed selected cells.',
                            _serialize(binding.execution_inputs) | dict(output_dir=str(tmp_path / 'new-output')))
-    compiled = compile_semantic_plan(request, SemanticPlanCandidate(tuple(steps)), registry,
-                                    build_semantic_compiler_contract(registry))
+    compiled = compile_semantic_plan(request, SemanticPlanCandidate(tuple(steps)), registry)
     owner.validate_plan(submission(binding), compiled)
 
 

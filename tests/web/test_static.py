@@ -882,7 +882,7 @@ def test_registered_execution_operations_have_localized_scientific_labels():
             steps.append(dict(tool_name=tool))
         else:
             steps.extend(dict(tool_name=tool, package_name=spec.native_functions.package, function_name=name)
-                         for name, _ in spec.native_functions.functions)
+                         for name in spec.native_functions.functions)
     assert _execution_progress_javascript('const steps = ' + json.dumps(steps) + """;
       return steps.flatMap(step => Object.keys(UI_CATALOG).filter(language => {
         const name = stepLabel(step, language);

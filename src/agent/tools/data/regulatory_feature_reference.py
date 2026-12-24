@@ -8,7 +8,6 @@ from .chromap_reference_index import verify_fasta_fai
 
 ARTIFACT = 'agent.regulatory-feature-reference'
 CONTRACT = 'regulatory-feature-reference.v1'
-MAX_FEATURES = 2_000_000
 CATEGORIES = ('peak_set', 'curated_ccre', 'regulatory_regions')
 
 
@@ -70,7 +69,7 @@ def validate_regulatory_feature_reference(value):
     try:
         d = dict(r._shape(value.to_dict() if type(value) is RegulatoryFeatureReference else value,
                           RegulatoryFeatureReference))
-        if (len(r._json_bytes(d)) > r.MAX_MANIFEST_BYTES or d['artifact_type'] != ARTIFACT
+        if (d['artifact_type'] != ARTIFACT
                 or type(d['schema_version']) is not int or d['schema_version'] != 1
                 or d['contract_version'] != CONTRACT or d['assembly_binding'] != 'explicit_declaration'
                 or d['species_binding'] != 'caller-declared-scientific-name-and-NCBI-taxonomy-id'
@@ -85,7 +84,7 @@ def validate_regulatory_feature_reference(value):
         f = dict(r._shape(d['features'], RegulatoryFeatures))
         f['bed'] = r._resource(f['bed'])
         r._positive(f['feature_count']); r._sha(f['ordered_feature_sha256'])
-        if (f['feature_count'] > MAX_FEATURES or f['category'] not in CATEGORIES
+        if (f['category'] not in CATEGORIES
                 or f['coordinate_convention'] != r.COORDINATE_CONVENTION
                 or f['feature_name_convention'] != r.FEATURE_NAME_CONVENTION
                 or f['bounds_checked'] is not True):
@@ -137,9 +136,9 @@ def load_regulatory_feature_reference(path, *, expected_sha256=None):
     if expected_sha256 is not None:
         r._sha(expected_sha256)
     with path.open('rb') as f:
-        raw = f.read(r.MAX_MANIFEST_BYTES + 1)
+        raw = f.read()
     sha = hashlib.sha256(raw).hexdigest()
-    if len(raw) > r.MAX_MANIFEST_BYTES or expected_sha256 is not None and sha != expected_sha256:
+    if expected_sha256 is not None and sha != expected_sha256:
         r._fail('Reference manifest identity mismatch.', 'REFERENCE_DIGEST_MISMATCH')
     try:
         value = json.loads(raw.decode('utf-8'), object_pairs_hook=r._duplicate_free,

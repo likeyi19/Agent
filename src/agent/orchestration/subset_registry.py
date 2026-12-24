@@ -12,7 +12,7 @@ def tool_spec():
         PlanningToolRole, ResultContract, ScientificAuthorityHooks, SemanticConsumerPortSpec as Consumer,
         SemanticProducerPortSpec as Producer, SemanticToolSpec, ToolSpec, _planning_argument as arg,
         _planning_result, _semantic_argument_port as scalar, _semantic_member as member,
-        _semantic_request as request, _semantic_request_member as rm, _tool_planning)
+        _tool_planning)
 
     publication = owner.publication
     return ToolSpec(name=owner.TOOL, function=owner.subset_cells, implementation_package='AnnData',
@@ -21,7 +21,10 @@ def tool_spec():
                            artifacts=(A.RAW_SCATAC, A.EPIZOO_EMBEDDING), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
             output_dir=arg((str, Path), 'Managed scientific publication destination.')),
         optional_arguments=dict(
-            criteria=arg((dict,), 'Grounded categorical, numeric or missingness filters on observations.',
+            criteria=arg((dict,), 'Use one criteria object of quoted members. For condition i use field_i, '
+                         'in_i_j or out_i_j for each category j, gt/ge/lt/le/eq/ne_i for a threshold, '
+                         'isna_i or notna_i for missing or present. Index from 1. Quote missing operands '
+                         'as directives for preparation. Use in_i or out_i for unresolved lists.',
                          scientific_parameter=True, conversational_json_object=True,
                          conversational_member_pattern=CRITERION_MEMBER_PATTERN),
             selections=arg((dict,), 'Exact answers to observed filter questions.',
@@ -29,7 +32,7 @@ def tool_spec():
             filters=arg((list, tuple), 'Exact observation filters resolved by Preparation.'),
             input_sha256=arg((str,), 'Exact source checksum.')),
         application_inputs=frozenset(('filters', 'input_sha256')),
-        source_encodings={'dataset': ('h5ad',)}, source_input_types={'dataset': ('h5ad',)},
+        source_input_types={'dataset': ('h5ad',)},
         preparation_owner=prepare_operation, scientific_contract=scientific_contract,
         exception_classifier=classify, durable_hooks=DurableToolHooks(owner.execute, publication.recover),
         recovery_policy_version=owner.POLICY,
@@ -50,8 +53,7 @@ def tool_spec():
             'Output preserves inherited embeddings. Recompute neighbors on the subset for a new UMAP.',
             'No species, assembly, count matrix, train step or embedding extraction is required.'),
         semantic_planning=SemanticToolSpec(consumer_ports=(
-            Consumer('dataset', (member('dataset', 'input_path'),), True,
-                request_sources=(request('input_path', rm('dataset', 'input_path')),),
+            Consumer.supplied('dataset', (member('dataset', 'input_path'),), True,
                 accepted_upstream_types=('raw_scatac_dataset.v1', 'scatac_matrix_h5ad.v1',
                     'native_matrix_h5ad.v1', 'cell_embedding_h5ad.v1', 'hierarchical_annotation_h5ad.v1')),
             scalar('output_dir', required=True), scalar('criteria', required=False), scalar('selections', required=False)),

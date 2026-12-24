@@ -183,9 +183,10 @@ def test_same_offered_pair_with_distinct_names_remains_valid(tmp_path):
     assert_retained(service, model, executor, view, outputs)
 
 
-@pytest.mark.parametrize('outputs', [[], [selected(str(i)) for i in range(33)]])
-def test_existing_one_to_32_selection_bounds_remain_authoritative(tmp_path, outputs):
-    assert_rejected(*submit(tmp_path, outputs))
+def test_nonempty_selection_has_no_fixed_capacity(tmp_path):
+    assert_rejected(*submit(tmp_path, []))
+    outputs = [selected(str(i)) for i in range(45)]
+    assert_retained(*submit(tmp_path/'many', outputs), outputs)
 
 
 @pytest.mark.parametrize('name', ['', '   '])
@@ -226,7 +227,7 @@ def test_output_selection_prompt_teaches_generic_semantics_separately_from_valid
     assert {'dataset','n_cells','n_features'} <= set(offered)
     assert not any(key.endswith(('_path', '_sha256')) for key in offered)
     bounds = schema['$defs']['plan_decision']['properties']['products']
-    assert (bounds['minItems'], bounds['maxItems']) == (1, 32)
+    assert bounds['minItems'] == 1 and 'maxItems' not in bounds
     assert 'independently valuable' in ' '.join(prompt['instructions'])
 
 

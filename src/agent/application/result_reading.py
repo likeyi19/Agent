@@ -94,7 +94,7 @@ def observation_choices(store, registry, run_id, step_id, *, lineage=None):
             semantics = spec.planning
             value = arguments.get(name)
             if (semantics and semantics.observation_source and isinstance(value, str)
-                    and semantics.observation_axis == 'obs' and len(value) <= 256):
+                    and semantics.observation_axis == 'obs'):
                 identity = tool.name, name, value, semantics.provenance_role
                 if identity in seen:
                     continue
@@ -1023,7 +1023,7 @@ def export_inputs(sessions, session_id, interaction):
 
 
 def read(sessions, state, run, step, request, *, output_key=None):
-    from .dialogue_evidence import EvidenceFact, _accepted, _one, _bytes, MAX_FACT_BYTES, _Unavailable
+    from .dialogue_evidence import EvidenceFact, _accepted, _one, _Unavailable
     from agent.tools.analysis import categorical as owner
     if request.section == 'categorical_fields':
         value = inventory(sessions, run, step, offset=request.offset, limit=request.limit, field=request.field, output_key=output_key)
@@ -1061,11 +1061,8 @@ def read(sessions, state, run, step, request, *, output_key=None):
                                    offset=request.offset, limit=request.limit),
                       cell_order_sha256=_cell_order_digest(left_ids),
                       comparison=None if request.comparison is None else dict(request.comparison))
-    # Whole values retain the existing budget. A too-large record is explicit;
-    # callers can select a smaller page without pretending it was complete.
-    omitted = len(_bytes(value)) > MAX_FACT_BYTES
-    return (EvidenceFact(request.section, 'omitted' if omitted else 'available', None if omitted else value,
-        source_pointer='/obs', reason='field_size_limit' if omitted else 'on_demand_accepted_result_read',
+    return (EvidenceFact(request.section, 'available', value,
+        source_pointer='/obs', reason='on_demand_accepted_result_read',
         artifact_name='accepted_categorical_observations', artifact_sha256=left_source['artifact_sha256'],
         derivation=derivation),)
 

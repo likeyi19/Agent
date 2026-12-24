@@ -89,3 +89,11 @@ def test_structural_result_cannot_supply_canonical_or_qualified_input(monkeypatc
         source_path='/unopened/source', source_sha256='1'*64,
         chrom_sizes_path='/unopened/sizes',chrom_sizes_sha256='2'*64), RunMode.PLAN_ONLY)
     with pytest.raises(PlannerError): LLMPlanner(Model()).plan(request, build_default_tool_registry())
+
+
+def test_long_headers_and_barcodes_remain_inspectable(tmp_path):
+    from agent.tools.data.fragment_io import observed_format
+    source = tmp_path/'structural'
+    source.write_bytes(b'# header\n' * 1025 + b'#' + b'x' * 1048577 + b'\nchr1\t0\t5\t' + b'A' * 70000 + b'\t1\n')
+    assert observed_format(source) == 'fragments'
+    assert inspect_scATAC_fragments(**arguments(source))['n_records_observed'] == 1

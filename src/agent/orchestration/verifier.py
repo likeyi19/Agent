@@ -10,6 +10,7 @@ import anndata as ad
 import numpy as np
 from scipy import sparse
 
+from agent.schemas.orchestration import argument_items
 from agent.tools.analysis.clustering_evaluation import (
     AVERAGE_METHOD,
     EVALUATION_REPORT_SCHEMA_VERSION,
@@ -1265,8 +1266,8 @@ def verify_step(
             try:
                 from agent.tools.data.neutral_matrix_tool import verify_public_result
                 verify_public_result(resolved_arguments, plain_result)
-                for key, binding in step.arguments.items():
-                    if isinstance(binding, StepOutputRef) and dependency_results[binding.step_id][binding.output_key] != resolved_arguments[key]:
+                for key, index, binding in argument_items(step.arguments):
+                    if isinstance(binding, StepOutputRef) and dependency_results[binding.step_id][binding.output_key] != (resolved_arguments[key] if index is None else resolved_arguments[key][index]):
                         raise ValueError('Dependency binding differs.')
             except Exception as exc:
                 checks.add('neutral_matrix_owner', False, 'Exact owner proof, resources and lineage.',

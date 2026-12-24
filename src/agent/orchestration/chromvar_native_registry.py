@@ -20,13 +20,13 @@ def tool_spec():
     from .registry import (NativeFunctionCatalog, ToolSpec,ResultContract,DurableToolHooks,ScientificAuthorityHooks,
         ArtifactSemanticKind as A,PlanningToolRole,PlanningSourceEligibility as S,SemanticToolSpec,
         SemanticConsumerPortSpec as Consumer,SemanticProducerPortSpec as Producer,_planning_argument as arg,
-        _planning_result,_tool_planning,_semantic_member as member,_semantic_request as request,
-        _semantic_request_member as rm,_semantic_argument_port as scalar)
+        _planning_result,_tool_planning,_semantic_member as member,_semantic_argument_port as scalar)
     from .native_delivery import delivery_spec
-    required=dict(input_path=arg((str,Path),'Ordinary H5AD counts, or chromVAR deviations X with identified z_scores for computeVariability.',
+    native = NativeFunctionCatalog('chromVAR', owner.FUNCTIONS)
+    required = dict(input_path=arg((str,Path),'Ordinary H5AD counts, or chromVAR deviations X with identified z_scores for computeVariability.',
         artifacts=(A.RAW_SCATAC,A.MOTIF_ACCESSIBILITY),source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
         output_dir=arg((str,Path),'Managed native result destination.'),
-        function_name=arg((str,),'Explicit native chromVAR function.',choices=tuple(owner.FUNCTIONS),scientific_parameter=True,conversational_choice=True,planner_choice=True))
+        function_name=native.function_argument('Explicit native chromVAR function.'))
     optional=dict(bias_key=arg((str,), 'getBackgroundPeaks: exact var column containing actual numeric bias, default bias. No inferred GC bias.', scientific_parameter=True, conversational_exact_string=True),
         input_sha256=arg((str,),'Captured exact source checksum.'),
         kwargs=arg((dict,),'Native kwargs from grounded assignments or JSON; omit unrequested defaults.',
@@ -39,12 +39,12 @@ def tool_spec():
     from .native_parameters import scalar_port
     base_scalar = scalar
     scalar = lambda k, **kw: scalar_port(owner.TOOL, tuple(owner.FUNCTIONS), k, **kw) if ({**required, **optional}[k].planning.scientific_parameter) else base_scalar(k, **kw)
-    ports=[Consumer('dataset',(member('dataset','input_path'),),True,
-        request_sources=(request('input_path',rm('dataset','input_path')),),
+    ports=[Consumer.supplied('dataset',(member('dataset','input_path'),),True,
         accepted_upstream_types=('scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1','chromvar_scores_h5ad.v1','native_matrix_h5ad.v1','raw_scatac_dataset.v1')),
         *(scalar(k,required=k in required) for k in (*required,*optional) if k!='input_path')]
     pub=owner.publication
-    return ToolSpec(preparation_owner=owner.prepare_operation, source_encodings={'dataset':('h5ad',)}, source_input_types={'dataset':('h5ad',)}, native_functions=NativeFunctionCatalog('chromVAR', tuple(owner.FUNCTIONS.items())),scientific_contract=owner.scientific_contract,name=owner.TOOL,function=owner.run_chromvar,required_arguments=required,optional_arguments=optional,
+    return ToolSpec(additional_products={'table': 'table_path'},
+        preparation_owner=owner.prepare_operation, source_input_types={'dataset':('h5ad',)}, native_functions=native,scientific_contract=owner.scientific_contract,name=owner.TOOL,function=owner.run_chromvar,required_arguments=required,optional_arguments=optional,
         scientific_delivery=delivery_spec(owner,'scientific_native_result'),
         result_contract=ResultContract('NativeChromvarResult',owner.RESULT_FIELDS,planning_fields={k:_planning_result(
             'Native statistics with ordered source identities.',bindable=True,artifact=A.MOTIF_ACCESSIBILITY)

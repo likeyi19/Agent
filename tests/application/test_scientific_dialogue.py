@@ -335,7 +335,6 @@ def test_incompatible_matrix_comparison_and_preferred_context_budget(app, monkey
     compared = ask(app,'comparison','Compare with the parent.',Model(question('r0',comparison=dict(output='r1',subject=None)), ['n_cells']))
     assert compared.status == 'answered'
     assert any('No compatible measurement pairs' in x or 'does not establish common cells' in x for x in compared.scientific.limitations)
-    monkeypatch.setattr(sd,'PREFERRED_CONTEXT_BYTES',10)
     assert ask(app,'bounded','Explain this result',Model(question(),['n_cells'])).status == 'answered'
 
 
@@ -349,7 +348,7 @@ def test_changed_evidence_is_reloaded_on_followup(app, monkeypatch):
     assert len(model.calls) == 1
 
 
-def test_context_omits_automatic_detail_but_preserves_whole_summary(app, monkeypatch):
+def test_context_includes_detail_and_preserves_whole_summary(app, monkeypatch):
     from agent.application.dialogue_evidence import EvidenceFact
     annotation(app)
     app = forbid_work(app, monkeypatch)
@@ -367,11 +366,10 @@ def test_context_omits_automatic_detail_but_preserves_whole_summary(app, monkeyp
     monkeypatch.setattr(app.sessions, 'evidence', evidence)
     public, claims = sd.context(app.sessions, 'session', admitted)
     assert len(next(c.value for c in claims if c.field == 'branch_summary')) == 2
-    assert not any(c.field.startswith('detail.') for c in claims)
-    assert any('Automatic supplementary detail was omitted' in v for v in public['limitations'])
+    assert len([c for c in claims if c.field.startswith('detail.candidate.')]) == 3
     admitted['detail'] = dict(section='annotation_rationale', field=None, other_field=None, limit=8, offset=0)
     explicit, explicit_claims = sd.context(app.sessions, 'session', admitted)
-    assert len(json.dumps(explicit).encode()) > sd.PREFERRED_CONTEXT_BYTES
+    assert len(json.dumps(explicit).encode()) > 32768
     assert len([c for c in explicit_claims if c.field.startswith('detail.candidate.')]) == 3
     assert len(next(c.value for c in explicit_claims if c.field == 'branch_summary')) == 2
 
@@ -465,7 +463,6 @@ def test_model_lifecycle_summary_survives_six_source_completion_budget(app,monke
     targets=[dict(revision_id=rid,output_name=o.name,accepted_step_sha256=o.accepted_step_sha256,subject=None)
         for o in revision.outputs]
     public,claims=sd.context(app.sessions,'session',dict(target=None,comparison=None),evidence_targets=targets)
-    assert len(claims)<=len(targets)*sd.MAX_CLAIMS_PER_TARGET
     for i in range(6):
         values={c.field:c.value for c in claims if c.target=='t'+str(i)}
         assert values['strategy']=='de_novo' and values['model_state']=='initialization'
@@ -484,7 +481,6 @@ def test_pca_method_configuration_stays_whole_in_composed_completion(app, monkey
         accepted_step_sha256=o.accepted_step_sha256, subject=None) for o in revision.outputs]
     public, claims = sd.context(app.sessions, 'session', dict(target=None, comparison=None),
         evidence_targets=targets)
-    assert len(claims) <= len(targets)*sd.MAX_CLAIMS_PER_TARGET
     for i in range(6):
         values = {c.field: c.value for c in claims if c.target == f't{i}'}
         assert values['parameters'] == parameters

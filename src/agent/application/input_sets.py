@@ -1,7 +1,6 @@
 """Existing operator InputSet declarations shared by HTTP and dialogue admission."""
 from collections.abc import Mapping
 from dataclasses import dataclass
-import json
 import re
 from agent.schemas.orchestration import _serialize, freeze_json_mapping
 from .session_state import digest
@@ -11,7 +10,7 @@ WebConfigurationError = ResourceConfigurationError
 _IDENTIFIER = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 
 def _label(value):
-    if (type(value) is not str or not value.strip() or len(value) > 512
+    if (type(value) is not str or not value.strip()
             or any(not c.isprintable() for c in value)):
         raise WebConfigurationError("Display labels must be nonempty printable text.")
     return value
@@ -79,8 +78,6 @@ class ScientificInputSet:
             if self.fastq_companion and {"source_path", "source_sha256", "raw_input_paths",
                     "source_index_path", "source_index_sha256", "raw_assay", "fastq_layout"}.intersection(inputs):
                 raise ValueError("FASTQ source, assay and layout declarations must come from the completed library.")
-            if len(json.dumps(inputs, allow_nan=False).encode("utf-8")) > 65_536:
-                raise ValueError("Input-set mapping exceeds the submission bound.")
             object.__setattr__(self, "execution_inputs", freeze_json_mapping(inputs, "execution_inputs"))
         except (ValueError, TypeError, RecursionError) as exc:
             raise WebConfigurationError("Input-set structured inputs are invalid.") from exc

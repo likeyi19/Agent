@@ -35,7 +35,6 @@ def test_distinct_method_results_share_definitions_without_merging_facts(app,mon
     assert public['comparison']['mode']=='descriptive_accepted_operands'
     entries=[c for c in public['claims'] if c['field']=='parameters']
     assert entries[0]['semantics']==entries[1]['semantics']
-    assert len(json.dumps(public).encode())<sd.PREFERRED_CONTEXT_BYTES
 
 
 def test_each_selected_summary_keeps_essential_fields_beyond_the_old_global_claim_limit(app,monkeypatch):
@@ -47,12 +46,10 @@ def test_each_selected_summary_keeps_essential_fields_beyond_the_old_global_clai
     assert len(claims)>64
     for handle in ('t0','t1'):
         assert {c.field:c.value for c in claims if c.target==handle and c.field.startswith('observed_')}==extra
-        assert len([c for c in claims if c.target==handle])<=sd.MAX_CLAIMS_PER_TARGET
 
 
 @pytest.mark.parametrize('size',[200,12000])
 def test_valid_contexts_on_both_sides_of_the_old_byte_limit_reach_generation(app,monkeypatch,size):
-    # Whole owner records stay bounded by the existing 16 KiB fact reader.
     extra={f'record_{i}':dict(description='x'*size,denominator=6) for i in range(4)}
     rid=accepted(app,'inspect_scATAC',extra_facts=extra)[0]
     guarded=forbid_work(app,monkeypatch);before=files(guarded)
@@ -83,15 +80,12 @@ def test_long_owner_limitations_are_not_silently_dropped(app,monkeypatch):
     assert next(c for c in claims if c.field=='owner_limitations').value==limitation
 
 
-def test_whole_request_protection_counts_schema_and_existing_answer_allowance(monkeypatch):
-    calls=[];model=SimpleNamespace(complete=lambda **kw:calls.append(kw) or 'response')
-    prompt='full instructions and evidence';schema=dict(type='string',enum=['x'*100])
-    full=len(prompt.encode())+len(json.dumps(schema,ensure_ascii=False).encode())+sd.MAX_ANSWER_BYTES
-    monkeypatch.setattr(sd,'MAX_LANGUAGE_REQUEST_BYTES',full-1)
-    with pytest.raises(sd._AnswerFailure) as exc:sd._language_complete(model,prompt,schema)
-    assert exc.value.stage=='request_preparation' and exc.value.reason=='request_resource_limit' and calls==[]
-    monkeypatch.setattr(sd,'MAX_LANGUAGE_REQUEST_BYTES',full)
-    assert sd._language_complete(model,prompt,schema)=='response' and len(calls)==1
+def test_language_complete_delegates_context_capacity():
+    calls=[]
+    model=SimpleNamespace(complete=lambda **kw:calls.append(kw) or 'response')
+    prompt='x' * (1024**2+1)
+    assert sd._language_complete(model,prompt,dict(type='string'))=='response'
+    assert calls[0]['prompt']==prompt
 
 
 def test_actual_provider_context_rejection_is_not_called_an_evidence_binding_failure(app,monkeypatch):

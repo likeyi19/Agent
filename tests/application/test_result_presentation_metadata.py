@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 
 from agent.application.dialogue_evidence import EvidenceFact
-from agent.application.interactive_schemas import EvidenceView, MAX_PRESENTATION_BYTES
+from agent.application.interactive_schemas import EvidenceView
 
 
 def evidence(labels):
@@ -25,21 +25,18 @@ def test_evidence_labels_are_detached_and_immutable_without_changing_facts():
 
 @pytest.mark.parametrize('labels', [
     {'invented_biological_conclusion': 'Unsupported conclusion'},
-    {'n_cells': ''}, {'n_cells': 'x' * 4097}, {'n_cells': 32},
+    {'n_cells': ''}, {'n_cells': 32},
 ])
 def test_evidence_label_contract_rejects_unoffered_or_unbounded_metadata(labels):
     with pytest.raises((ValueError, TypeError)):
         evidence(labels)
 
 
-def test_labels_share_the_existing_total_client_projection_byte_limit():
+def test_long_labels_remain_available():
     view = evidence({'n_cells': 'Cells'})
-    assert len(str(view.to_dict()).encode()) < MAX_PRESENTATION_BYTES
-    # Each field is individually within its label limit; the whole projection
-    # must still respect the existing result-view limit.
-    fields = tuple(EvidenceFact(f'field-{index}', 'available', index) for index in range(80))
-    with pytest.raises(ValueError, match='client byte limit'):
-        replace(view, facts=fields, field_labels={fact.field: '界' * 4000 for fact in fields})
+    fields = tuple(EvidenceFact(f'field-{index}', 'available', index) for index in range(140))
+    labels = {fact.field: '界' * 4100 for fact in fields}
+    assert replace(view, facts=fields, field_labels=labels).field_labels == labels
 
 
 def summary_group(name, facts, *, parents=()):

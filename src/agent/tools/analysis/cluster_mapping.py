@@ -5,8 +5,8 @@ def validate(labels, mapping):
     if not isinstance(mapping, dict) or set(mapping) != set(labels):
         raise ValueError('Provide exactly one final group for each original group.')
     if any(not isinstance(name, str) or not name.strip() or name != name.strip()
-           or len(name) > 80 or any(ord(char) < 32 for char in name) for name in mapping.values()):
-        raise ValueError('Final group names must be nonempty, trimmed labels of at most 80 characters.')
+           or any(ord(char) < 32 for char in name) for name in mapping.values()):
+        raise ValueError('Final group names must be nonempty, trimmed labels without control characters.')
     return mapping
 
 

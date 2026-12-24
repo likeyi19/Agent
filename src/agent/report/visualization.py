@@ -1508,7 +1508,7 @@ def build_cell_overlay_visualizations(projections, output_dir, before, *, publis
     and the shared bundle writer. No scientific Run is created.
     """
     if (not isinstance(publisher, Mapping) or set(publisher) != {'session_id', 'turn_id'}
-            or any(type(value) is not str or not value or len(value) > 256
+            or any(type(value) is not str or not value
                    or any(not character.isprintable() for character in value)
                    for value in publisher.values())):
         raise ValueError('An exact Interaction publisher is required.')

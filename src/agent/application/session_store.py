@@ -11,7 +11,6 @@ import tempfile
 
 from .session_state import AnalysisSession, SessionError, SessionConflictError, canonical, digest, text
 
-MAX_SESSION_BYTES = 16 * 1024 * 1024
 
 
 TRANSIENT_PROVIDER_ERRORS = frozenset({
@@ -53,7 +52,7 @@ class FileSessionStore:
 
     def __init__(self, root):
         self.root = Path(root)
-        # One bounded immutable snapshot. Reuse requires exact file bytes, never
+        # One immutable snapshot. Reuse requires exact file bytes, never
         # a timestamp, generation or filesystem identity alone.
         self._cached = None
         self._check_root()
@@ -145,9 +144,7 @@ class FileSessionStore:
             except FileNotFoundError as exc:
                 raise SessionNotFoundError('Session snapshot does not exist.') from exc
             with stream:
-                raw = stream.read(MAX_SESSION_BYTES + 1)
-            if len(raw) > MAX_SESSION_BYTES:
-                raise SessionError('Session storage limit exceeded.')
+                raw = stream.read()
             cached = self._cached
             if cached is not None and cached[0] == session_id and cached[1] == raw:
                 return cached[2]
@@ -256,8 +253,6 @@ class FileSessionStore:
         record = state.to_dict()
         payload = canonical({'format': 'agent.analysis-session.v1', 'record': record,
                              'sha256': digest(record)})
-        if len(payload) > MAX_SESSION_BYTES:
-            raise SessionError('Session storage limit exceeded.')
         path = self._path(state.session_id, '.json')
         fd, name = tempfile.mkstemp(dir=self.root, prefix='.' + path.stem, suffix='.tmp')
         try:

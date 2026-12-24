@@ -10,7 +10,7 @@ import json
 import pytest
 
 from agent.application import scientific_guidance as guidance
-from agent.application.session_state import canonical, digest
+from agent.application.session_state import canonical
 from agent.schemas.orchestration import _serialize
 from test_dialogue_evidence import app, accepted
 
@@ -38,12 +38,12 @@ def test_model_boundary_retains_authoritative_catalog_context_and_public_readine
     public, _ = guidance.context(app.sessions, 'session', interaction)
     payload = json.loads(model.requests[-1][0])
     compact = payload['context']
-    assert compact == guidance._model_context(public, detailed_tools=())
+    assert compact == guidance._model_context(public)
     assert compact['evidence'] == _serialize(public['evidence'])
     assert len(canonical(compact)) < len(canonical(_serialize(public)))
-    assert interaction.admitted['catalog_sha256'] == digest(public['catalog'])
+    assert interaction.admitted['catalog_sha256'] == app.registry.catalog_digest
     catalog = compact['catalog']
-    assert catalog['tools'] == {name: contract[0] for name, contract in public['catalog']['tools'].items()}
+    assert catalog['tools'] == public['catalog']['tools']
     assert not catalog['details'] and not compact['readiness']['by_capability']
     for candidate in result.guidance.candidates:
         name = candidate.reference['capability']
@@ -115,16 +115,13 @@ def test_fixed_followup_restricts_offers_without_filtering_catalog(app, monkeypa
     payload = json.loads(prompt)
     assert payload['offered_capabilities'] == [name]
     assert schema['properties']['candidates']['items']['properties']['capability']['enum'] == [name]
-    assert set(expand_context(payload['context'])['catalog']['tools']) == set(guidance.catalog(app.registry)['tools'])
+    assert set(expand_context(payload['context'])['catalog']['tools']) == set(app.registry.planning_names)
     assert payload['objective'] == 'What could I analyze for cluster 3?'
     assert payload['context']['evidence']['targets'][0]['subject'] == '3'
 
 
-def test_budget_is_applied_to_projected_context_and_complete_request(app):
-    from agent.application import scientific_dialogue as dialogue
+def test_general_question_needs_no_method_contract(app):
     from test_scientific_guidance import Model, ask, decision
-    # Exercise a genuine registered catalog at least as large as the
-    # previously rejected context. Only unrelated catalog metadata is padded.
     model = Model(decision(), direct=True)
     outcome = ask(app, utterance='从方法原理上讲，FAISS 的平方 L2 距离与余弦相似度有什么区别？', model=model)
     assert outcome.status == 'answered'
@@ -135,25 +132,9 @@ def test_budget_is_applied_to_projected_context_and_complete_request(app):
     state = app.sessions.load('session')
     public, claims = guidance.context(app.sessions, 'session', state.interactions[-1])
     assert not claims and not state.interactions[-1].admitted['targets']
-    public = _serialize(public)
-    public['catalog']['scientific_contracts']['inspect_scATAC']['fixture_note'] = ''
-    size = lambda v: len(json.dumps(v, ensure_ascii=False).encode())
-    public['catalog']['scientific_contracts']['inspect_scATAC']['fixture_note'] = 'x' * max(0, 164289 - size(public))
-    assert size(public) >= 164289
-    compact = guidance._model_context(public, detailed_tools=())
-    assert size(compact) < 131072
-    assert not compact['catalog']['details'] and not compact['readiness']['by_capability']
-    assert compact['catalog']['tools']['map_query_data'] == public['catalog']['tools']['map_query_data'][0]
-    prompt, schema = model.requests[-1]
-    assert len(prompt.encode()) + size(schema) + dialogue.MAX_ANSWER_BYTES < dialogue.MAX_LANGUAGE_REQUEST_BYTES
-    # A repeated long objective can put just the projection over budget.
-    public['question'] = public['objective'] = 'a' * 65000
-    pruned = guidance._model_context(public)
-    assert pruned['question'] == public['question'] and 'objective' not in pruned
-    assert pruned['evidence'] == compact['evidence'] and pruned['catalog'] == compact['catalog']
-    public['evidence']['preserved'] = 'x' * 131072
-    with pytest.raises(dialogue._AnswerFailure, match='request_resource_limit'):
-        guidance._model_context(public, detailed_tools=())
+    compact = guidance._model_context(public)
+    assert not compact['catalog']['details']
+    assert set(compact['catalog']['tools']) == set(app.registry.planning_names)
 
 
 def test_specific_readiness_retains_exact_contract_without_binding_inputs(app):
@@ -163,7 +144,7 @@ def test_specific_readiness_retains_exact_contract_without_binding_inputs(app):
     assert out.status=='answered'
     public, _ = guidance.context(app.sessions,'session',app.sessions.load('session').interactions[-1])
     rendered = json.loads(model.requests[-1][0])['context']
-    assert rendered['catalog']['details'] == {'map_query_data':_serialize(public['catalog']['tools']['map_query_data'])}
+    assert rendered['catalog']['details'] == {'map_query_data':_serialize(public['catalog']['details']['map_query_data'])}
     assert expand_context(rendered)['readiness']['map_query_data'] == public['readiness']['map_query_data']
     assert len(rendered['catalog']['tools']) == len(public['catalog']['tools'])
     assert app.sessions.load('session').turns == ()

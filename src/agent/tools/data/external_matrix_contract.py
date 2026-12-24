@@ -95,7 +95,6 @@ def validate(value, *, _profile=None):
 
 
 def load(raw, *, _profile=None):
-    if len(raw) > m.MAX_MANIFEST_BYTES: m.fail()
     from .scatac_fragments_v2 import _pairs
     try:
         value = json.loads(raw.decode('utf-8'), object_pairs_hook=_pairs,

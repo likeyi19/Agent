@@ -79,17 +79,12 @@ from .registry import (
 )
 from .runtime import AgentRuntime
 from .semantic_compiler import (
-    ChannelMember,
-    PlanningCompilerContract,
-    RequestInputBindingRule,
     SemanticPlanCandidate,
     SemanticPlanCompileError,
     SemanticPlanStep,
     SemanticRequestInputSource,
     SemanticSourceSelection,
     SemanticStepOutputSource,
-    StepOutputChannelRule,
-    build_semantic_compiler_contract,
     compile_semantic_plan,
 )
 from .semantic_prompt import (
@@ -99,8 +94,6 @@ from .semantic_prompt import (
     build_semantic_planning_prompt,
 )
 from .semantic_wire_v4 import (
-    SEMANTIC_WIRE_MAX_CONTROL_DEPENDENCIES_PER_STEP,
-    SEMANTIC_WIRE_MAX_SOURCES_PER_STEP,
     SEMANTIC_WIRE_SCHEMA_VERSION,
     build_semantic_wire_v4_schema,
     parse_semantic_wire_v4,
@@ -142,7 +135,6 @@ __all__ = [
     "CancellationRequestedError",
     "CancellationStateCorruptionError",
     "CancellationStateVersionError",
-    "ChannelMember",
     "ErrorCategory",
     "ErrorClassification",
     "ExecutionOutcome",
@@ -154,7 +146,6 @@ __all__ = [
     "FileRunStore",
     "Planner",
     "PlannerError",
-    "PlanningCompilerContract",
     "PlanningProvenanceRole",
     "PlanningSourceEligibility",
     "PlanningToolRole",
@@ -167,7 +158,6 @@ __all__ = [
     "PlanningRecoveryCoordinator",
     "PlanningRecoveryPolicy",
     "PlanningRepairContext",
-    "RequestInputBindingRule",
     "RecoveredPlanningAttempt",
     "PLANNING_RECOVERY_POLICY_VERSION",
     "PlanExecutor",
@@ -194,8 +184,6 @@ __all__ = [
     "RunStatus",
     "SEMANTIC_PLANNING_CATALOG_VERSION",
     "SEMANTIC_PLANNING_PROMPT_VERSION",
-    "SEMANTIC_WIRE_MAX_CONTROL_DEPENDENCIES_PER_STEP",
-    "SEMANTIC_WIRE_MAX_SOURCES_PER_STEP",
     "SEMANTIC_WIRE_SCHEMA_VERSION",
     "SemanticConsumerPortSpec",
     "SemanticLineage",
@@ -213,7 +201,6 @@ __all__ = [
     "StepExecutionResult",
     "StepOutputRef",
     "StepStatus",
-    "StepOutputChannelRule",
     "ToolArgumentError",
     "ToolRegistry",
     "ToolPlanningSemantics",
@@ -225,7 +212,6 @@ __all__ = [
     "VerificationCheck",
     "VerificationResult",
     "build_default_tool_registry",
-    "build_semantic_compiler_contract",
     "build_semantic_planning_catalog",
     "build_semantic_planning_prompt",
     "build_semantic_wire_v4_schema",

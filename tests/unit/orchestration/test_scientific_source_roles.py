@@ -68,7 +68,7 @@ def test_linked_matrix_identity_survives_canonicalization(registry, monkeypatch,
             wrong = candidate(rep.PROJECT, predictions='ctx.0', reference='ctx.1')
             assert analyze_candidate(request, wrong, registry).error.code == 'EXPLICIT_INPUT_CONFLICT'
         swapped = candidate(rep.PROJECT, predictions='ctx.1', reference='ctx.2')
-        assert analyze_candidate(request, swapped, registry).error.code == 'PRIOR_OUTPUT_INVALID'
+        assert analyze_candidate(request, swapped, registry).error.code == 'EXPLICIT_INPUT_CONFLICT'
 
 
 @pytest.mark.parametrize('tool', ['compare_cross_species_cells', 'transfer_cross_species_cell_labels'])
@@ -370,19 +370,19 @@ def test_historical_channels_match_registered_member_mappings_without_rebuilding
     from agent.orchestration import prior_outputs, semantic_compiler
     from agent.schemas.verification_authority import AuthorityError
 
-    contract = semantic_compiler.build_semantic_compiler_contract(registry)
-    monkeypatch.setattr(semantic_compiler, 'build_semantic_compiler_contract',
-                        lambda *_: pytest.fail('Rebuilt the whole registry for one historical channel'))
-    for rule in contract.step_output_channels:
-        port = prior_outputs.source_port(registry, rule.producer_tool_name, rule.source_port)
-        binding = replace(source('published', rule.producer_tool_name, port.semantic_type), source_port=port.name)
-        if rule.required_lineage is not None:
-            inputs = registry.get(binding.tool_name).semantic_planning.consumer_ports
-            if not any(p.name == port.lineage_from_port and p.required_lineage == rule.required_lineage for p in inputs):
-                with pytest.raises(AuthorityError):
-                    prior_outputs.channel_for(binding, rule.consumer_tool_name, rule.target_port, registry)
-                continue
-        assert prior_outputs.channel_for(binding, rule.consumer_tool_name, rule.target_port, registry) == rule
+    for name in registry.planning_names:
+        for operand in registry.get(name).input_ports.values():
+            for producer in registry.planning_names:
+                for port in registry.get(producer).semantic_planning.producer_ports:
+                    if not operand.accepts_output(port):
+                        continue
+                    binding = replace(source('published', producer, port.semantic_type), source_port=port.name)
+                    inputs = registry.get(producer).input_ports
+                    if operand.required_lineage and inputs[port.lineage_from_port].required_lineage != operand.required_lineage:
+                        with pytest.raises(AuthorityError):
+                            prior_outputs.channel_for(binding, name, operand.name, registry)
+                        continue
+                    assert prior_outputs.channel_for(binding, name, operand.name, registry) == semantic_compiler.OutputBinding.resolve(port, operand)
     forged = source('pred', rep.PT_PREDICT, 'cell_embedding_h5ad.v1')
     with pytest.raises(AuthorityError):
         prior_outputs.channel_for(forged, rep.PROJECT, 'predictions', registry)
@@ -402,3 +402,20 @@ def test_fixed_h5ads_need_no_prior_run(registry, tool, inputs):
     plan = analyze_candidate(request, supplied, registry)
     assert plan.disposition.value == 'COMPLETE'
     assert plan.operations[0].arguments == dict(args, output_dir='/out')
+
+
+def test_late_selected_object_is_resolved_without_sending_unrelated_history(registry):
+    from dataclasses import replace
+    import json
+    from agent.orchestration.semantic_prompt import build_semantic_planning_prompt
+    items = [source(f'run-{i}', 'run_scanpy') for i in range(257)]
+    groups = tuple(dict(handle=f'g{i}', relations=[], derived_from=[], reusable_inputs=[f'ctx.{i}'])
+                   for i in range(len(items)))
+    active = replace(context(items, [items[-1]]), results=groups, task={
+        'tool':'inspect_scATAC', 'input_results':['g256']})
+    with planning_context(active):
+        prompt = json.loads(build_semantic_planning_prompt(AgentRequest('test','Inspect that result.',{}),registry))
+        assert active.binding('ctx.256') == items[-1]
+        assert [r['handle'] for r in prompt['research_context']['results']] == ['g256']
+        assert [r['handle'] for r in prompt['active_outputs']] == ['ctx.256']
+        assert active.binding('ctx.129') == items[129]

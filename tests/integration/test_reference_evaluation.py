@@ -11,7 +11,7 @@ import pytest
 from agent.orchestration import (
     AgentPlan, AgentRequest, AgentRuntime, FileRunStore, PlanStep, RunStatus, SemanticPlanCandidate,
     SemanticPlanStep, SemanticStepOutputSource, StepOutputRef, build_default_tool_registry,
-    build_semantic_compiler_contract, compile_semantic_plan,
+    compile_semantic_plan,
 )
 from agent.orchestration.semantic_compiler import SemanticRegisteredChoiceSource as Choice
 from agent.orchestration.scientific_inputs import ScientificInputRequired
@@ -99,12 +99,11 @@ def test_historical_evaluation_is_read_only(tmp_path):
 
 def test_registry_composes_analysis_and_evaluation():
     registry = build_default_tool_registry()
-    contract = build_semantic_compiler_contract(registry)
     inputs = dict(input_path='/tmp/ref.h5ad', output_dir='/tmp/results', method='epiagent', species='human',
                   assembly='hg38', metrics='ARI', label_key='cell_type')
     def compile_steps(steps):
         return compile_semantic_plan(AgentRequest('rdi', 'Requested analyses', inputs),
-                                     SemanticPlanCandidate(tuple(steps)), registry, contract)
+                                     SemanticPlanCandidate(tuple(steps)), registry)
     rdi = SemanticPlanStep('integrate', owner.RDI)
     assert len(compile_steps([rdi]).steps) == 1
     compare = SemanticPlanStep('compare', ev.TOOL, (SemanticStepOutputSource('dataset', 'integrate', 'dataset'),))

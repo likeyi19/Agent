@@ -56,7 +56,7 @@ def test_exact_role_proposals_are_immutable_and_independent_of_upload_order():
 
 @pytest.mark.parametrize('submitted', [
     'source.0', None, [dict(tool='evaluate_cell_clustering', source='source.0')],
-    [dict(tool='evaluate_cell_clustering', port='analysis', source='source.16')],
+    [dict(tool='evaluate_cell_clustering', port='analysis', source='source.016')],
     [dict(tool='evaluate_cell_clustering', port='analysis', source='/private/analysis.h5ad')],
     [dict(tool='evaluate_cell_clustering', port='analysis', source='source.0', role='query')],
     [dict(tool='evaluate_cell_clustering', port='analysis', source='source.0')]*2,
@@ -87,16 +87,19 @@ def test_interpreter_receives_only_safe_captured_choices_and_owns_role_meaning()
     assert model.prompt['utterance'] == request
     assert model.prompt['dialogue']['selected_sources'] == public()['dialogue']['selected_sources']
     instructions = ' '.join(model.prompt['instructions'])
-    assert 'order, filenames and metadata never imply biological roles' in instructions
-    assert 'Pending parameter answers retain the exact original selection and roles' in instructions
+    assert 'establish no scientific eligibility or biological role' in instructions
     assert 'source.0' in json.dumps(model.prompt)
-    assert 'source.0' not in json.dumps(model.schema)
+    assert 'source.0' in json.dumps(model.schema) and 'source.2' not in json.dumps(model.schema)
     assert '/private/' not in json.dumps(model.prompt)
 
 
 @pytest.mark.parametrize('selected', [True, False])
 def test_grouped_interpreter_utf8_preserves_json_values_and_existing_wire_encoding(selected):
     value = public(selected=selected)
+    from agent.orchestration.registry import build_default_tool_registry
+    from agent.application.dialogue_execution import scientific_capabilities
+    offers = scientific_capabilities(build_default_tool_registry())
+    value['dialogue']['capabilities'] = {name: offers[name] for name in value['dialogue']['tools']}
     utterance = 'Use the selected cells 类型 🧬.'
     if selected:
         value['dialogue']['selected_sources'][1]['label'] = 'Ground truth 类型 🧬'
@@ -111,14 +114,13 @@ def test_grouped_interpreter_utf8_preserves_json_values_and_existing_wire_encodi
     dialogue = dict(decoded['dialogue'])
     capabilities = dialogue.pop('capabilities')
     assert set(capabilities) == set(value['dialogue']['tools'])
-    assert dialogue == {k:v for k,v in value['dialogue'].items() if k not in ('tools','input_roles')}
+    assert 'input_roles' not in dialogue
+    assert dialogue == {k:v for k,v in value['dialogue'].items() if k not in ('tools','input_roles','capabilities')}
     if selected:
         assert 'Ground truth 类型 🧬' in model.raw
         assert r'\ud83e\uddec' not in model.raw
         assert '/unopened/' not in model.raw
-    else:
-        assert '类型' not in model.raw
-        assert r'\ud83e\uddec' in model.raw
+    assert '类型' in model.raw and r'\ud83e\uddec' not in model.raw
 
 
 def captured_interaction():

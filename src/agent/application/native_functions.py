@@ -18,23 +18,24 @@ def _historical_dataset_preview(data):
     compact = {key: data[key] for key in ('n_cells', 'n_features', 'n_groups', 'parameters') if key in data}
     if 'subsets' in data:
         compact['subsets'] = [{key: subset[key] for key in ('name', 'n_cells', 'allocation_units')}
-                              for subset in data['subsets'][:12]]
+                              for subset in data['subsets']]
     return dict(return_value=dict(encoding='json', type='dict', value=compact),
                 modified_inputs={}, produced_files=[])
 
 
 def catalog(library=None):
+    entries = () if library is None else tuple(library.entries())
     models = [] if library is None else [dict(id=e['id'],label=e['label'],kind=e['kind'],package='epizoo' if e['kind'] in ('seam', 'sequence_predictor') else e['resource']['method'])
-        for e in library.entries() if e['kind'] in ('representation_model', 'seam') or
+        for e in entries if e['kind'] in ('representation_model', 'seam') or
         e['kind'] == 'sequence_predictor' and e['resource']['family'] == 'EpiZooSeq']
     from agent.tools.data import go_resources
     references = [] if library is None else [
         dict(id=e['id'], kind=e['kind'], label=e['label'], version=e['version'])
-        for e in library.entries() if e['kind'] in (go_resources.ONTOLOGY, go_resources.ANNOTATION)
+        for e in entries if e['kind'] in (go_resources.ONTOLOGY, go_resources.ANNOTATION)
     ]
     genomes = [] if library is None else [
         dict(id=e['id'], label=e['label'], assembly=e['resource']['assembly'])
-        for e in library.entries() if e['kind'] == 'genome'
+        for e in entries if e['kind'] == 'genome'
     ]
     return dict(models=models, go_references=references, genomes=genomes, packages=[dict(name=name, language='R' if name in owner.R_RUNTIMES else 'CLI' if name in ('MACS3', 'bedtools', owner.meme_suite.PACKAGE, owner.msbio.PACKAGE) else 'Python') for name in owner.packages()
         if name != owner.msbio.PACKAGE or library is not None and owner.msbio.entries(library)])

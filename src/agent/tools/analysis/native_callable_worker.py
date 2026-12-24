@@ -104,59 +104,59 @@ def public_signature(function):
 
 
 def signature_metadata(fn, signature=None):
-    metadata = {}
+    """Describe declared types independently of the value used on omission."""
     import typing
     try:
-        annotations = typing.get_type_hints(fn)
-    except (NameError, TypeError, AttributeError):
+        annotations = typing.get_type_hints(fn.__init__ if inspect.isclass(fn) else fn)
+    except (NameError, TypeError, AttributeError, SyntaxError):
+        # A missing optional import need not hide the other annotations.
         annotations = {}
-    for key, parameter in (signature or public_signature(fn)).parameters.items():
-        item = dict(required=parameter.default is inspect.Parameter.empty and parameter.kind not in (parameter.VAR_POSITIONAL,parameter.VAR_KEYWORD))
-        annotation = annotations.get(key, parameter.annotation)
-        if isinstance(annotation, str):
-            if annotation in ('bool', 'int', 'float', 'str'):
-                item['types'] = [annotation]
-            # Native forward annotations may be Literal strings. Resolve only
-            # the installed package's own type annotations, never user code.
-        else:
-            origin = typing.get_origin(annotation)
-            if origin is typing.Literal:
-                values = typing.get_args(annotation)
-                if Ellipsis not in values:
-                    item['choices'] = list(values)
-                elif all(isinstance(value, str) or value is Ellipsis for value in values):
-                    item['types'] = ['str']
-            if annotation in (bool, int, float, str):
-                item['types'] = [annotation.__name__]
-            options = typing.get_args(annotation) if origin in (typing.Union, UnionType) else (annotation,)
-            if type(None) in options:
-                item['nullable'] = True
-            # Tuple and sequence operands cross the existing data-only boundary
-            # as JSON arrays. Arbitrary Python objects have no editor type.
-            json_types = {bool: 'bool', int: 'int', float: 'float', str: 'str',
-                          list: 'list', tuple: 'list', Sequence: 'list', dict: 'dict', Mapping: 'dict'}
-            editor_types = [json_types.get(typing.get_origin(option) or option) for option in options]
-            if any(editor_types):
-                item['editor_types'] = list(dict.fromkeys(kind for kind in editor_types if kind))
-            literal = [option for option in options if typing.get_origin(option) is typing.Literal]
-            if literal and all(option in literal or option is type(None) for option in options):
-                choices = [value for option in literal for value in typing.get_args(option)]
-                if Ellipsis not in choices:
-                    item['editor_choices'] = choices
-                elif all(isinstance(value, str) or value is Ellipsis for value in choices):
-                    item['editor_types'] = ['str']
-        default = parameter.default
-        if default is not inspect.Parameter.empty:
-            try:
-                serialized = json.loads(json.dumps(default, allow_nan=False))
-            except (TypeError, ValueError):
-                pass
-            else:
-                item['default_when_omitted'] = serialized
-                if default is None:
+    metadata = {}
+    for key, p in (signature or public_signature(fn)).parameters.items():
+        variadic = p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+        item = dict(required=p.default is p.empty and not variadic)
+        hint = annotations.get(key, p.annotation)
+        if hint is not p.empty:
+            item['annotation'] = hint if isinstance(hint, str) else inspect.formatannotation(hint)
+            origin = typing.get_origin(hint)
+            options = typing.get_args(hint) if origin in (typing.Union, UnionType) else (hint,)
+            choices = []
+            types = []
+            for option in options:
+                if typing.get_origin(option) is typing.Literal:
+                    literals = typing.get_args(option)
+                    if all(v is Ellipsis or type(v) in (int, float, str, bool, type(None)) for v in literals):
+                        types.extend(type(v).__name__ for v in literals if v is not Ellipsis)
+                        if Ellipsis not in literals:
+                            choices.extend(literals)
+                elif option is type(None):
                     item['nullable'] = True
-                if 'types' not in item and type(default) in (bool, int, float, str):
-                    item['types'] = [type(default).__name__]
+                elif isinstance(option, str):
+                    types.append(option)
+                else:
+                    types.append(inspect.formatannotation(option))
+            if types:
+                item['types'] = list(dict.fromkeys(types))
+            if choices and all(typing.get_origin(o) is typing.Literal or o is type(None) for o in options):
+                item['choices'] = choices
+            # Editor formats are hints only, never an admission check.
+            formats = {bool:'bool', int:'int', float:'float', str:'str',
+                       list:'list', tuple:'list', Sequence:'list', dict:'dict', Mapping:'dict'}
+            editors = [formats.get(typing.get_origin(o) or o) for o in options]
+            if any(editors):
+                item['editor_types'] = list(dict.fromkeys(t for t in editors if t))
+        if p.default is not p.empty:
+            try:
+                item['default_when_omitted'] = json.loads(json.dumps(dict(p.default) if isinstance(p.default, Mapping) else p.default, allow_nan=False))
+                if p.default is None:
+                    item['nullable'] = True
+            except (TypeError, ValueError):
+                if isinstance(p.default, float):
+                    item['default_label'] = str(p.default)
+                elif isinstance(p.default, type):
+                    item['default_label'] = inspect.formatannotation(p.default)
+                else:
+                    item['default_label'] = type(p.default).__name__
         metadata[key] = item
     return metadata
 
@@ -185,27 +185,42 @@ def metadata(name, function):
     import re
     docs = inspect.getdoc(function) or ''
     shared = signature_metadata(function, signature)
+    if getattr(function, '__module__', '').startswith('episcanpy.') and name in ('pp.neighbors', 'tl.tsne'):
+        # The wrapper supplies its own defaults but delegates the untyped keywords.
+        namespace, method = name.split('.')
+        delegated = signature_metadata(getattr(getattr(importlib.import_module('scanpy'), namespace), method))
+        for key, row in shared.items():
+            for k in ('types', 'annotation', 'editor_types', 'choices', 'nullable'):
+                if k in delegated.get(key, {}):
+                    row.setdefault(k, delegated[key][k])
     for p in signature.parameters.values():
         hints = shared[p.name]
         known = 'default_when_omitted' in hints
         default = hints.get('default_when_omitted')
-        annotation = str(p.annotation) if p.annotation is not inspect.Parameter.empty else ''
-        types = hints.get('types') or hints.get('editor_types', [])
+        annotation = hints.get('annotation', '')
+        if not annotation:
+            documented = re.search(r'(?m)^' + re.escape(p.name) + r'[ \t]*:[ \t]*([^\n]+)', docs)
+            if documented:
+                annotation = documented[1].strip()
+        types = hints.get('editor_types') or hints.get('types', [])
         hint = types[0] if len(types) == 1 else type(default).__name__
         kind = {'int':'integer', 'float':'number', 'bool':'boolean', 'str':'string',
                 'list':'list', 'dict':'dict'}.get(hint, 'value')
         item = dict(name=p.name, kind=kind, annotation=annotation, required=hints['required'],
-                    choices=hints.get('editor_choices', hints.get('choices', [])),
+                    choices=hints.get('choices', []),
                     parameter_kind=p.kind.name, default_known=known, default=default,
-                    default_label=str(p.default) if known else 'Native default')
+                    default_label='Required' if hints['required'] else str(p.default) if known else hints.get('default_label', 'Native default'))
+        item.update({k:hints[k] for k in ('types', 'editor_types', 'nullable') if k in hints})
+        if not known and 'default_label' in hints:
+            item['native_default'] = hints['default_label']
+        help_text = re.search(r'(?m)^' + re.escape(p.name) + r'(?=\s|:|$)[^\n]*\n((?:[ \t]+[^\n]+\n?)+)', docs)
+        if help_text:
+            item['help'] = inspect.cleandoc(help_text[1])
         if 'Config' in annotation and (cls := configuration_type(function, p.name)):
             item.update(input_kind='configuration', configuration=cls.__name__)
         elif p.name in ('save_dir', 'output_dir', 'outdir'):
             item['input_kind'] = 'output_directory'
         elif p.name in ('file','path','filename') or p.name.endswith(('_bed','_file','_path','_dir')):
-            help_text = re.search(r'(?m)^' + re.escape(p.name) + r'\b[^\n]*\n((?:[ \t]+[^\n]+\n?)+)', docs)
-            if help_text:
-                item['help'] = inspect.cleandoc(help_text[1])
             help_text = item.get('help', '')
             directory = p.name.endswith('_dir') or re.search(r'(?i)\b(directory|folder)\b', help_text)
             if re.search(r'(?i)\b(output (file|directory)|used to save|to write to)\b', help_text):
@@ -231,8 +246,15 @@ def metadata(name, function):
         next(p for p in parameters if p['name'] == 'cfg_path')['input_kind'] = 'seam_config'
     if name in ('train.EpiZooFinetuneTrainer.train', 'train.EpiZooCancerTrainer.train'):
         parameters[0].update(model_objects().training_dataset_dimensions())
-    return dict(name=name, signature=str(signature), parameters=parameters,
-        description=docs, limitation=None)
+    result = dict(name=name, signature=str(signature), parameters=parameters,
+                  description=docs, limitation=None)
+    if name == 'tl.umap' and getattr(function, '__module__', '').startswith('snapatac2.'):
+        # SnapATAC2 passes **kwargs to this installed constructor. Its own
+        # n_comps and random_state already supply these two arguments.
+        from umap import UMAP
+        result['forwarded_parameters'] = {k:v for k,v in signature_metadata(UMAP).items()
+                                          if k not in ('n_components', 'random_state')}
+    return result
 
 
 def sha(path):
@@ -822,7 +844,7 @@ def main():
         import importlib.metadata
         values = functions(package)
         encoded = json.dumps(dict(package=package, version=importlib.metadata.version(DISTRIBUTIONS.get(package, package)),
-            functions=[metadata(k, v) if selected else dict(name=k) for k, v in values.items() if selected is None or k == selected]))
+            functions=[metadata(k, v) if selected else dict(name=k) for k, v in values.items() if selected in (None, '*') or k == selected]))
         if len(sys.argv) > 4: Path(sys.argv[4]).write_text(encoded)
         else: print(encoded)
         return

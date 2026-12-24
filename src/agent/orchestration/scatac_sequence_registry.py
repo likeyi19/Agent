@@ -6,8 +6,7 @@ from agent.tools.analysis import scatac_regulatory_sequences as owner
 def tool_spec(spec, output):
     from .registry import (ArtifactSemanticKind as A, PlanningSourceEligibility as S,
         SemanticConsumerPortSpec as Consumer, SemanticProducerPortSpec as Producer,
-        _planning_argument as argument, _semantic_member as member, _semantic_request as request,
-        _semantic_request_member as rm, _semantic_argument_port as scalar)
+        _planning_argument as argument, _semantic_member as member, _semantic_argument_port as scalar)
     optional = {
         'input_path': argument((str,Path), 'Original scATAC H5AD with genomic features.', artifacts=(A.RAW_SCATAC,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
         'input_sha256': argument((str,), 'Exact captured input identity when supplied.', source=S.REQUEST_INPUT_ONLY),
@@ -17,8 +16,8 @@ def tool_spec(spec, output):
         'candidate_manifest_path': argument((str,Path), 'Exact accepted region-selection publication for continuation without reselecting cells/features.', source=S.UPSTREAM_RESULT_ONLY),
         'candidate_manifest_sha256': argument((str,), 'Accepted region publication checksum.', source=S.UPSTREAM_RESULT_ONLY),
     }
-    ports = [Consumer('dataset',(member('dataset','input_path'),),False,
-        request_sources=(request('input_path',rm('dataset','input_path')),), accepted_upstream_types=('scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1','native_matrix_h5ad.v1')),
+    ports = [Consumer.supplied('dataset',(member('dataset','input_path'),),False,
+        accepted_upstream_types=('scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1','native_matrix_h5ad.v1')),
         Consumer('differential_accessibility',(member('artifact','da_path'),),False,accepted_upstream_types=('differential_accessibility.v1',)),
         Consumer('annotation',(member('manifest_path','annotation_manifest_path'),member('manifest_sha256','annotation_manifest_sha256')),False,
             accepted_upstream_types=('hierarchical_annotation.v1',)), scalar('input_sha256',required=False)]
@@ -64,4 +63,4 @@ def tool_spec(spec, output):
         owner.KIND,owner.execute,'Select observed scATAC genomic regions and extract actual reference DNA for independent downstream sequence research.',
         ('Consumes ordinary H5AD directly and validates its own selected matrix and genomic features. No preliminary validate_scATAC_feature_space, pseudobulk, clustering or annotation step is required for supplied features/groups. Descriptive selection needs raw counts/binary accessibility and optional exact groups, not biological replication. DA selection reuses accepted replicate-aware statistics and exact contrast without edgeR rerun.',
          'Species, assembly and coordinate convention must be established. Preserve original peaks separately from real expanded windows. Unstranded regions use reference plus orientation. No invented DNA, clipping or summit; incompatible boundaries fail explicitly.',
-         'Publish FASTA, peak/window BED, observed-evidence TSV and metadata. Downstream DHS64 prediction or DeepPBMC optimization is separate and only when requested, using exact DNA ports and model-specific human conditions and lengths. No ATAC-as-DNase truth or enhancer-function claim.'), scientific_contract=owner.scientific_contract, policy=owner.POLICY, preparation_owner=owner.prepare_operation, application_inputs=frozenset({'species','assembly','da_path','candidate_manifest_path','candidate_manifest_sha256'}), source_encodings={'dataset':('h5ad',)}, source_input_types={'dataset':('h5ad',)})
+         'Publish FASTA, peak/window BED, observed-evidence TSV and metadata. Downstream DHS64 prediction or DeepPBMC optimization is separate and only when requested, using exact DNA ports and model-specific human conditions and lengths. No ATAC-as-DNase truth or enhancer-function claim.'), products={'selection': 'selection_path'}, scientific_contract=owner.scientific_contract, policy=owner.POLICY, preparation_owner=owner.prepare_operation, application_inputs=frozenset({'species','assembly','da_path','candidate_manifest_path','candidate_manifest_sha256'}), source_input_types={'dataset':('h5ad',)})

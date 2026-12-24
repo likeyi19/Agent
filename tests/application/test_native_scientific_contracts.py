@@ -1,4 +1,4 @@
-"""Shared native parameter/content contracts; no provider or scientific run."""
+"""Shared native parameter/content contracts; local fixtures only."""
 import json
 from dataclasses import replace
 import anndata as ad
@@ -52,7 +52,7 @@ def selected():
         'peak':('run_snapatac2',dict(function_name='pp.make_peak_matrix',input_path=StepOutputRef('import','matrix_path')))}
 
 
-@pytest.mark.parametrize('producer,consumer,valid', [('import','inspect_scATAC',False),
+@pytest.mark.parametrize('producer,consumer,valid', [('import','inspect_scATAC',True),
     ('tile','inspect_scATAC',True),('peak','inspect_scATAC',True),
     ('import','call_scATAC_peaks',True),('tile','call_scATAC_peaks',True),('peak','call_scATAC_peaks',False)])
 def test_future_contents_not_h5ad_suffix_determine_compatibility(producer,consumer,valid):
@@ -66,12 +66,15 @@ def test_future_contents_not_h5ad_suffix_determine_compatibility(producer,consum
 def test_existing_storage_is_bounded_and_x_null_is_not_matrix(tmp_path,monkeypatch):
     path=tmp_path/'fragments.h5ad'
     a=ad.AnnData(obs=pd.DataFrame(index=['a','b']))
-    a.obsm['fragment_paired']=np.ones((2,4));a.write_h5ad(path)
+    a.obsm['fragment_paired']=sparse.csr_matrix(np.ones((2,4)));a.write_h5ad(path)
     # No broad AnnData read may materialize the genome-sized obsm during preparation.
     monkeypatch.setattr(ad,'read_h5ad',lambda *a,**k:pytest.fail('Broad H5AD read'))
-    with pytest.raises(ScientificDiagnostic,match='requires x'):
-        validate_input_properties(dict(path=str(path)),context(tool='inspect_scATAC'))
-    validate_input_properties(dict(input_path=str(path)),context(tool='call_scATAC_peaks'))
+    validate_input_properties(dict(path=str(path)),context(tool='inspect_scATAC'))
+    inspected = build_default_tool_registry().get('inspect_scATAC').function(path=path)
+    assert inspected['x_storage_type'] == 'absent' and inspected['n_features'] == 0
+    assert inspected['n_cells'] == 2 and inspected['nnz'] is None
+    validate_input_properties(dict(input_path=str(path), effective_genome_size=100,
+                                   genome_size_basis='test fixture'),context(tool='call_scATAC_peaks'))
     from agent.tools.analysis.peak_h5ad import scientific_properties
     assert scientific_properties(path,('x','fragment_storage'))==dict(x=False,fragment_storage=True)
 
@@ -94,7 +97,8 @@ def test_peak_matrix_requires_a_region_source_and_accepts_the_macs3_port(tmp_pat
     composed = analyze_candidate(req, SemanticPlanCandidate((matrix, macs)), registry,
         bindings={'call': {'effective_genome_size': 100, 'genome_size_basis': 'technical fixture'}})
     assert composed.disposition is AnalysisDisposition.COMPLETE, composed.error
-    assert composed.operations[0].arguments['peaks_path'] == StepOutputRef('call', 'peaks_path')
+    assert [op.step_id for op in composed.operations] == ['call', 'matrix']
+    assert composed.operations[1].arguments['peaks_path'] == StepOutputRef('call', 'peaks_path')
 
 
 def test_peak_region_table_and_explicit_list_are_effective_inputs(tmp_path):
@@ -178,36 +182,39 @@ def candidate(matrix=None):
     return SemanticPlanCandidate(tuple(steps))
 
 
-def test_original_g1_candidate_rejected_purely_before_resource_preparation():
-    from agent.orchestration.semantic_compiler import analyze_candidate,SemanticPlanCompileError
+def test_fragment_inspection_respects_selected_operations():
+    from agent.orchestration.semantic_compiler import analyze_candidate
     objective='这是一份人类的单细胞 ATAC BAM 数据，帮我整理成 H5AD 文件，再看看数据的情况。'
     request=AgentRequest('original-g1',objective,dict(input_path='/unopened.bam'))
-    def no_prepare(*a,**kw):pytest.fail('Known mismatch reached input materialization')
-    rejected=analyze_candidate(request,candidate(),build_default_tool_registry(),prepare_inputs=no_prepare)
-    assert rejected.error.code=='SCIENTIFIC_INPUT_PROPERTY_REQUIRED'
-    assert request.prompt==objective
-    assert [s.tool_name for s in candidate().steps]==['run_snapatac2','run_snapatac2','inspect_scATAC']
-    # Either genuine matrix producer satisfies the content contract. No recipe
-    # is selected or inserted by the Compiler; unbound resources remain needs.
-    for function in ('pp.add_tile_matrix','pp.make_peak_matrix'):
-        analysis=analyze_candidate(request,candidate(function),build_default_tool_registry())
-        assert analysis.error is None,analysis.error
-        assert analysis.candidate.steps==candidate(function).steps
+    def prepare(tool, arguments, selected, *, step_id):
+        if step_id == 'explore':
+            validate_input_properties(arguments, context(selected, tool.name, observe=False))
+        return arguments
+    registry = build_default_tool_registry()
+    for function in (None, 'pp.add_tile_matrix', 'pp.make_peak_matrix'):
+        proposed = candidate(function)
+        analysis = analyze_candidate(request, proposed, registry, prepare_inputs=prepare)
+        assert analysis.error is None, analysis.error
+        assert request.prompt == objective
+        assert [op.step_id for op in analysis.operations] == [step.step_id for step in proposed.steps]
+        expected_source = 'matrix' if function else 'import'
+        assert analysis.operations[-1].arguments['path'] == StepOutputRef(expected_source, 'matrix_path')
 
 
 def test_actual_transmitted_catalog_has_owner_condition_and_storage_contracts():
     from agent.orchestration.semantic_prompt import build_semantic_planning_catalog,build_semantic_planning_prompt
     registry=build_default_tool_registry();request=AgentRequest('catalog','Analyze the supplied BAM and explore its data.',dict(input_path='/hidden/source.bam'))
     catalog=build_semantic_planning_catalog(request,registry)
-    payload=json.loads(build_semantic_planning_prompt(request,registry))
-    contracts=payload['catalog']['scientific_contracts']
-    assert contracts==json.loads(json.dumps(catalog['scientific_contracts']))
+    selected = dict.fromkeys(['run_snapatac2','inspect_scATAC','call_scATAC_peaks','extract_cell_embeddings'])
+    payload=json.loads(build_semantic_planning_prompt(request,registry,selections=selected))
+    contracts=payload['catalog']['tools']
+    assert contracts == {name: catalog['tools'][name] for name in selected}
     functions=contracts['run_snapatac2']['functions']
     assert functions['pp.make_fragment_file']['parameters']['conditions']==json.loads(json.dumps((BARCODE_EXTRACTION,)))
     assert functions['pp.make_fragment_file']['outputs']==['fragments'] or 'fragments' in functions['pp.make_fragment_file']['outputs']
     assert functions['pp.import_fragments']['outputs']['dataset']['x'] is False
     assert functions['pp.add_tile_matrix']['outputs']['dataset']['x'] is True
-    assert contracts['inspect_scATAC']['inputs']['dataset']=={'x':True}
+    assert contracts['inspect_scATAC']['inputs']['dataset']['format']=='h5ad'
     assert contracts['call_scATAC_peaks']['inputs']['dataset']['paired_fragments'] is True
     assert contracts['extract_cell_embeddings']['outputs']['dataset']['x'] is False
     assert '/hidden/source.bam' not in json.dumps(payload)
@@ -215,20 +222,18 @@ def test_actual_transmitted_catalog_has_owner_condition_and_storage_contracts():
 
 def test_all_ai_scientific_selections_project_owner_facts_on_registered_ports():
     registry=build_default_tool_registry()
-    covered=0
-    for name in registry.names():
-        tool=registry.get(name)
-        if name=='invoke_native_function':
-            assert tool.scientific_contract is None
-            continue
-        functions=(dict(function_name=function) for function,_ in tool.native_functions.functions) if tool.native_functions else ({},)
-        for arguments in functions:
-            contract=tool.selected_scientific_contract(arguments)
-            assert contract.projection(),(name,arguments)
-            assert set(contract.inputs)<={port.name for port in tool.semantic_planning.consumer_ports}
-            assert set(contract.outputs)<={port.name for port in tool.semantic_planning.producer_ports}
-            covered+=1
-    assert covered==106
+    from agent.orchestration.semantic_prompt import build_semantic_planning_catalog
+    tools = build_semantic_planning_catalog(AgentRequest('all','Show methods.',{}),registry)['tools']
+    assert set(tools) == set(registry.planning_names)
+    for name, row in tools.items():
+        tool = registry.get(name)
+        functions = tool.native_functions.functions if tool.native_functions else (None,)
+        for function in functions:
+            detail = row['functions'][function] if function else row
+            contract = tool.selected_scientific_contract(dict(function_name=function) if function else {})
+            assert set(contract.inputs) <= set(detail.get('inputs', {}))
+            assert set(contract.outputs) <= (set(detail.get('outputs', {})) | set(row.get('observations', {}))
+                                              | {row.get('collection_members', {}).get('name')})
 
 
 def test_compact_epizoo_can_feed_representation_consumer_without_x():
@@ -264,7 +269,7 @@ def test_selected_tss_field_contract_for_future_fragment_objects(inplace,kwargs,
             assert error.value.code=='SCIENTIFIC_INPUT_PROPERTY_REQUIRED'
 
 
-def test_compiler_rejects_wrong_future_type_and_missing_tss():
+def test_owner_checks_wrong_future_type_and_missing_tss_after_binding():
     from agent.orchestration.semantic_compiler import (analyze_candidate, SemanticPlanCandidate,
         SemanticPlanStep, SemanticStepOutputSource as Output, SemanticRegisteredChoiceSource as Choice)
     request=AgentRequest('filter-c','Filter the supplied dataset.',dict(input_path='/unopened.bam'))
@@ -274,8 +279,10 @@ def test_compiler_rejects_wrong_future_type_and_missing_tss():
         consumer=SemanticPlanStep('filter','run_snapatac2',(Output('dataset',step,port),Choice('function_name','pp.filter_cells')))
         used=steps[:1] if step=='extract' else steps
         analysis=analyze_candidate(request,SemanticPlanCandidate((*used,consumer)),registry)
-        assert analysis.error.code=='SCIENTIFIC_INPUT_PROPERTY_REQUIRED'
-        assert property_name in str(analysis.error)
+        assert analysis.error is None
+        selected = {op.step_id:(op.tool_name,op.arguments) for op in analysis.operations}
+        with pytest.raises(ScientificDiagnostic, match=property_name):
+            validate_input_properties(selected['filter'][1], context(selected, observe=False))
 
 
 def test_named_field_lookup_is_not_limited_by_offer_slots(tmp_path):
@@ -285,7 +292,7 @@ def test_named_field_lookup_is_not_limited_by_offer_slots(tmp_path):
     path=tmp_path/'selected.h5ad';data.write_h5ad(path)
     ctx=context(tool='run_chromvar')
     args=dict(input_path=str(path),function_name='computeVariability')
-    assert 'z_scores' not in ctx.existing(str(path)).slots('layers')
+    assert 'z_scores' in ctx.existing(str(path)).slots('layers')
     validate_input_properties(args,ctx)
     validate_input_properties(dict(input_path=str(path),function_name='pp.filter_cells'),context())
     del data.layers['z_scores'];data.write_h5ad(path)

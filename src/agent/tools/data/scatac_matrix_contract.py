@@ -14,7 +14,6 @@ INT64_MAX = 2**63 - 1
 ARTIFACT = 'agent.scatac-cell-by-ccre'
 CONTRACT = 'scatac-cell-by-ccre.v1'
 MATRIX_DOMAIN = b'agent.regulatory-sparse-matrix.v1\0'
-MAX_MANIFEST_BYTES = 65536
 
 
 class ScATACMatrixError(ValueError):
@@ -242,7 +241,7 @@ def validate_manifest(value, *, _contract=None):
     c = _contract or sys.modules[__name__]
     neutral = _contract is not None
     shape(value, MANIFEST_FIELDS)
-    if (len(canonical(value)) > MAX_MANIFEST_BYTES or value['artifact_type'] != c.ARTIFACT
+    if (value['artifact_type'] != c.ARTIFACT
             or type(value['schema_version']) is not int or value['schema_version'] != 1
             or value['contract_version'] != c.CONTRACT or value['profile'] != asdict(c.PROFILE)
             or value['profile_sha256'] != c.PROFILE_SHA256
@@ -298,7 +297,7 @@ def validate_manifest(value, *, _contract=None):
 
 
 def load_manifest_bytes(raw):
-    if type(raw) is not bytes or len(raw) > MAX_MANIFEST_BYTES:
+    if type(raw) is not bytes:
         fail()
     def pairs(items):
         out = {}

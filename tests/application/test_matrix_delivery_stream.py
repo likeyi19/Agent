@@ -54,7 +54,7 @@ def test_fragments_are_gzip_with_projected_fields_and_stable_order(tmp_path):
     raw = b'chr2\t2\t20\tbarcode-z\t3\nchr1\t3\t10\tbarcode-a\t2\nchr1\t1\t5\t=private\t1\n' * 100
     path.write_bytes(raw)
     artifact = native_text(path, SNAPATAC2)
-    preparer = delivery.MatrixDownloadPreparer(DeliveryPolicy(len(raw), 1024, len(raw), 2 * len(raw), 1))
+    preparer = delivery.MatrixDownloadPreparer(DeliveryPolicy(len(raw), 1024, len(raw), 2 * len(raw), 1, transfers=1))
     results = []
     for _ in range(2):
         with preparer.prepare(artifact) as snapshot:
@@ -196,8 +196,9 @@ def test_privacy_failure_releases_file_and_capacity(tmp_path, monkeypatch):
 
 def test_payload_and_disk_limits(tmp_path, no_privacy, monkeypatch):
     item = identity(tmp_path)
+    monkeypatch.setenv('AGENT_DELIVERY_SOURCE_BYTES', str(item.size_bytes))
     preparer = delivery.MatrixDownloadPreparer()
-    item.size_bytes = delivery.MAX_MATRIX_BYTES + 1
+    item.size_bytes += 1
     with pytest.raises(delivery.MatrixDeliveryError) as error:
         preparer.prepare(item)
     assert error.value.code == 'MATRIX_DOWNLOAD_LIMIT'
@@ -310,7 +311,7 @@ def test_table_preparation_failures_release_shared_capacity(tmp_path, monkeypatc
         item.role = 'receipt'
         expected = 'SCIENTIFIC_DOWNLOAD_UNAVAILABLE'
     elif change == 'size':
-        item.size_bytes = delivery.MAX_MATRIX_BYTES + 1
+        monkeypatch.setenv('AGENT_DELIVERY_SOURCE_BYTES', str(item.size_bytes - 1))
         expected = 'SCIENTIFIC_DOWNLOAD_LIMIT'
     else:
         monkeypatch.setattr(delivery.shutil, 'disk_usage', lambda path: SimpleNamespace(free=0))
@@ -320,3 +321,23 @@ def test_table_preparation_failures_release_shared_capacity(tmp_path, monkeypatc
         preparer.prepare(item)
     assert error.value.code == expected
     assert preparer.active_count == 0
+
+
+def test_delivery_limits_follow_operator_policy(monkeypatch):
+    from agent.application.delivery_policy import DeliveryPolicy
+    defaults = DeliveryPolicy()
+    assert defaults.source_bytes is defaults.delivered_bytes is defaults.checkpoint_bytes is None
+    monkeypatch.setenv('AGENT_DELIVERY_TRANSFERS', '33')
+    assert DeliveryPolicy.configured().transfers == 33
+
+
+def test_filesystem_free_space_already_excludes_open_download(tmp_path, no_privacy, monkeypatch):
+    item = identity(tmp_path)
+    manager = delivery.MatrixDownloadPreparer()
+    with manager.prepare(item) as first:
+        free = delivery._DISK_MARGIN_BYTES + item.size_bytes
+        monkeypatch.setattr(delivery.shutil, 'disk_usage', lambda _: SimpleNamespace(free=free))
+        with manager.prepare(item) as second:
+            assert manager._reserved_bytes == first.size_bytes + second.size_bytes
+        assert manager._reserved_bytes == first.size_bytes
+    assert manager.active_count == manager._reserved_bytes == 0

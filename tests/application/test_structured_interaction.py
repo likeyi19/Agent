@@ -45,7 +45,7 @@ class Model:
         fn = lambda name: dict(target='function_name', source=dict(kind='registered_choice', choice=name))
         steps = [dict(step_id='scale', tool='run_scanpy', sources=[fn('pp.scale'),
             dict(target='dataset', source=dict(kind='input', input='input_path'))], control_dependencies=[])]
-        if 'input_path' not in value.get('catalog', {}).get('request_inputs', {}):
+        if dict(input='input_path') not in value['catalog']['tools']['run_scanpy']['inputs']['dataset'].get('supplied', ()):
             steps[0]['sources']=[s for s in steps[0]['sources'] if s['target']!='dataset']
         steps.append(dict(step_id='again', tool='run_scanpy', sources=[fn('pp.scale' if self.repeated else 'pp.log1p'),
             dict(target='dataset', source=dict(kind='step_port', step='scale', source_port='dataset'))], control_dependencies=[]))
@@ -274,7 +274,7 @@ def test_source_parameter_uses_file_identity_after_source_order_changes(tmp_path
 def test_compiler_binds_settings_before_downstream_input_preparation(tmp_path):
     from agent.schemas import AgentRequest
     from agent.orchestration.active_context import ActivePlanningContext, planning_context, input_preparation
-    from agent.orchestration.semantic_compiler import (compile_semantic_plan, build_semantic_compiler_contract,
+    from agent.orchestration.semantic_compiler import (compile_semantic_plan,
         SemanticPlanCandidate, SemanticPlanStep, SemanticRegisteredChoiceSource as Choice,
         SemanticRequestInputSource as Input, SemanticStepOutputSource as Upstream)
     registry = build_default_tool_registry()
@@ -301,7 +301,7 @@ def test_compiler_binds_settings_before_downstream_input_preparation(tmp_path):
         return arguments
     with planning_context(context), input_preparation(prepare):
         plan = compile_semantic_plan(AgentRequest('r', 'Build selected counts and annotate.', inputs), candidate,
-                                     registry, build_semantic_compiler_contract(registry))
+                                     registry)
     assert observed == [2]
     assert plan.steps[-1].arguments['maximum_levels'] == 2
 
@@ -392,7 +392,7 @@ def test_accepted_structured_parameters_remain_readable_without_native_replay(tm
 def test_unresolved_structured_scope_cannot_compile_as_executable_science(tmp_path):
     from agent.schemas import AgentRequest
     from agent.orchestration.active_context import ActivePlanningContext, planning_context
-    from agent.orchestration.semantic_compiler import (compile_semantic_plan, build_semantic_compiler_contract,
+    from agent.orchestration.semantic_compiler import (compile_semantic_plan,
         SemanticPlanCompileError, SemanticPlanCandidate, SemanticPlanStep, SemanticRegisteredChoiceSource as Choice,
         SemanticRequestInputSource as Input)
     registry = build_default_tool_registry()
@@ -404,7 +404,7 @@ def test_unresolved_structured_scope_cannot_compile_as_executable_science(tmp_pa
     request = AgentRequest('r','Scale inputs.',dict(input_path=str(tmp_path/'input.h5ad'), output_dir=str(tmp_path/'out'),
         run_scanpy__pp_scale__kwargs={'max_value':4}))
     with planning_context(context), pytest.raises(SemanticPlanCompileError, match='unresolved required arguments'):
-        compile_semantic_plan(request,candidate,registry,build_semantic_compiler_contract(registry))
+        compile_semantic_plan(request,candidate,registry)
 
 
 def test_grounded_text_scalar_uses_canonical_requirement_and_original_candidate(tmp_path, monkeypatch):

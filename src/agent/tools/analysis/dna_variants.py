@@ -377,7 +377,7 @@ def _prepare_population(args, context, source):
                         'Select all reference cells, separate groups, or one combined group.')
     if scope != 'all' and source:
         fields = source.fields('obs')
-        field = _select(args, 'group_column', fields if args.get('group_column') else fields[:64],
+        field = _select(args, 'group_column', fields,
                         'Select the reference observation field for grouping.')
         _, values = categorical.observations(source.path, source.sha256, field)
         choices = _choices(values)

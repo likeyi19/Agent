@@ -7,7 +7,7 @@ import pytest
 from agent.application.turn_decisions import (
     Execute, IntentError, ParameterAnswer, ScalarChoiceArgument, ScopedArgument,
     admit_scientific_argument,
-    decision_schema, interpret, parse_decision,
+    interpret, parse_decision,
 )
 from agent.orchestration import build_default_tool_registry
 from agent.orchestration.registry import (
@@ -85,11 +85,13 @@ def test_joint_counts_bind_both_offered_dimensions_and_expose_partition_members(
                     scientific_parameters=scientific_parameters(registry))
     visible = _interpretation_public(dict(dialogue=dialogue), utterance)['dialogue']['capabilities']
     assert all(key in visible[tool]['description'] for key in ('analysis=counts', 'fields', 'groupby', 'missing_parameters'))
-    assert 'remainder_I' in visible['split_cells']['parameters']['groups']['description']
+    from agent.orchestration.semantic_prompt import capability_details
+    details = capability_details(registry, {'split_cells': None, tool: None})
+    assert 'remainder_I' in details['tools']['split_cells']['parameters']['groups']['description']
     fields = {'fields': ('colors', 'shade'), 'groupby': ('site', 'location')}
     arguments = [dict(tool=tool, argument='analysis', literal='Count', value='counts', evidence=utterance)]
     for arg, (phrase, field) in fields.items():
-        assert visible[tool]['parameters'][arg]['observation_source'] == 'dataset'
+        assert details['tools'][tool]['parameters'][arg]['observation_source'] == 'dataset'
         arguments.append(dict(tool=tool, argument=arg, literal=phrase, value=field,
                               source='source.0', mode='offered', evidence=utterance))
     decision = parse_decision(wire(dict(kind='execute_plan', target=tool, arguments=arguments)), utterance=utterance)
@@ -121,13 +123,11 @@ def test_partition_request_binds_adjacent_field_and_method_in_chinese(registry):
 
 
 def test_partition_output_count_preserves_quoted_words_and_numeric_grounding(registry):
-    from agent.application.dialogue_execution import _bind_arguments, scientific_parameters
+    from agent.application.dialogue_execution import _bind_arguments
+    from agent.orchestration.semantic_prompt import capability_details
 
     tool = 'split_cells'
-    dialogue = dict(outputs=[], tools=[tool], scientific_parameters=scientific_parameters(registry))
-    forms = decision_schema(dict(dialogue=dialogue))['$defs']['declaration']['anyOf']
-    assert any(row['properties']['argument'].get('enum') == ['n_subsets'] and
-               row['properties']['value']['pattern'] == '^[0-9]+$' for row in forms)
+    assert capability_details(registry,{tool:None})['tools'][tool]['parameters']['n_subsets']['count']
 
     def bind(literal, argument='n_subsets', **normalized):
         utterance = f'Split by study into {literal} files.'
@@ -170,8 +170,8 @@ def test_exact_literal_and_utterance_identity_are_checked(registry):
 
 @pytest.mark.parametrize('changes', [
     {'tool': ''}, {'tool': '../cluster_cells'}, {'argument': 'resolution.x'},
-    {'literal': ''}, {'literal': '1' * 4097}, {'start': True}, {'end': False},
-    {'start': -1}, {'start': 5, 'end': 3}, {'end': 4097}, {'unexpected': 1},
+    {'literal': ''}, {'start': True}, {'end': False},
+    {'start': -1}, {'start': 5, 'end': 3}, {'unexpected': 1},
 ])
 def test_scoped_argument_shape_is_closed(changes):
     candidate = asdict(declaration('Use depth 1200.', '1200', argument='min_qc_fragment_records')) | changes
@@ -198,24 +198,24 @@ def test_historical_and_generic_identity_cannot_conflict():
             argument=argument, arguments=[argument])))
 
 
-def test_generic_declarations_share_one_scientific_argument_bound(registry):
+def test_generic_declarations_accept_all_offered_parameters(registry):
     from agent.application.dialogue_execution import scientific_parameters
     candidates = [item for item in scientific_parameters(registry)
         if (item['tool'], item['argument']) != ('cluster_cells', 'resolution')]
     assert len(candidates) >= 32
     arguments = [dict(tool=item['tool'], argument=item['argument'], literal='1', start=0, end=1)
-        for item in candidates[:32]]
+        for item in candidates]
     legacy = dict(tool='cluster_cells', argument='resolution', literal='1', start=0, end=1)
-    with pytest.raises(IntentError, match='invalid_decision'):
-        parse_decision(wire(dict(kind='execute_plan', target='cluster_cells', arguments=[legacy, *arguments])))
     accepted = parse_decision(wire(dict(kind='execute_plan', target='cluster_cells',
-        arguments=[legacy, *arguments[:31]])))
-    assert len(accepted.arguments) == 32
+        arguments=[legacy, *arguments])))
+    answer = parse_decision(wire(dict(kind='answer_parameters', pending='@parameters', arguments=arguments)))
+    assert answer.arguments == accepted.arguments[1:]
+    assert len(accepted.arguments) == len(candidates) + 1
     assert accepted.arguments[0].tool == 'cluster_cells'
 
 
 @pytest.mark.parametrize('arguments', [None, True, {}, '4', [], [{}] * 9])
-def test_parameter_answer_requires_one_to_eight_typed_bindings(arguments):
+def test_parameter_answer_requires_nonempty_typed_bindings(arguments):
     with pytest.raises(IntentError, match='invalid_decision'):
         parse_decision(wire(dict(kind='answer_parameters', pending='@parameters', arguments=arguments)))
 

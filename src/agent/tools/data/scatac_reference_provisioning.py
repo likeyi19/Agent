@@ -17,8 +17,6 @@ from .scatac_matrix_contract import canonical, absolute_path, sha, integer, fail
 from agent.tools._cancellation import cancellation_checkpoint
 
 PROFILE_ID = 'ordered-h5ad-feature-reference.v1'
-MAX_FEATURES = 2_000_000
-MAX_RECEIPT_BYTES = 16384
 
 
 def _hash(path):
@@ -44,14 +42,12 @@ def _features(source, contigs):
             fail('REFERENCE_VOCABULARY_INVALID')
         index = var[key]
         if (not isinstance(index, h5py.Dataset) or index.ndim != 1
-                or not 0 < len(index) <= MAX_FEATURES or index.is_virtual or index.external
+                or not len(index) or index.is_virtual or index.external
                 or h5py.check_string_dtype(index.dtype) is None):
             fail('REFERENCE_VOCABULARY_INVALID')
         for offset in range(0, len(index), 4096):
             cancellation_checkpoint()
             for name in index.asstr()[offset:offset + 4096]:
-                if len(name.encode('utf-8')) > ref.MAX_LINE_BYTES:
-                    fail('REFERENCE_VOCABULARY_INVALID')
                 match = re.fullmatch(r'([^:\s]+):(0|[1-9][0-9]*)-(0|[1-9][0-9]*)', name)
                 if match is None:
                     fail('REFERENCE_VOCABULARY_INVALID')
@@ -91,10 +87,10 @@ def provision_h5ad_reference(*, source_h5ad_path, source_h5ad_sha256,
     not certify project-canonical identity merely from species or dimensions.
     """
     sha(source_h5ad_sha256); sha(expected_ordered_feature_sha256)
-    integer(expected_feature_count, 1, MAX_FEATURES)
+    integer(expected_feature_count, 1)
     if (species, assembly) not in (('human', 'hg38'), ('mouse', 'mm10')):
         fail('REFERENCE_VOCABULARY_INVALID')
-    if type(authority) is not str or not authority.strip() or len(authority) > 512:
+    if type(authority) is not str or not authority.strip():
         fail('REFERENCE_AUTHORITY_REQUIRED')
     source, fasta, fai = (ref._source_path(p) for p in (source_h5ad_path, fasta_path, fai_path))
     destination = Path(output_dir).absolute()
@@ -118,8 +114,6 @@ def provision_h5ad_reference(*, source_h5ad_path, source_h5ad_sha256,
             feature_count=count, ordered_feature_sha256=ordered, fai_path=str(fai), fai_sha256=fai_sha,
             bed_path=str(destination / 'ccre.bed'), bed_sha256=bed_sha)
         raw = canonical(receipt); receipt_sha = hashlib.sha256(raw).hexdigest()
-        if len(raw) > MAX_RECEIPT_BYTES:
-            fail('REFERENCE_RECEIPT_INVALID')
         provenance = ref.SourceProvenance(basis='caller_supplied',
             source=str(destination / 'derivation.json'), accession=receipt_sha,
             citation='Project-authoritative ordered H5AD vocabulary; deterministic derivation, not historical BED recovery.')
@@ -165,8 +159,8 @@ def verify_h5ad_reference_derivation(manifest_path, *, expected_sha256):
     receipt_path = ref._source_path(provenance.source)
     initial = ref._snapshot(receipt_path)
     with receipt_path.open('rb') as f:
-        raw = f.read(MAX_RECEIPT_BYTES + 1)
-    if len(raw) > MAX_RECEIPT_BYTES or hashlib.sha256(raw).hexdigest() != provenance.accession:
+        raw = f.read()
+    if hashlib.sha256(raw).hexdigest() != provenance.accession:
         fail('REFERENCE_RECEIPT_INVALID')
     try:
         value = json.loads(raw.decode('utf-8'), object_pairs_hook=ref._duplicate_free,
@@ -178,9 +172,9 @@ def verify_h5ad_reference_derivation(manifest_path, *, expected_sha256):
                 or value['artifact_type'] != 'agent.ordered-h5ad-reference-derivation'
                 or type(value['schema_version']) is not int or value['schema_version'] != 1
                 or value['profile_id'] != PROFILE_ID or type(value['authority']) is not str
-                or not value['authority'].strip() or len(value['authority']) > 512):
+                or not value['authority'].strip()):
             fail('REFERENCE_RECEIPT_INVALID')
-        integer(value['feature_count'], 1, MAX_FEATURES)
+        integer(value['feature_count'], 1)
         for key in ('source_h5ad_sha256', 'ordered_feature_sha256', 'fai_sha256', 'bed_sha256'):
             sha(value[key])
         for key in ('source_h5ad_path', 'fai_path', 'bed_path'):

@@ -8,7 +8,7 @@ from agent.orchestration.semantic_compiler import (
     SemanticPlanCandidate, SemanticPlanStep, SemanticRegisteredChoiceSource as Choice,
     SemanticRequestInputSource as Input, SemanticPlanCompileError,
     SemanticStepOutputSource as Output,
-    build_semantic_compiler_contract, compile_semantic_plan,
+    compile_semantic_plan,
 )
 from agent.tools.analysis.native_matrix import SNAPATAC2
 from agent.schemas.orchestration import _serialize
@@ -24,7 +24,7 @@ def compile_method(*sources, **inputs):
         dict(input_path='/captured/fragments.h5ad', output_dir='/managed/result', **inputs))
     candidate = SemanticPlanCandidate((SemanticPlanStep('matrix', TOOL,
         (Choice('function_name', FUNCTION), *sources)),))
-    return compile_semantic_plan(request, candidate, registry, build_semantic_compiler_contract(registry))
+    return compile_semantic_plan(request, candidate, registry)
 
 
 def test_planner_can_select_native_counting_without_user_declaration():
@@ -81,14 +81,13 @@ def test_compiled_native_kwargs_preserve_user_method():
 @pytest.mark.parametrize('reverse', [False, True])
 def test_explicit_native_function_keeps_omitted_defaults(reverse, sample):
     registry = build_default_tool_registry()
-    contract = build_semantic_compiler_contract(registry)
     request = AgentRequest('explicit-native', 'Use pp.make_peak_matrix for the analysis.',
         dict(input_path='/captured/native', output_dir='/managed/result', function_name=FUNCTION,
              peaks_path=str(sample.peaks), peaks_sha256=sha256(sample.peaks.read_bytes()).hexdigest()))
     def compile_sources(sources):
         return compile_semantic_plan(request, SemanticPlanCandidate((
             SemanticPlanStep('matrix', TOOL, tuple(reversed(sources)) if reverse else sources),
-        )), registry, contract)
+        )), registry)
     sources = (Input('function_name', 'function_name'), Input('peaks', 'peaks_path'))
     step, = compile_sources(sources).steps
     assert SNAPATAC2.native_arguments(dict(step.arguments)) == {}
@@ -125,7 +124,7 @@ def test_raw_source_binding_admits_compiled_method_choice(sample):
                                          Input('input_sha256', 'input_sha256'))),
         SemanticPlanStep('matrix', TOOL, (Choice('function_name', FUNCTION), Output('dataset', 'import', 'dataset'),
                                          Choice('counting_strategy', 'fragment'))),
-    )), registry, build_semantic_compiler_contract(registry))
+    )), registry)
     owner._validate_native_consumption(binding, plan.steps)
     assert 'counting_strategy' not in plan.steps[0].arguments
     assert plan.steps[1].arguments['counting_strategy'] == 'fragment'

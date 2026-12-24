@@ -16,7 +16,7 @@ from agent.orchestration.native_parameters import input_name
 from agent.orchestration.semantic_compiler import (
     SemanticPlanCandidate, SemanticPlanStep, SemanticRegisteredChoiceSource as Choice,
     SemanticRequestInputSource as Input, SemanticStepOutputSource as Output,
-    build_semantic_compiler_contract, compile_semantic_plan,
+    compile_semantic_plan,
 )
 
 ORDER = input_name('run_snapatac2', 'pp.import_fragments', 'fragment_order')
@@ -56,7 +56,7 @@ def task_plan(sample,kwargs=None):
         SemanticPlanStep('import','run_snapatac2',(Choice('function_name','pp.import_fragments'),Input('dataset','input_path'),
             Input('chrom_sizes','chrom_sizes_path'))),
         SemanticPlanStep('qc','run_snapatac2',(Choice('function_name','metrics.frag_size_distr'),Output('dataset','import','dataset')))))
-    return compile_semantic_plan(request,candidate,registry,build_semantic_compiler_contract(registry))
+    return compile_semantic_plan(request,candidate,registry)
 
 
 def test_existing_compiler_binds_task_order_to_import_only_without_user_kwargs(sample):
@@ -161,7 +161,7 @@ def test_strict_compilation_does_not_authorize_unknown_qc_population(sample):
     candidate=SemanticPlanCandidate((SemanticPlanStep('filter','run_snapatac2',
         (Choice('function_name','pp.filter_cells'),Input('dataset','input_path'))),))
     with pytest.raises(SemanticPlanCompileError,match='qc_population'):
-        compile_semantic_plan(request,candidate,registry,build_semantic_compiler_contract(registry))
+        compile_semantic_plan(request,candidate,registry)
 
 
 def test_population_edit_reaches_downstream_filter_across_inspection():
@@ -302,7 +302,7 @@ def test_unused_reference_and_source_declarations_do_not_require_native_qc(sampl
         SemanticPlanStep('import','run_snapatac2',(Choice('function_name','pp.import_fragments'),Input('dataset','input_path'),
             Input('input_sha256','input_sha256'))),
         SemanticPlanStep('matrix','run_snapatac2',(Choice('function_name','pp.make_peak_matrix'),Output('dataset','import','dataset')))))
-    plan=compile_semantic_plan(request,candidate,registry,build_semantic_compiler_contract(registry))
+    plan=compile_semantic_plan(request,candidate,registry)
     first,matrix=plan.steps
     assert first.arguments['species']=='human' and first.arguments['chrom_sizes_path']==str(sample.sizes)
     assert matrix.arguments['peaks_path']==str(sample.peaks) and 'species' not in matrix.arguments

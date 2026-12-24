@@ -13,7 +13,6 @@ from scipy import sparse
 from agent.application import statistical_delivery as owner
 from agent.application.delivery_policy import DeliveryPolicy
 from agent.application.matrix_delivery import MatrixDownloadPreparer, MatrixDeliveryError
-from agent.tools.analysis.h5ad_delivery import DESTINATION_OVERHEAD_BYTES
 
 
 def fixture(tmp_path, tool):
@@ -121,7 +120,8 @@ def test_native_peak_export_reencodes_filters_and_enforces_completed_size(tmp_pa
     preparer = MatrixDownloadPreparer()
     with preparer.prepare(item) as snapshot:
         payload = b''.join(snapshot.iter_chunks())
-        assert len(payload) > len(before) + DESTINATION_OVERHEAD_BYTES
+        assert len(payload) > len(before) + 65536
+        assert preparer._reserved_bytes == len(payload)
         assert snapshot.source_sha256 == item.sha256
     result = ad.read_h5ad(BytesIO(payload))
     pd.testing.assert_frame_equal(result.obs, data.obs)
@@ -133,7 +133,7 @@ def test_native_peak_export_reencodes_filters_and_enforces_completed_size(tmp_pa
     with h5py.File(BytesIO(payload), 'r') as handle:
         assert handle['X/data'].compression == 'gzip'
 
-    capped = MatrixDownloadPreparer(DeliveryPolicy(delivered_bytes=len(before) + DESTINATION_OVERHEAD_BYTES))
+    capped = MatrixDownloadPreparer(DeliveryPolicy(delivered_bytes=len(payload) - 1))
     with pytest.raises(MatrixDeliveryError) as error:
         capped.prepare(item)
     assert error.value.code == 'SCIENTIFIC_DOWNLOAD_LIMIT'
@@ -209,3 +209,69 @@ def test_composed_export_retains_long_annotations_and_requires_ordered_cells(tmp
     with pytest.raises(MatrixDeliveryError, match='prepared') as error:
         prepare(accepted[::-1].copy())
     assert error.value.code == 'SCIENTIFIC_DOWNLOAD_FAILED'
+
+
+def test_overlapping_h5ad_rewrites_account_only_for_live_bytes(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+    from threading import Barrier
+    from agent.tools.analysis import h5ad_delivery
+
+    item, source = fixture(tmp_path, 'build_replicate_pseudobulk')
+    manager = MatrixDownloadPreparer(DeliveryPolicy(temporary_bytes=8 * item.size_bytes))
+    original = h5ad_delivery.export_destination
+    overlap = Barrier(2, timeout=10)
+
+    @contextmanager
+    def observed(stream, max_bytes):
+        with original(stream, max_bytes) as target:
+            yield target
+            target.flush()
+            # Both sources and both unfinished derivatives must coexist.
+            overlap.wait()
+            assert manager.active_count == 2
+            assert 2 * item.size_bytes < manager._reserved_bytes < manager.policy.temporary_bytes
+            overlap.wait()
+
+    monkeypatch.setattr(h5ad_delivery, 'export_destination', observed)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(manager.prepare, item) for _ in range(2)]
+        with futures[0].result() as first, futures[1].result() as second:
+            assert manager._reserved_bytes == first.size_bytes + second.size_bytes
+            for download in (first, second):
+                payload = b''.join(download.iter_chunks())
+                assert hashlib.sha256(payload).hexdigest() == download.sha256
+                assert (ad.read_h5ad(BytesIO(payload)).X != source.X).nnz == 0
+                assert b'/private/' not in payload
+    assert manager.active_count == manager._reserved_bytes == 0
+
+
+@pytest.mark.parametrize('failure', ['disk', 'temporary', 'interrupted'])
+def test_rewrite_failure_releases_source_and_derivative(tmp_path, monkeypatch, failure):
+    from agent.application import matrix_delivery as delivery
+    item, _ = fixture(tmp_path, 'build_replicate_pseudobulk')
+    before = item.path.read_bytes()
+    policy = DeliveryPolicy(temporary_bytes=len(before) + 1) if failure == 'temporary' else DeliveryPolicy()
+    manager = MatrixDownloadPreparer(policy)
+    original = delivery._copy
+
+    def interrupted(source, target, omitted):
+        target.create_dataset('sample', data=[1, 2, 3])
+        target.flush()
+        assert manager._reserved_bytes > len(before)
+        raise InterruptedError()
+
+    if failure == 'interrupted':
+        monkeypatch.setattr(delivery, '_copy', interrupted)
+    if failure == 'disk':
+        def no_room(source, target, omitted):
+            monkeypatch.setattr(delivery, "_copy", original)
+            monkeypatch.setattr(delivery.shutil, 'disk_usage',
+                                lambda _: SimpleNamespace(free=delivery._DISK_MARGIN_BYTES))
+            original(source, target, omitted)
+        monkeypatch.setattr(delivery, '_copy', no_room)
+    with pytest.raises(MatrixDeliveryError) as error:
+        manager.prepare(item)
+    assert error.value.code == ('SCIENTIFIC_DOWNLOAD_FAILED' if failure == 'interrupted' else 'SCIENTIFIC_DOWNLOAD_BUSY')
+    assert manager.active_count == manager._reserved_bytes == 0
+    assert item.path.read_bytes() == before

@@ -133,11 +133,16 @@ def test_closed_shapes_at_every_level(bundle, path, extra):
     b"1\t0\t2\n", b"chr1\t0\t2\r\n", b"chr\n1\t0\t2\n", b"chr1\t0\t2\n\n",
     b"chr1\t0\t2\nchr1\t0\t2\tsecond label\n", b"chr1\t0\t9223372036854775808\n",
     b"#comment\n", b"track name=test\n", b"chr1\t0\t2\t\x00\n", b"\xff\t0\t2\n",
-    b"chr:1\t0\t2\n", b"chr 1\t0\t2\n", b"chr1\t0\t2\t" + b"x" * ref.MAX_LINE_BYTES])
+    b"chr:1\t0\t2\n", b"chr 1\t0\t2\n"])
 def test_bed_fails_closed(sources, bed):
     sources["ccre_bed_path"].write_bytes(bed)
     with pytest.raises(ref.ScATACReferenceError):
         ref.build_scatac_reference_bundle(**sources)
+
+
+def test_long_bed_extra_column(sources):
+    sources['ccre_bed_path'].write_bytes(b'chr1\t0\t2\t' + b'x' * 70000 + b'\n')
+    assert ref.build_scatac_reference_bundle(**sources).ccre.feature_count == 1
 
 
 def test_bed_order_coordinate_and_extra_column_identities(sources, bundle):
@@ -299,7 +304,7 @@ def test_partial_staging_artifact_is_not_published(bundle, tmp_path, monkeypatch
 
 @pytest.mark.parametrize("payload", [b"{", b"[]", b"null", b"{}", b"\xff", b"{\"x\":1,\"x\":2}",
     b'{"nested":{"x":1,"x":2}}', b'{"x":NaN}', b'{"x":Infinity}', b'{"x":-Infinity}',
-    b"[" * 1100 + b"]" * 1100, b" " * (ref.MAX_MANIFEST_BYTES + 1)])
+    b"[" * 1100 + b"]" * 1100, b" " * (65537)])
 def test_invalid_json_fails_closed(tmp_path, payload):
     path = tmp_path / "bad.json"
     path.write_bytes(payload)
@@ -387,3 +392,39 @@ def test_source_mutation_during_build_fails(sources, monkeypatch):
     with pytest.raises(ref.ScATACReferenceError) as error:
         ref.build_scatac_reference_bundle(**sources)
     assert error.value.code == "REFERENCE_SOURCE_CHANGED"
+
+
+def test_fasta_fai_long_lines_with_exact_geometry(sources):
+    from agent.tools.data.chromap_reference_index import verify_fasta_fai
+
+    name = 'c' * 65537
+    sequence = 'ACGTn' * 210000
+    header = f'>{name} description\n'
+    length = len(sequence)
+    sources['fasta_path'].write_text(header + sequence + '\nAA\n')
+    sources['fai_path'].write_text(f'{name}\t{length + 2}\t{len(header)}\t{length}\t{length + 1}\n')
+    sources['ccre_bed_path'].write_text(f'{name}\t0\t2\n')
+    bundle = ref.build_scatac_reference_bundle(**sources)
+    assert verify_fasta_fai(bundle) == ((name, length + 2),)
+
+
+@pytest.mark.parametrize('change', ['offset', 'width', 'name', 'alphabet', 'digest', 'short_middle'])
+def test_fasta_fai_rejects_inconsistent_or_changed_reference(sources, bundle, change):
+    from agent.tools.data.chromap_reference_index import verify_fasta_fai
+    from agent.tools.data._chromap import ChromapError
+
+    assert verify_fasta_fai(bundle) == (('chr1', 12), ('chr2', 8))
+    fasta, fai = sources['fasta_path'], sources['fai_path']
+    if change == 'offset':
+        fai.write_bytes(fai.read_bytes().replace(b'\t25\t', b'\t24\t'))
+    elif change == 'width':
+        fai.write_bytes(fai.read_bytes().replace(b'\t13\n', b'\t12\n'))
+    elif change == 'name':
+        fai.write_bytes(fai.read_bytes().replace(b'chr2', b'chr3'))
+    elif change == 'short_middle':
+        fasta.write_bytes(b'>chr1\nACGT\nAC\nACGT\n')
+    else:
+        fasta.write_bytes(fasta.read_bytes().replace(b'A', b'T' if change == 'digest' else b'?', 1))
+    with pytest.raises(ChromapError) as error:
+        verify_fasta_fai(bundle)
+    assert error.value.code == ('CHROMAP_REFERENCE_CHANGED' if change == 'digest' else 'CHROMAP_FASTA_FAI_MISMATCH')

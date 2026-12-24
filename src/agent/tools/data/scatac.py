@@ -21,8 +21,6 @@ def read_feature_names(path: str | Path) -> list[str]:
     """
     import h5py
 
-    if Path(path).stat().st_size > 1024 ** 3:
-        raise ValueError('H5AD exceeds the supported vocabulary admission size.')
     with h5py.File(path, 'r') as handle:
         if not isinstance(handle.get('var', getlink=True), h5py.HardLink):
             raise ValueError('The feature axis must be stored in the supplied H5AD.')
@@ -36,7 +34,7 @@ def read_feature_names(path: str | Path) -> list[str]:
             raise ValueError('The feature index must be a local dataset.')
         index = var[key]
         if (not isinstance(index, h5py.Dataset) or index.ndim != 1
-                or not 1 <= len(index) <= 2_000_000
+                or not len(index)
                 or h5py.check_string_dtype(index.dtype) is None
                 or index.is_virtual or bool(index.external)):
             raise ValueError('Unsupported H5AD feature index storage or size.')
@@ -144,7 +142,7 @@ def _structure(handle, name):
     if hasattr(node, 'keys'):
         keys = list(node.keys())
         result.update(n_members=len(keys), members={
-            key: _shape(metadata_item(handle, f'{name}/{key}')) for key in keys[:32]})
+            key: _shape(metadata_item(handle, f'{name}/{key}')) for key in keys})
     return result
 
 

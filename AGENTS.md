@@ -52,12 +52,19 @@ in `providers/`, and browser and HTTP code in `web/`.
 
 ### Two ways to request work
 
-**AI Research** uses language models for interpretation, scientific planning
-and grounded responses. The planner proposes operations and dependencies from
-Registry metadata. Agent resolves the actual inputs, parameters, resources
-and prior results. See `orchestration/llm_planner.py`,
+**AI Research** uses the model for interpretation, scientific decisions and
+grounded explanations. Offer names and purposes first. Supply the chosen
+definitions for the operation and argument decision. See
+`application/turn_decisions.py`, `orchestration/semantic_prompt.py`,
 `orchestration/semantic_compiler.py` and `application/scientific_preparation.py`.
 
+- Register an ordinary trusted scalar calculation with `ToolSpec.from_callable`.
+  For files, ordered inputs and published objects keep binding and extraction
+  with the callable's registration. Resolve actual references at use time.
+  Avoid method rankings, producer lists, family tables and workflow recipes.
+- Preserve complete objects and user selections. Pagination, previews and
+  operator resource controls serve separate purposes. Scope model context to
+  the current decision and retrieve missing details from their owners.
 - Respect explicit values, structured choices and edits to a selected result.
   Bind each to the intended source, operation and parameter. Preserve the
   distinction between user instructions, proposed values and native defaults.

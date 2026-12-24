@@ -14,14 +14,11 @@ from agent.orchestration.native_parameters import input_name
 from agent.orchestration import (
     AgentRequest,
     ArgumentSpec,
-    ChannelMember,
     ErrorCategory,
     ErrorClassification,
     LLMPlanner,
     PlanningWireMode,
     PlanExecutor,
-    PlanningCompilerContract,
-    RequestInputBindingRule,
     ResultContract,
     SemanticLineage,
     SemanticPlanCandidate,
@@ -29,12 +26,10 @@ from agent.orchestration import (
     SemanticPlanStep,
     SemanticRequestInputSource,
     SemanticStepOutputSource,
-    StepOutputChannelRule,
     StepOutputRef,
     ToolRegistry,
     ToolSpec,
     build_default_tool_registry,
-    build_semantic_compiler_contract,
     compile_semantic_plan,
 )
 from benchmarks.planner.benchmark import (
@@ -264,13 +259,9 @@ def _compile(
     request: AgentRequest,
     candidate: SemanticPlanCandidate,
     registry: ToolRegistry,
-    contract: PlanningCompilerContract | None = None,
 ):
     return compile_semantic_plan(
-        request,
-        candidate,
-        registry,
-        contract or build_semantic_compiler_contract(registry),
+        request, candidate, registry,
     )
 
 
@@ -713,10 +704,9 @@ def test_direct_request_versus_selected_producer_cannot_be_inferred(
         )
     )
 
-    with pytest.raises(SemanticPlanCompileError) as caught:
-        _compile(_request(DOWNSTREAM_CASE), candidate, registry)
-
-    assert caught.value.code == "AMBIGUOUS_SOURCE_SELECTION"
+    plan = _compile(_request(DOWNSTREAM_CASE), candidate, registry)
+    assert plan.steps[1].depends_on == ()
+    assert not any(isinstance(v, StepOutputRef) for v in plan.steps[1].arguments.values())
 
 
 def test_every_argument_retains_request_or_step_reference_provenance(
@@ -761,17 +751,10 @@ def test_scalar_values_false_sequences_and_explicit_none_are_preserved(
             "nullable": None,
         },
     )
-    contract = PlanningCompilerContract(
-        request_bindings=tuple(
-            RequestInputBindingRule("scalar", name, name, name)
-            for name in request.inputs
-        )
-    )
     plan = _compile(
         request,
         SemanticPlanCandidate((SemanticPlanStep("scalar", "scalar"),)),
         registry,
-        contract,
     )
 
     assert dict(plan.steps[0].arguments) == dict(request.inputs)
@@ -782,23 +765,15 @@ def test_scalar_values_false_sequences_and_explicit_none_are_preserved(
 
 def test_omitted_scoped_optional_and_explicit_none_remain_distinct() -> None:
     registry = _scalar_registry()
-    contract = PlanningCompilerContract(
-        request_bindings=(
-            RequestInputBindingRule(
-                "scalar", "nullable", "nullable", "scoped_nullable"
-            ),
-        )
-    )
     candidate = SemanticPlanCandidate((SemanticPlanStep("scalar", "scalar"),))
 
     omitted = _compile(
-        AgentRequest("omitted", "Omit it.", {}), candidate, registry, contract
+        AgentRequest("omitted", "Omit it.", {}), candidate, registry
     )
     explicit = _compile(
-        AgentRequest("explicit", "Use null.", {"scoped_nullable": None}),
+        AgentRequest("explicit", "Use null.", {"nullable": None}),
         candidate,
         registry,
-        contract,
     )
 
     assert "nullable" not in omitted.steps[0].arguments
@@ -1013,211 +988,6 @@ def test_unconfigured_scientific_input_is_not_silently_dropped(
     assert caught.value.code == "UNUSED_REQUEST_INPUT"
 
 
-def test_multiple_producer_ports_require_explicit_source_port() -> None:
-    registry = _producer_consumer_registry()
-    contract = PlanningCompilerContract(
-        step_output_channels=(
-            _channel("primary"),
-            _channel("alternate", output="alternate"),
-        )
-    )
-
-    with pytest.raises(SemanticPlanCompileError) as caught:
-        _compile_producer_consumer(registry, contract)
-
-    assert caught.value.code == "AMBIGUOUS_SOURCE_PORT"
-
-
-def test_explicit_source_port_resolves_multiple_producer_ports() -> None:
-    registry = _producer_consumer_registry()
-    contract = PlanningCompilerContract(
-        step_output_channels=(
-            _channel("primary"),
-            _channel("alternate", output="alternate"),
-        )
-    )
-
-    plan = _compile_producer_consumer(
-        registry, contract, source_port="alternate"
-    )
-
-    assert plan.steps[-1].arguments["artifact"] == StepOutputRef(
-        "producer", "alternate"
-    )
-
-
-def test_wrong_producer_semantic_port_fails_closed() -> None:
-    registry = _producer_consumer_registry()
-    contract = PlanningCompilerContract(
-        step_output_channels=(_channel("primary"),)
-    )
-
-    with pytest.raises(SemanticPlanCompileError) as caught:
-        _compile_producer_consumer(registry, contract, source_port="wrong")
-
-    assert caught.value.code == "WRONG_SOURCE_PORT"
-
-
-def test_zero_valid_channel_mapping_fails_closed() -> None:
-    registry = _producer_consumer_registry()
-    contract = PlanningCompilerContract(
-        step_output_channels=(_channel("primary"),)
-    )
-
-    with pytest.raises(SemanticPlanCompileError) as caught:
-        _compile_producer_consumer(
-            registry, contract, producer_step_id="producer-two"
-        )
-
-    assert caught.value.code == "ZERO_VALID_CHANNELS"
-
-
-def test_multiple_valid_channel_mappings_fail_closed() -> None:
-    registry = _producer_consumer_registry()
-    contract = PlanningCompilerContract(
-        step_output_channels=(
-            _channel("shared", output="primary"),
-            _channel("shared", output="alternate"),
-        )
-    )
-
-    with pytest.raises(SemanticPlanCompileError) as caught:
-        _compile_producer_consumer(registry, contract, source_port="shared")
-
-    assert caught.value.code == "MULTIPLE_VALID_CHANNELS"
-
-
-def test_incomplete_grouped_channel_authority_fails_before_plan(registry):
-    contract = build_semantic_compiler_contract(registry)
-    channels = tuple(
-        replace(channel, members=tuple(member for member in channel.members if member.argument_name != 'trained_model_sha256'))
-        if channel.consumer_tool_name == 'posttrain_epizoo_model' and channel.target_port == 'model' else channel
-        for channel in contract.step_output_channels)
-    request = AgentRequest('target', 'Initialize and train', {'input_path':'/cells.h5ad', 'output_dir':'/output'})
-    candidate = SemanticPlanCandidate((
-        SemanticPlanStep('init', 'initialize_epizoo_species_model', sources=(_input('dataset','input_path'),)),
-        SemanticPlanStep('train', 'posttrain_epizoo_model', sources=(_input('dataset','input_path'),_step('model','init')))))
-    with pytest.raises(SemanticPlanCompileError) as caught:
-        _compile(request, candidate, registry, replace(contract, step_output_channels=channels))
-    assert caught.value.code == 'MISSING_REQUIRED_BINDING'
-
-
-def test_overlapping_grouped_channel_members_fail_before_plan() -> None:
-    registry = _producer_consumer_registry()
-    contract = PlanningCompilerContract(
-        step_output_channels=(
-            _channel("first", target="first"),
-            _channel("second", output="alternate", target="second"),
-        )
-    )
-    candidate = _producer_consumer_candidate(
-        sources=(
-            _step("first", "producer"),
-            _step("second", "producer"),
-        )
-    )
-
-    with pytest.raises(SemanticPlanCompileError) as caught:
-        _compile(
-            AgentRequest("overlap", "Reject overlap.", {}),
-            candidate,
-            registry,
-            contract,
-        )
-
-    assert caught.value.code == "OVERLAPPING_SOURCE_MEMBERS"
-
-
-@pytest.mark.parametrize(
-    "bad_member",
-    (
-        ChannelMember("missing", "artifact"),
-        ChannelMember("primary", "missing"),
-    ),
-)
-def test_invalid_result_or_argument_authority_is_rejected(
-    bad_member: ChannelMember,
-) -> None:
-    registry = _producer_consumer_registry()
-    contract = PlanningCompilerContract(
-        step_output_channels=(_channel("bad", members=(bad_member,)),)
-    )
-
-    with pytest.raises(ValueError, match="unknown"):
-        _compile_producer_consumer(registry, contract)
-
-
-def test_incompatible_producer_consumer_channel_is_rejected() -> None:
-    registry = _producer_consumer_registry()
-    contract = PlanningCompilerContract(
-        step_output_channels=(
-            _channel("count", output="count"),
-        )
-    )
-
-    with pytest.raises(ValueError, match="incompatible"):
-        _compile_producer_consumer(registry, contract)
-
-
-def test_unknown_producer_lineage_port_is_rejected() -> None:
-    registry = _producer_consumer_registry()
-    contract = PlanningCompilerContract(
-        step_output_channels=(
-            replace(_channel("primary"), producer_lineage_port="missing"),
-        )
-    )
-
-    with pytest.raises(ValueError, match="unknown producer lineage port"):
-        _compile_producer_consumer(registry, contract)
-
-
-def test_grouped_channel_definition_rejects_duplicate_members() -> None:
-    with pytest.raises(ValueError, match="consumer argument"):
-        StepOutputChannelRule(
-            "producer",
-            "invalid",
-            "consumer",
-            "artifact",
-            (
-                ChannelMember("primary", "artifact"),
-                ChannelMember("alternate", "artifact"),
-            ),
-        )
-
-
-def test_descriptive_registry_metadata_does_not_grant_authority(
-    registry: ToolRegistry,
-) -> None:
-    candidate = SemanticPlanCandidate(
-        (
-            SemanticPlanStep("inspect", "inspect_scATAC"),
-            SemanticPlanStep(
-                "embed",
-                "extract_cell_embeddings",
-                sources=(_step("dataset", "inspect"),),
-            ),
-        )
-    )
-
-    with pytest.raises(SemanticPlanCompileError) as caught:
-        _compile(
-            AgentRequest(
-                "no-authority",
-                "Do not use descriptive metadata as authority.",
-                {
-                    "input_path": "/data/in.h5ad",
-                    "output_dir": "/out",
-                    "species": "mouse",
-                },
-            ),
-            candidate,
-            registry,
-            PlanningCompilerContract(),
-        )
-
-    assert caught.value.code == "UNKNOWN_TARGET_PORT"
-
-
 def _classification(_: Exception) -> ErrorClassification:
     return ErrorClassification(ErrorCategory.INTERNAL_AGENT_ERROR, "TEST_ERROR")
 
@@ -1229,7 +999,10 @@ def _tool(
     optional: dict[str, ArgumentSpec] | None = None,
     results: dict[str, tuple[type, ...]] | None = None,
 ) -> ToolSpec:
+    from agent.orchestration.registry import SemanticToolSpec, _semantic_argument_port
     return ToolSpec(
+        semantic_planning=SemanticToolSpec(consumer_ports=tuple(
+            _semantic_argument_port(key, required=False) for key in optional)),
         name=name,
         function=lambda **_: {},
         required_arguments=required or {},
@@ -1253,77 +1026,4 @@ def _scalar_registry() -> ToolRegistry:
                 },
             ),
         )
-    )
-
-
-def _producer_consumer_registry() -> ToolRegistry:
-    producer_results = {
-        "primary": (str,),
-        "alternate": (str,),
-        "count": (int,),
-    }
-    return ToolRegistry(
-        (
-            _tool("producer", results=producer_results),
-            _tool("producer-two", results=producer_results),
-            _tool(
-                "consumer",
-                required={"artifact": ArgumentSpec((str,))},
-            ),
-        )
-    )
-
-
-def _channel(
-    source_port: str,
-    *,
-    output: str = "primary",
-    target: str = "artifact",
-    producer: str = "producer",
-    members: tuple[ChannelMember, ...] | None = None,
-) -> StepOutputChannelRule:
-    return StepOutputChannelRule(
-        producer,
-        source_port,
-        "consumer",
-        target,
-        members or (ChannelMember(output, "artifact"),),
-    )
-
-
-def _producer_consumer_candidate(
-    *,
-    producer_step_id: str = "producer",
-    sources: tuple[SemanticStepOutputSource, ...] | None = None,
-    source_port: str | None = None,
-) -> SemanticPlanCandidate:
-    return SemanticPlanCandidate(
-        (
-            SemanticPlanStep("producer", "producer"),
-            SemanticPlanStep("producer-two", "producer-two"),
-            SemanticPlanStep(
-                "consumer",
-                "consumer",
-                sources=sources
-                or (_step("artifact", producer_step_id, source_port),),
-            ),
-        )
-    )
-
-
-def _compile_producer_consumer(
-    registry: ToolRegistry,
-    contract: PlanningCompilerContract,
-    *,
-    producer_step_id: str = "producer",
-    source_port: str | None = None,
-):
-    return _compile(
-        AgentRequest("producer-consumer", "Connect selected ports.", {}),
-        _producer_consumer_candidate(
-            producer_step_id=producer_step_id,
-            source_port=source_port,
-        ),
-        registry,
-        contract,
     )

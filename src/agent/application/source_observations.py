@@ -107,7 +107,7 @@ class ExistingObject:
         before = self.checked_snapshot()
         names = fields(self.path, axis=axis, include_numeric=include_numeric)
         unchanged(before)
-        return tuple(name for name in names if len(name) <= 80 and name.strip()
+        return tuple(name for name in names if name.strip()
                      and not _unsafe_fact_field(name) and not _unsafe_fact_value(name))
 
     def read_bytes(self, *, max_bytes=4*1024**2):
@@ -129,10 +129,8 @@ class ExistingObject:
         before = self.checked_snapshot()
         with h5py.File(self.path,'r') as handle:
             group=metadata_item(handle,section)
-            from itertools import islice
-            names = group if isinstance(group, h5py.Group) else ()
-            names = tuple(islice((name for name in names if len(name) <= 80
-                                  and metadata_item(handle, section+'/'+name) is not None), 64))
+            names = tuple(name for name in group if metadata_item(handle, section+'/'+name) is not None
+                          and name.strip()) if isinstance(group, h5py.Group) else ()
         unchanged(before)
         return names
 

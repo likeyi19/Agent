@@ -169,7 +169,7 @@ def test_corrupt_h5ad_registers_bytes_then_fails_in_existing_scientific_owner(up
     assert turn['error']['code'] == run.errors[0].code
 
 
-def test_upload_is_opt_in_and_keeps_ordinary_json_bounds(tmp_path):
+def test_upload_is_opt_in_and_large_json_reaches_normal_validation(tmp_path):
     backend = harness(tmp_path)
     with TestClient(create_app(backend.service, input_sets=backend.input_sets)) as client:
         assert client.get('/api/v1/resources').json() == {'enabled': False, 'choices': []}
@@ -177,11 +177,15 @@ def test_upload_is_opt_in_and_keeps_ordinary_json_bounds(tmp_path):
         client.post('/api/v1/sessions', json={'session_id': 'session'})
         oversized = dict(submission(), padding='x' * 32768)
         response = client.post('/api/v1/sessions/session/turns', json=oversized)
-        assert response.status_code == 413
+        assert response.status_code == 422
         response = client.post('/api/v1/sessions/session/turns',
             json=submission(resource_id='local-' + '0' * 64, input_set_id=None))
         assert response.status_code == 400
         assert not backend.models and not backend.science_calls
+        large = dict(submission(), utterance='Inspect ' + 'x' * 32768)
+        assert client.post('/api/v1/sessions/session/turns', json=large).status_code == 202
+        wait_turn(client)
+        assert backend.models
 
 
 @pytest.mark.parametrize('filename', ['../tiny.h5ad', '/tiny.h5ad', 'folder\\tiny.h5ad', '.', '..'])

@@ -216,3 +216,19 @@ def test_reusable_inventory_checks_session_and_retained_file(chat):
     source.unlink()
     assert client.get(inventory).json()['choices'] == []
     assert not backend.models and not backend.science_calls
+
+
+def test_large_selection_preserves_final_source_identity_on_submit_and_history(chat):
+    client, backend, _ = chat
+    ids = [upload(client, f'file-{i}.txt', str(i).encode(), token=f'file-{i}').json()['resource_id']
+           for i in range(129)]
+    ids.append(upload(client, 'selected.h5ad', backend.source.read_bytes(), token='matrix',
+                      kind='h5ad').json()['resource_id'])
+    body = submission(input_set_id=None, resource_id=ids[-1], attachment_ids=ids)
+    response = client.post('/api/v1/sessions/session/turns', json=body)
+    assert response.status_code == 202, response.text
+    result = wait_turn(client)
+    assert result['status'] == 'succeeded', result.get('error')
+    assert [item['resource_id'] for item in result['attachments']] == ids
+    assert result['attachments'][-1]['use'] == 'consumed'
+    assert backend.science_calls == ['inspect_scATAC']

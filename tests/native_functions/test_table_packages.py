@@ -167,3 +167,18 @@ def test_bdgdiff_four_exact_roles_and_all_three_results(source,tmp_path,monkeypa
     assert ResearchAgentApplication(root,planner=Planner()).sessions.load('diff').to_dict()==state.to_dict()
     companion=next(a for a in artifacts if a.role=='condition2.tsv');companion.path.write_text('changed')
     with pytest.raises((ValueError,RuntimeError)):MatrixDownloadPreparer().prepare(companion)
+
+
+def test_long_track_headers_and_native_parameters(source):
+    path = Path(source['input_path'])
+    path.write_text('# track\n'*80 + 'c'*8192 + '\t0\t1\t1\n')
+    assert owner.observe_table_format(path) is None and owner.bedgraph(path) == 1
+    value = 'a'*300
+    assert owner.MACS3.native_arguments(dict(source, kwargs={'method':value})) == {'method':value}
+    path.write_text('# track\n'*80 + 'invalid\n')
+    assert owner.observe_table_format(path) == 'incompatible_bedGraph'
+
+
+def test_cli_null_does_not_turn_into_a_string_or_a_default(source):
+    with pytest.raises(ValueError):
+        owner.MACS3.native_arguments(dict(source, kwargs={'method': None}))

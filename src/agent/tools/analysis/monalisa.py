@@ -29,7 +29,7 @@ NATIVE_ARGUMENTS = (
     ('background', 'Native otherBins, allBins or zeroBin; genome background requires an unimplemented sampling contract.'),
     ('test', 'Native one-sided fisher or binomial enrichment test.'),
     ('maxFracN', 'Native maximum sequence N fraction; native exclusions remain recorded.'),
-    ('maxKmerSize', 'Native sequence composition correction, default 3; execution cap 4.'),
+    ('maxKmerSize', 'Maximum k-mer size for native sequence composition correction.'),
     ('min.score', 'Native motif hit threshold, default 10.'),
     ('matchMethod', 'Native motif matching method.'),
     ('GCbreaks', 'Native GC-bin boundaries.'),
@@ -61,8 +61,6 @@ def native_arguments(args):
     kw = native_kwargs(FUNCTIONS, args)
     if kw.get('background') == 'genome':
         raise ValueError('monaLisa genome-background sampling is not supported; no alternative background is substituted')
-    if type(kw.get('maxKmerSize')) in (int, float) and kw['maxKmerSize'] > 4:
-        raise ValueError('maxKmerSize exceeds the execution bound 4')
     return kw
 
 
@@ -73,13 +71,9 @@ def parameter_prerequisites(args):
 
 def prepare(args, stage):
     effective, peaks = motifmatchr.prepare_input(args, stage)
-    if len(peaks) > 100_000 or (peaks.end - peaks.start).sum() > 100_000_000:
-        raise ValueError('monaLisa sequence input exceeds 100000 regions or 100 million bases')
     if args.get('bin_key') and args.get('bins_path'):
         raise ValueError('Select one exact bin field or bin table, not both')
     if args.get('bins_path'):
-        if Path(args['bins_path']).stat().st_size > 32 * 1024**2:
-            raise ValueError('Sequence bin table exceeds 32 MiB')
         bins = pd.read_csv(args['bins_path'], sep='\t', dtype=str, keep_default_na=False)
         if list(bins) != ['feature_id', 'bin'] or bins.feature_id.tolist() != peaks.feature_id.tolist():
             raise ValueError('Bin table must contain feature_id and bin in exact source feature order; no silent alignment')
@@ -91,8 +85,8 @@ def prepare(args, stage):
             raise ValueError('Every source sequence requires its supplied bin')
         bins = pd.DataFrame({'feature_id': peaks.feature_id, 'bin': column.astype(str).to_numpy()})
         levels = list(map(str, column.cat.categories)) if isinstance(column.dtype, pd.CategoricalDtype) else sorted(set(bins['bin']))
-    if (not 1 <= len(levels) <= 128 or any(not v or len(v) > 128 or any(c in v for c in '\t\r\n') for v in levels)):
-        raise ValueError('Native sequence bins require bounded nonempty labels')
+    if (not levels or any(not v or any(c in v for c in '\t\r\n') for v in levels)):
+        raise ValueError('Native sequence bins require nonempty labels without tabs or line breaks')
     bins.to_csv(stage / 'bins.tsv', sep='\t', index=False)
     fasta_path, genome, motif, entry, resources = sequence_reference.resolve_motif_resources(effective, peaks, stage)
     with pysam.FastaFile(fasta_path) as fasta, (stage / 'sequences.fa').open('w') as out:

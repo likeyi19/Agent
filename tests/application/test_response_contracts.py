@@ -5,7 +5,7 @@ import json
 import pytest
 from agent.application import Answer, TurnOutcome
 from agent.application.turn_decisions import Clarify, IntentError, parse_decision, decision_schema
-from agent.application.responses import summarize, conversation_utterances, CONVERSATION_LANGUAGE
+from agent.application.responses import summarize, conversation_language, CONVERSATION_LANGUAGE
 from agent.application import scientific_dialogue as sd
 from agent.application.interactive_schemas import ClientError
 from agent.orchestration.planning_model import PlanningModelError
@@ -138,13 +138,16 @@ def test_native_effective_parameters_and_exact_repeated_steps(app,monkeypatch,to
     public,_=sd.context(app.sessions,'session',interaction.admitted)
     target=public['targets'][0]
     assert target['identity']['revision_id']==rid and target['identity']['step_id']=='step1'
-    assert [s['step_id'] for s in target['execution']['steps']]==['step0','step1']
+    assert [s['step_id'] for s in target['execution']['steps']]==['step1']
     assert all(s['attempt_count']==1 for s in target['execution']['steps'])
 
 
 def test_response_language_context_stops_at_captured_turn():
-    state=N(interactions=[N(turn_id=str(i),utterance=t) for i,t in enumerate(['请分析','用这个','Please answer in English.','194','后来的请求'])])
-    assert conversation_utterances(state,'3')==['请分析','用这个','Please answer in English.','194']
+    turns = [N(turn_id=str(i), language=language, language_source='model' if language else None)
+             for i, language in enumerate(('zh', None, 'en', None, 'zh'))]
+    assert conversation_language(turns, through_turn='3') == 'en'
+    assert conversation_language(turns, through_turn='1') == 'zh'
+    assert conversation_language(turns, through_turn='unknown') is None
 
 
 def test_native_method_comparison_uses_shared_field_meanings(app,monkeypatch):

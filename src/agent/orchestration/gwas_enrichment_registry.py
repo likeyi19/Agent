@@ -10,7 +10,7 @@ from .registry import (
     PlanningToolRole, ResultContract, ScientificAuthorityHooks, SemanticConsumerPortSpec as Consumer,
     SemanticProducerPortSpec as Producer, SemanticToolSpec, ToolSpec, _planning_argument as arg,
     _planning_result, _semantic_argument_port as scalar, _semantic_member as member,
-    _semantic_request as request, _semantic_request_member as rm, _tool_planning,
+    _tool_planning,
 )
 
 
@@ -58,8 +58,7 @@ def tool_spec():
         options[path] = arg((str, Path), 'Selected ' + role + ' scientific file.',
                             source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.SCATAC_PEAKS,))
         options[sha] = arg((str,), 'Exact captured scientific source checksum.', source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-        ports.append(Consumer(role, (member('dataset', path),), False,
-            request_sources=(request(path, rm('dataset', path)),),
+        ports.append(Consumer.supplied(role, (member('dataset', path),), False,
             accepted_upstream_types=('native_genomic_table.v1',) if role != 'snps' else ()))
         operands.add(path)
     landscape_types = tuple(ccre.OWNERS[tool].CONTRACT for tool in (ccre.LANDSCAPE, ccre.MERGE))
@@ -90,8 +89,7 @@ def tool_spec():
             'No macro-cCRE pairing, genes or model execution is necessary.',
             'Preserve exact explicitly requested population entries, trait names, coordinate declarations and scope; do not '
             'build a Cartesian selection from separately listed clusters and species. Shared populations do not specify a '
-            'species until the trait is bound. Leave unspecified resources and traits for deterministic selection.',
-            capability_ids=('gwas_enrichment',)),
+            'species until the trait is bound. Leave unspecified resources and traits for deterministic selection.'),
         semantic_planning=SemanticToolSpec(consumer_ports=(*ports, *(
             scalar(key, required=key in required) for key in (*required, *options) if key not in operands)),
             producer_ports=(Producer('enrichment', owner.CONTRACT,

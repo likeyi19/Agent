@@ -27,7 +27,7 @@ def registry():
 
 def context(registry, sources=1):
     return dict(bases={}, relations=['current'], dialogue=dict(outputs=[],
-        tools=list(registry.names()), scientific_parameters=scientific_parameters(registry),
+        tools=list(registry.planning_names), scientific_parameters=scientific_parameters(registry),
         capabilities=scientific_capabilities(registry),
         input_roles=[dict(tool=t, port=p) for t, p in source_ports()],
         selected_sources=[dict(source=f'source.{i}', input_type='h5ad') for i in range(sources)],
@@ -63,7 +63,8 @@ def accepts(schema, value, root=None):
 
 
 def execute(arguments, **changes):
-    return dict(kind='execute_plan', target='run_scanpy', arguments=arguments, context='none',
+    return dict(kind='execute_plan', target='run_scanpy', candidates=[changes.get('target','run_scanpy')],
+        embedding_evidence=None, implementation_evidence=None, arguments=arguments, context='none',
         roles=[dict(tool='run_scanpy', port='dataset', source='source.0')], input_results=[], references=[], delivery=[],
         unfulfilled=[], visualization=None, comparison=None, retain_parameters=[], missing_parameters=[]) | changes
 
@@ -107,18 +108,12 @@ def test_one_structurally_stable_schema_and_complete_inventory(registry):
         before = deepcopy(public)
         projection = _interpretation_public(public, 'Explore the supplied data.')['dialogue']
         capabilities = projection['capabilities']
-        assert set(capabilities) == set(registry.names())
-        assert len(capabilities) == len(registry.names())
-        assert sum(len(c.get('functions', {})) for c in capabilities.values()) == sum(
-            len(registry.get(n).native_functions.functions) for n in registry.names() if registry.get(n).native_functions is not None)
-        # Intent discovery preserves names/purpose/roles, not every kwarg.
-        assert not any('function_parameters' in c for c in capabilities.values())
-        assert all('kwargs' not in c.get('parameters', {}) for c in capabilities.values())
-        for name, metadata in capabilities.items():
-            assert metadata['description']
-            assert metadata['inputs'] == [{k:v for k,v in r.items() if k != 'tool'}
-                for r in public['dialogue']['input_roles'] if r['tool'] == name]
-        assert not {'tools','scientific_parameters','input_roles','parameter_catalog'} & projection.keys()
+        assert set(capabilities) == set(registry.planning_names)
+        assert len(capabilities) == len(registry.planning_names)
+        assert all(row == {'description':registry.get(name).planning.description}
+                   for name, row in capabilities.items())
+        assert 'input_roles' not in projection
+        assert not {'tools','scientific_parameters','parameter_catalog'} & projection.keys()
         assert public == before
         assert json.dumps(decision_schema(), sort_keys=True) == frozen
     def visit(node):
@@ -132,39 +127,32 @@ def test_one_structurally_stable_schema_and_complete_inventory(registry):
     # Inventory choices and arbitrary source-field growth never enter the schema.
     for word in ('run_scanpy', 'pp.pca', 'source.0', 'field_0_0', 'n_comps'):
         assert word not in frozen
-    # Operation-dependent EpiZoo targets require explicit correlated alternatives.
-    # Keep a fixed grammar bound independent of Registry/source catalog growth.
-    assert len(frozen) < 50000
 
 
-def test_explicit_api_detail_is_exact_without_filtering_discovery(registry):
+
+def test_explicit_api_detail_is_exact_without_filtering_discovery(registry, monkeypatch):
     public = context(registry)
-    for utterance, expected in [
-        ('Run scanpy.pp.pca with n_comps=10.', {'run_scanpy': {'pp.pca'}}),
-        ('Run scanpy.pp.pca then snapatac2.pp.knn.', {'run_scanpy': {'pp.pca'}, 'run_snapatac2': {'pp.knn'}}),
-        ('Run chromVAR::getBackgroundPeaks.', {'run_chromvar': {'getBackgroundPeaks'}}),
-    ]:
-        capabilities = _interpretation_public(public, utterance)['dialogue']['capabilities']
-        assert set(capabilities) == set(registry.names())
-        for tool, metadata in capabilities.items():
-            if not metadata.get('functions'): continue
-            selected = expected.get(tool, ())
-            expanded = set(metadata.get('function_parameters', {}))
-            assert set(selected) <= expanded
-            native = dict(registry.get(tool).native_functions.functions)
-            assert all('n_comps' in native[fn] and 'n_comps=10' in utterance for fn in expanded - set(selected))
-            if expanded:
-                wanted = {k for fn in expanded for k in native[fn]}
-                assert set(metadata['parameters']['kwargs']['members']) == wanted
-            else:
-                assert 'kwargs' not in metadata.get('parameters', {})
-    # A package-only request and unsupported function never guess a scientific route.
-    c = _interpretation_public(public, 'Use Scanpy to investigate these cells.')['dialogue']['capabilities']
-    assert c['run_scanpy']['parameters']['kwargs']['members']
-    assert 'member_names' not in c['run_scanpy']['parameters']['kwargs']
-    c = _interpretation_public(public, 'Run scanpy.pp.invented.')['dialogue']['capabilities']
-    assert 'pp.invented' not in c['run_scanpy']['functions']
-    assert 'kwargs' not in c['run_scanpy'].get('parameters', {})
+    plain = _interpretation_public(public, '对数据降维。')['dialogue']['capabilities']
+    assert plain == _interpretation_public(public, 'scanpy.pp.pca n_comps=10')['dialogue']['capabilities']
+    calls = []
+    class Model:
+        def complete(self, *, prompt, response_schema):
+            data = json.loads(prompt)
+            assert data['dialogue']['capabilities'] == plain
+            calls.append(data)
+            if len(calls) == 1:
+                assert 'details' not in data
+                return json.dumps(dict(turn_schema_version=1,decision=dict(kind='inspect_capabilities',
+                    requests=[dict(tool='run_scanpy', function='pp.pca')])))
+            functions = data['details']['tools']['run_scanpy']['functions']
+            assert list(functions) == ['pp.pca']
+            parameters = functions['pp.pca']['parameters_by_name']
+            assert parameters['n_comps']['description'] and 'n_neighbors' not in parameters
+            assert 'members' not in data['details']['tools']['run_scanpy']['parameters']['kwargs']
+            return json.dumps(dict(turn_schema_version=1,decision=dict(kind='execute_plan',
+                target='run_scanpy', arguments=[])))
+    assert interpret(Model(), '对数据降维。', public).target == 'run_scanpy'
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize('literal,evidence,utterance', [
@@ -548,3 +536,32 @@ def test_checkpoint_selection_keeps_digest_literal_grounding(registry):
     assert grounded['value'] == 'latest' and text[grounded['start']:grounded['end']] == choice['literal']
     digest = 'a' * 64
     assert ground_registered_argument(dict(item, literal=digest, evidence=digest), digest, registry)['literal'] == digest
+
+
+@pytest.mark.parametrize('tool,text,argument,expected', [
+    ('subset_cells', '保留类型为甲的细胞。', dict(argument='criteria',members=[
+        dict(name='field_1',kind='string',literal='类型',evidence='保留类型为甲'),
+        dict(name='in_1_1',kind='string',literal='甲',evidence='类型为甲')]),
+     {'field_1':'类型','in_1_1':'甲'}),
+    ('split_cells', '将数据拆成三个文件。', dict(argument='n_subsets',literal='三个',value='3',evidence='拆成三个文件'), 3)])
+def test_requested_definition_supports_grounded_chinese_parameters(registry, tool, text, argument, expected):
+    class Model:
+        def complete(self, *, prompt, response_schema):
+            data = json.loads(prompt)
+            if 'details' not in data:
+                response = dict(kind='inspect_capabilities', requests=[dict(tool=tool,function=None)])
+            else:
+                assert set(data['details']['tools']) == {tool}
+                parameters = data['details']['tools'][tool]['parameters']
+                if tool == 'subset_cells':
+                    assert all(term in parameters['criteria']['description']
+                               for term in ('field_i', 'in_i_j', 'notna_i','threshold'))
+                else:
+                    assert parameters['n_subsets']['count'] and 'verbal count' in prompt
+                response = execute([dict(argument,tool=tool,native_function=None)],target=tool,
+                                   roles=[dict(tool=tool,port='dataset',source='source.0')])
+            envelope = dict(turn_schema_version=1,decision=response)
+            assert accepts(response_schema,envelope)
+            return json.dumps(envelope)
+    result = interpret(Model(), text, context(registry), registry=registry)
+    assert _bind_arguments(registry,text,{},result.arguments)[argument['argument']] == expected

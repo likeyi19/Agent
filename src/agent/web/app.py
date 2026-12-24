@@ -44,13 +44,13 @@ class ShareReference(BaseModel):
 class QualifyReference(BaseModel):
     taxonomy_id: int | None = Field(default=None, gt=0)
     model_config = ConfigDict(extra='forbid', strict=True)
-    resource_id: str = Field(min_length=1, max_length=80)
+    resource_id: str = Field(min_length=1)
     expected_generation: int = Field(ge=0)
-    origin_turn_id: str = Field(min_length=1, max_length=128)
+    origin_turn_id: str = Field(min_length=1)
 
 
 class CreateSession(_Body):
-    session_id: StrictStr | None = Field(default=None, min_length=1, max_length=256, pattern=r'^[^/\\]+$')
+    session_id: StrictStr | None = Field(default=None, min_length=1, pattern=r'^[^/\\]+$')
 
     @field_validator('session_id')
     @classmethod
@@ -59,7 +59,7 @@ class CreateSession(_Body):
 
 
 class NativeCall(_Body):
-    call_id: StrictStr = Field(min_length=1, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
+    call_id: StrictStr = Field(min_length=1, pattern=r'^[A-Za-z0-9_-]+$')
     expected_generation: int = Field(ge=0)
     package: StrictStr
     function: StrictStr
@@ -71,37 +71,37 @@ class NativeCall(_Body):
 
 class CompleteFastqCollection(_Body):
     collection_id: StrictStr = Field(min_length=1, max_length=64, pattern=r'^[A-Za-z0-9_-]+$')
-    label: StrictStr = Field(min_length=1, max_length=160)
-    member_ids: list[StrictStr] = Field(min_length=1, max_length=128)
+    label: StrictStr = Field(min_length=1)
+    member_ids: list[StrictStr] = Field(min_length=1)
 
 
 class ClarificationChoice(_Body):
-    question_turn_id: StrictStr = Field(min_length=1, max_length=256)
-    handle: StrictStr = Field(min_length=1, max_length=256)
+    question_turn_id: StrictStr = Field(min_length=1)
+    handle: StrictStr = Field(min_length=1)
 
 
 class ClarificationBatch(_Body):
-    question_turn_id: StrictStr = Field(min_length=1, max_length=256)
+    question_turn_id: StrictStr = Field(min_length=1)
     handles: list[StrictStr] = Field(min_length=2)
 
 
 class SubmitTurn(_Body):
-    turn_id: StrictStr = Field(min_length=1, max_length=256, pattern=r'^[^/\\]+$')
+    turn_id: StrictStr = Field(min_length=1, pattern=r'^[^/\\]+$')
     expected_generation: StrictInt = Field(ge=0)
-    utterance: StrictStr = Field(default="", max_length=4096)
-    profile_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+    utterance: StrictStr = ""
+    profile_id: StrictStr | None = Field(default=None, min_length=1)
     reasoning_effort: StrictStr | None = Field(default=None, min_length=1, max_length=16)
-    input_set_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+    input_set_id: StrictStr | None = Field(default=None, min_length=1)
     resource_id: StrictStr | None = Field(default=None, pattern=r'^local-[0-9a-f]{64}$')
-    attachment_ids: list[StrictStr] = Field(default_factory=list, max_length=16)
-    resource_ids: list[StrictStr] | None = Field(default=None, min_length=1, max_length=8)
-    predecessor_turn_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+    attachment_ids: list[StrictStr] = Field(default_factory=list)
+    resource_ids: list[StrictStr] | None = Field(default=None, min_length=1)
+    predecessor_turn_id: StrictStr | None = Field(default=None, min_length=1)
     clarification_choice: ClarificationChoice | ClarificationBatch | None = None
-    rerun_revision_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
-    resume_task_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+    rerun_revision_id: StrictStr | None = Field(default=None, min_length=1)
+    resume_task_id: StrictStr | None = Field(default=None, min_length=1)
     parameter_overrides: list[dict] = Field(default_factory=list)
     candidate_selection: dict[str, str] | None = None
-    selected_results: list[dict] = Field(default_factory=list, max_length=32)
+    selected_results: list[dict] = Field(default_factory=list)
 
     @field_validator('turn_id')
     @classmethod
@@ -131,8 +131,8 @@ class RetryTurn(_Body):
 
 
 class ActivateRevision(_Body):
-    turn_id: StrictStr = Field(min_length=1, max_length=256, pattern=r'^[^/\\]+$')
-    revision_id: StrictStr = Field(min_length=1, max_length=256)
+    turn_id: StrictStr = Field(min_length=1, pattern=r'^[^/\\]+$')
+    revision_id: StrictStr = Field(min_length=1)
     expected_generation: StrictInt = Field(ge=0)
 
     @field_validator('turn_id')
@@ -424,9 +424,6 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
                         and request.url.path.endswith(('/turns', '/activate')))):
                 if content_type != 'application/json':
                     return _error('WEB_REQUEST_INVALID', message('en', 'error.sendJson'), 415)
-                # Browser input contains text/identities only, never scientific data.
-                if len(await request.body()) > 32768:
-                    return _error('WEB_REQUEST_INVALID', message('en', 'error.requestSize'), 413)
         response = await call_next(request)
         response.headers['Cache-Control'] = 'no-store'
         response.headers['X-Content-Type-Options'] = 'nosniff'
@@ -650,8 +647,8 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
         return result
 
     @app.get('/api/v1/sessions/{session_id}/turns/{turn_id}/indexed-options')
-    def indexed_options(session_id: str, turn_id: str, handle: str, query: str = Query('', max_length=200),
-                        offset: int = Query(0, ge=0), identity: str | None = Query(None, max_length=200),
+    def indexed_options(session_id: str, turn_id: str, handle: str, query: str = Query(''),
+                        offset: int = Query(0, ge=0), identity: str | None = Query(None),
                         scope: str = 'exact'):
         from agent.application.preparation_state import choices
         from agent.application.shared_resources import scientific_resource_scope
@@ -685,9 +682,9 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
     @app.put('/api/v1/sessions/{session_id}/uploads/{upload_id}', status_code=201)
     @app.put('/api/v1/uploads/{upload_id}', status_code=201)
     async def upload_source(upload_id: str, request: Request, session_id: str | None = None,
-                            filename: str = Query(min_length=1, max_length=160),
+                            filename: str = Query(min_length=1),
                             input_type: str = Query(default='h5ad', pattern=r'^(attachment|h5ad|external_fragments|bam|fastq|groups|fasta)$'),
-                            index_filename: str | None = Query(default=None, min_length=1, max_length=160),
+                            index_filename: str | None = Query(default=None, min_length=1),
                             source_size: str | None = Query(default=None, min_length=1, max_length=20),
                             library_id: str | None = Query(default=None, min_length=1, max_length=64),
                             fastq_layout: str | None = Query(default=None, min_length=1, max_length=64),
@@ -778,16 +775,16 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
 
     @app.get('/api/v1/sessions/{session_id}/revisions/{revision_id}/evidence')
     def evidence(session_id: str, revision_id: str,
-                 output_name: str = Query(min_length=1, max_length=256),
-                 fields: list[str] | None = Query(default=None, max_length=128),
-                 detail_section: str | None = Query(default=None, max_length=128),
-                 subject: str | None = Query(default=None, max_length=128),
-                 limit: int = Query(default=8, ge=1, le=32),
-                 candidate: str | None = Query(default=None, max_length=128),
-                 field: str | None = Query(default=None, max_length=256),
-                 other_field: str | None = Query(default=None, max_length=256),
+                 output_name: str = Query(min_length=1),
+                 fields: list[str] | None = Query(default=None),
+                 detail_section: str | None = Query(default=None),
+                 subject: str | None = Query(default=None),
+                 limit: int = Query(default=8, ge=1),
+                 candidate: str | None = Query(default=None),
+                 field: str | None = Query(default=None),
+                 other_field: str | None = Query(default=None),
                  offset: int = Query(default=0, ge=0),
-                 comparison_output_name: str | None = Query(default=None, max_length=256)):
+                 comparison_output_name: str | None = Query(default=None)):
         return application.evidence(session_id, revision_id, output_name,
             fields=None if fields is None else tuple(fields), detail_section=detail_section,
             subject=subject, limit=limit, candidate=candidate, field=field, other_field=other_field,
@@ -816,8 +813,8 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
 
     @app.get('/api/v1/sessions/{session_id}/revisions/{revision_id}/evidence/sequence-image')
     def sequence_image(session_id: str, revision_id: str,
-                       output_name: str = Query(min_length=1, max_length=256),
-                       view_id: str | None = Query(default=None, max_length=128),
+                       output_name: str = Query(min_length=1),
+                       view_id: str | None = Query(default=None),
                        alignment: int | None = Query(default=None, ge=1), download: bool = False):
         content = application.sequence_image(session_id, revision_id, output_name, view_id, alignment)
         disposition = 'attachment' if download else 'inline'

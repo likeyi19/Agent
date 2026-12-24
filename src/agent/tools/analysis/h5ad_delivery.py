@@ -4,20 +4,47 @@ from contextlib import contextmanager
 import h5py
 
 
-DESTINATION_OVERHEAD_BYTES = 65_536
-
-
 class H5ADExportLimitError(ValueError):
     """The completed derivative exceeded its admitted delivery budget."""
+
+
+class _ExportWriter:
+    """Never unwind an HDF5 variable-length write through a Python callback."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.error = None
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+    def write(self, data):
+        if self.error is None:
+            try:
+                return self.stream.write(data)
+            except (OSError, ValueError) as exc:
+                self.error = exc
+        # The entire failed derivative is discarded after HDF5 closes.
+        return memoryview(data).nbytes
+
+    def truncate(self, size):
+        if self.error is None:
+            try:
+                return self.stream.truncate(size)
+            except (OSError, ValueError) as exc:
+                self.error = exc
 
 
 @contextmanager
 def export_destination(stream, max_bytes):
     """Check the derivative size before it can be inspected or delivered."""
-    # A size exception from the file object's write callback can crash HDF5
-    # while it unwinds a variable-length write. Check after HDF5 has closed.
-    with h5py.File(stream, 'w') as handle:
-        yield handle
+    writer = _ExportWriter(stream)
+    try:
+        with h5py.File(writer, 'w') as handle:
+            yield handle
+    finally:
+        if writer.error is not None:
+            raise writer.error
     stream.flush()
     stream.seek(0, 2)
     size = stream.tell()

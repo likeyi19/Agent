@@ -13,10 +13,9 @@ TRANSFORMATION = 'validate-sort-serialize-bgzf-tbi;no-biological-transformation.
 SUPPORT = {'unit': 'read_pairs', 'definition':
     'Read pairs associated with the supplied unique fragment, including the representative and duplicate read pairs, under the declared 10x ATAC source semantics.'}
 STRAND_DEFINITION = 'Declared 10x adapter-origin strand: R1 +, R2 -; supplied dot is unknown, never inferred.'
-MAX_LINE = 65536
-MAX_HEADERS = 1024
-MAX_HEADER_BYTES = 1024 * 1024
 SELECTION = {'full_export': 'all_source_records', 'subset_export': 'producer_subset', 'unknown': 'unspecified'}
+# Frozen historical adoption profile. Its canonical bytes are part of the
+# persisted authority digest. Live structural inspection does not use these limits.
 PROFILE = {
     'artifact_type': 'agent.external-fragment-profile', 'schema_version': 1,
     'profile_id': PROFILE_ID, 'coordinates': '0-based-half-open;already-Tn5-adjusted',
@@ -24,7 +23,7 @@ PROFILE = {
     'support': SUPPORT, 'layouts': [5, 6], 'strand_definition': STRAND_DEFINITION,
     'headers': 'bounded-leading-#;opaque-provenance;no-fact-extraction',
     'line_policy': 'UTF-8;TAB;LF;canonical-unsigned-decimals',
-    'max_line_bytes': MAX_LINE, 'max_header_bytes': MAX_HEADER_BYTES, 'max_headers': MAX_HEADERS,
+    'max_line_bytes': 65536, 'max_header_bytes': 1048576, 'max_headers': 1024,
     'transformation_policy': TRANSFORMATION,
     'semantic_references': [
         'https://www.10xgenomics.com/support/software/cell-ranger-atac/latest/analysis/outputs/fragments-file',
@@ -86,7 +85,7 @@ def validate_arguments(arguments):
 
 
 def validate_adoption_record(value):
-    """Closed bounded producer-specific metadata. No arbitrary header facts."""
+    """Closed producer-specific metadata. No arbitrary header facts."""
     try:
         v2.shape(value, ('artifact_type', 'schema_version', 'contract_version', 'profile_sha256',
                          'source', 'source_index', 'reference', 'namespace', 'source_selection',
@@ -108,8 +107,8 @@ def validate_adoption_record(value):
             fail()
         for key in ('decoded_sha256', 'data_sha256', 'header_sha256'):
             v2.sha(src[key])
-        v2.number(src['header_bytes'], low=0, high=MAX_HEADER_BYTES)
-        v2.number(src['header_records'], low=0, high=MAX_HEADERS)
+        v2.number(src['header_bytes'], low=0)
+        v2.number(src['header_records'], low=0)
         if bool(src['header_bytes']) != bool(src['header_records']):
             fail()
         for key in ('n_records', 'sum_support'):
@@ -127,8 +126,6 @@ def validate_adoption_record(value):
             v2.number(summary[key], high=MAX_SUPPORT if key == 'max_support' else MAX_TOTAL)
         if summary['n_fragment_records'] != src['n_records'] or summary['sum_support'] != src['sum_support']:
             fail('EXTERNAL_FRAGMENTS_CONSERVATION_MISMATCH')
-        if len(canonical(value)) > 32768:
-            fail()
         return deepcopy(value)
     except ExternalFragmentsError:
         raise
@@ -139,8 +136,8 @@ def validate_adoption_record(value):
 def load_adoption_record(path, expected_sha256):
     try:
         with Path(path).open('rb') as source:
-            payload = source.read(32769)
-        if len(payload) > 32768 or sha_bytes(payload) != expected_sha256:
+            payload = source.read()
+        if sha_bytes(payload) != expected_sha256:
             fail('EXTERNAL_FRAGMENTS_RECORD_MISMATCH')
         return validate_adoption_record(json.loads(payload.decode('utf-8'), object_pairs_hook=v2._pairs,
                                                   parse_constant=lambda _: fail()))

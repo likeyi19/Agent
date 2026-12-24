@@ -30,11 +30,6 @@ from agent.schemas.verification_authority import VerifiedArtifactAuthority
 from .session_state import digest, text
 from .sequence_result_details import DETAIL_SECTIONS as SEQUENCE_SECTIONS, SECTIONS as SEQUENCE_DETAILS
 
-MAX_EVIDENCE_BYTES = 8 * 1024 * 1024
-MAX_FACT_BYTES = 16 * 1024
-MAX_VIEW_BYTES = 64 * 1024
-MAX_FIELDS = 128
-MAX_DETAIL_BYTES = 8 * 1024 * 1024
 EVIDENCE_SCOPE_LIMITATIONS = (
     'This view is not scientific authority or fresh artifact verification.',
     'Facts describe the accepted source result, not current artifact validity.',
@@ -95,7 +90,6 @@ RESULT_LIMITATIONS = {
 class DetailRequest:
     """Exact reviewed section, optional subject, and owner-order record bound."""
     CATEGORICAL_SECTIONS = ('categorical_fields', 'category_counts', 'category_association')
-    MAX_LIMIT = 32
     section: str
     subject: str | None = None
     limit: int = 8
@@ -109,13 +103,13 @@ class DetailRequest:
         from .turn_decisions import protocol_integer
         object.__setattr__(self, 'offset', protocol_integer(self.offset))
         object.__setattr__(self, 'limit', protocol_integer(self.limit))
-        if (type(self.section) is not str or not 0 < len(self.section) <= 128
-                or self.subject is not None and (type(self.subject) is not str or not 0 < len(self.subject) <= 128)
-                or self.candidate is not None and (type(self.candidate) is not str or not 0 < len(self.candidate) <= 128)
-                or not 1 <= self.limit <= self.MAX_LIMIT):
+        if (type(self.section) is not str or not 0 < len(self.section)
+                or self.subject is not None and (type(self.subject) is not str or not 0 < len(self.subject))
+                or self.candidate is not None and (type(self.candidate) is not str or not 0 < len(self.candidate))
+                or not 1 <= self.limit):
             raise ValueError('Invalid bounded detail request.')
         if (type(self.offset) is not int or self.offset < 0
-                or any(v is not None and (type(v) is not str or not 0 < len(v) <= 256)
+                or any(v is not None and (type(v) is not str or not 0 < len(v))
                        for v in (self.field, self.other_field))):
             raise ValueError('Invalid categorical detail operands.')
         categorical = self.section in self.CATEGORICAL_SECTIONS
@@ -148,7 +142,7 @@ class DetailRequest:
         comparisons always name two qualified fields and a comparison section.
         """
         from .turn_decisions import _object
-        field = dict(type='string', minLength=1, maxLength=256)
+        field = dict(type='string', minLength=1)
         if comparison:
             field = dict(field, pattern=r'^(source:|result:).+')
         optional = {'anyOf': [field, {'type': 'null'}]}
@@ -165,7 +159,7 @@ class DetailRequest:
                 other_field=(field if comparison or section == 'category_association' else
                              optional if section == 'category_counts' and second_target else {'type': 'null'}),
                 offset=dict(type='integer', minimum=0),
-                limit=dict(type='integer', minimum=1, maximum=cls.MAX_LIMIT))))
+                limit=dict(type='integer', minimum=1))))
         return {'anyOf': variants}
 
 
@@ -287,17 +281,7 @@ def _accepted_run(sessions, state, run_id):
     workspace.require_regular_file(path)
     if path.resolve(strict=True) != path:
         raise _Unavailable('unsafe_evidence_path')
-    evidence_limit = MAX_EVIDENCE_BYTES
-    if any(s.tool_name == 'annotate_scATAC_cell_types' for s in run.steps):
-        # Complete native parameter arrays can exceed the generic envelope bound.
-        # The envelope is shared by every step in this accepted run, including
-        # its UMAP. It retains its hash and the selected step's compact fact caps.
-        from agent.tools.analysis.hierarchical_annotation import EVIDENCE_MAX_BYTES
-        evidence_limit = EVIDENCE_MAX_BYTES
-    with path.open('rb') as stream:
-        raw = stream.read(evidence_limit + 1)
-    if len(raw) > evidence_limit:
-        raise _Unavailable('evidence_size_limit')
+    raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != completion.sha256:
         raise _Unavailable('evidence_digest_mismatch')
     value = json.loads(raw, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_constant)
@@ -348,8 +332,6 @@ def _step_summary(sessions, run, step, planned, value):
     if any(k not in facts or k not in step.result or _bytes(facts[k]) != _bytes(step.result[k])
            for k in projection.fact_fields):
         raise _Unavailable('evidence_fact_mismatch')
-    if len(facts) > MAX_FIELDS:
-        raise _Unavailable('evidence_field_limit')
     workflow = _one([s for s in value['workflow']['ordered_steps'] if s['step_id'] == step.step_id])
     if workflow != dict(step_id=step.step_id, tool_name=step.tool_name, depends_on=list(planned.depends_on)):
         raise _Unavailable('evidence_lineage_mismatch')
@@ -420,8 +402,6 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
     indices = {item.turn_id: n for n, item in enumerate(state.interactions)}
     linked, current = [], interaction
     while current is not None:
-        if len(linked) >= MAX_FIELDS:
-            raise _Unavailable('session_parameter_record_limit')
         linked.append(current)
         record = current.admitted or {}
         continuation = record.get('parameter_continuation', record.get('continuation'))
@@ -660,8 +640,6 @@ def _project(sessions, state, revision, locator, fields, detail, *, accepted,
         for fact in _publication_model_facts(run, step, value['run']['source_run_result_sha256']):
             if fact.field not in facts:
                 parameters[fact.field] = fact
-    if len(set(facts) | set(parameters)) > MAX_FIELDS:
-        raise _Unavailable('evidence_field_limit')
     authority = None if step.verification.artifact_authority is None else VerifiedArtifactAuthority(
         step.verification.artifact_authority)
     prior = tuple(dict(argument=k, run_id=r.binding.run_id, step_id=r.binding.step_id,
@@ -677,14 +655,10 @@ def _project(sessions, state, revision, locator, fields, detail, *, accepted,
     def fact(key):
         if key in parameters:
             parameter = parameters[key]
-            if parameter.status == 'available' and len(_bytes(parameter.value)) > MAX_FACT_BYTES:
-                return replace(parameter, status='omitted', value=None, reason='field_size_limit')
             return parameter
         if key not in facts:
             return EvidenceFact(key, 'unavailable', reason='not_in_accepted_summary')
         pointer = (operation_pointer or f'{step_pointer}/facts') + '/' + key.replace('~', '~0').replace('/', '~1')
-        if len(_bytes(facts[key])) > MAX_FACT_BYTES:
-            return EvidenceFact(key, 'omitted', source_pointer=pointer, reason='field_size_limit')
         return EvidenceFact(key, 'available', facts[key], pointer,
             artifact_name=None if operation_pointer is None else 'accepted_run_result',
             artifact_sha256=None if operation_pointer is None else source.source_run_result_sha256)
@@ -723,8 +697,6 @@ def _project(sessions, state, revision, locator, fields, detail, *, accepted,
                 if categorical else ()) + (
                 ('Annotation detail is bounded by branch, recorded marker and candidate evidence. Complete tests and source evidence remain in the accepted sidecars.',)
                 if detail.section == 'annotation_rationale' and detail.subject is None else ()))
-    if len(_bytes(result)) > MAX_VIEW_BYTES:
-        raise _Unavailable('evidence_view_size_limit')
     return result
 
 
@@ -971,8 +943,6 @@ def _qdm_predictions(result, request):
                  columns=fields,
                  requested_cell=request.subject, offset=request.offset, total_selected=len(selected),
                  records=records, omitted_records=len(selected)-len(records))
-    if len(_bytes(value)) > MAX_FACT_BYTES:
-        raise _Unavailable('field_size_limit')
     return (EvidenceFact('qdm_predictions', 'available', value, '/obs',
                          artifact_name='query.h5ad', artifact_sha256=pin),)
 
@@ -1029,14 +999,14 @@ def _representation_context(manifest, pin, *, transfer):
         value = dict(n_cells=len(rows))
         for name in present:
             values = rows[name].dropna().astype(str).value_counts()
-            if len(values) and len(values) <= 32:
+            if len(values):
                 value[name] = {label: int(count) for label, count in values.items()}
         if field := fields[role]:
             labels = rows[field].dropna().astype(str)
             counts = labels[labels.str.strip().ne('')].value_counts()
             value['original_label_column'] = arguments[role + '_label']
             value['n_original_labels'] = len(counts)
-            value['original_label_counts'] = {label: int(count) for label, count in counts.iloc[:32].items()}
+            value['original_label_counts'] = {label: int(count) for label, count in counts.items()}
             vocabularies[role] = set(counts.index)
         result[role] = value
     if sum(row['n_cells'] for row in result.values()) != manifest['result']['n_cells']:
@@ -1054,7 +1024,7 @@ def _representation_context(manifest, pin, *, transfer):
                 name: bool(correspondence.get(name)) for name in provenance['directions']}
         if len(vocabularies) == 2:
             shared = sorted(set.intersection(*vocabularies.values()))
-            result['label_vocabulary_overlap'] = dict(count=len(shared), examples=shared[:32])
+            result['label_vocabulary_overlap'] = dict(count=len(shared), examples=shared)
     else:
         info.update(representations=provenance['representations'],
                     batch_covariate=provenance['batch_covariate'], umap=provenance['umap'])
@@ -1075,18 +1045,17 @@ def _detail(sessions, step, request):
         raise _Unsupported('unsupported_detail_candidate')
     result = step.result
 
-    def read(path, sha, size=None, *, limit=MAX_DETAIL_BYTES):
+    def read(path, sha, size=None):
         path = Path(path)
         if not path.is_absolute() or path.resolve(strict=True) != path:
             raise _Unavailable('unsafe_detail_path')
         import stat
         if not stat.S_ISREG(path.stat().st_mode):
             raise _Unavailable('unsafe_detail_path')
-        # Read at most the declared bound, including corrupt/enlarged files.
+        if size is not None and path.stat().st_size != size:
+            raise _Unavailable('detail_digest_mismatch')
         with path.open('rb') as stream:
-            raw = stream.read(limit + 1)
-        if len(raw) > limit:
-            raise _Unsupported('detail_artifact_size_limit')
+            raw = stream.read() if size is None else stream.read(size + 1)
         if (size is not None and len(raw) != size) or hashlib.sha256(raw).hexdigest() != sha:
             raise _Unavailable('detail_digest_mismatch')
         return raw
@@ -1134,20 +1103,12 @@ def _detail(sessions, step, request):
             entry = _one([f for f in authority['files'] if f['path'] == str(path.parent / name)])
             if entry['sha256'] != binding['sha256'] or entry['size_bytes'] != binding['size_bytes']:
                 raise _Unavailable('detail_authority_binding_mismatch')
-        limit = MAX_DETAIL_BYTES
-        if request.section == 'annotation_rationale':
-            from agent.tools.analysis.hierarchical_annotation import EVIDENCE_MAX_BYTES
-            limit = EVIDENCE_MAX_BYTES
-        raw = read(path.parent / name, binding['sha256'], binding['size_bytes'], limit=limit)
+        raw = read(path.parent / name, binding['sha256'], binding['size_bytes'])
         return raw
 
     def emit(field, value, name, sha, pointer):
-        if len(_bytes(value)) > MAX_FACT_BYTES:
-            facts.append(EvidenceFact(field, 'omitted', source_pointer=pointer,
-                reason='field_size_limit', artifact_sha256=sha, artifact_name=name))
-        else:
-            facts.append(EvidenceFact(field, 'available', value, pointer,
-                artifact_sha256=sha, artifact_name=name))
+        facts.append(EvidenceFact(field, 'available', value, pointer,
+            artifact_sha256=sha, artifact_name=name))
 
     if section == 'grouped_results':
         import csv
@@ -1263,21 +1224,18 @@ def _detail(sessions, step, request):
         binding = manifest['histogram']
         if binding['path'] != name:
             raise _Unavailable('detail_result_binding_mismatch')
+        # The accepted histogram has 1000 lengths and one overflow bin.
         with gzip.GzipFile(fileobj=io.BytesIO(sidecar(name, binding))) as stream:
-            raw = stream.read(65537)
-        if len(raw) > 65536:
-            raise _Unsupported('detail_decoded_size_limit')
-        rows = raw.decode('ascii').splitlines()
-        if len(rows) != 1001:
-            raise _Unavailable('invalid_detail_records')
-        for i, row in enumerate(rows):
-            key, count = row.split('\t')
-            if key != str(i+1) or not count.isascii() or not count.isdecimal():
+            for i in range(1001):
+                fields = stream.readline().decode('ascii').rstrip('\n').split('\t')
+                if len(fields) != 2 or fields[0] != str(i+1) or not fields[1].isdecimal():
+                    raise _Unavailable('invalid_detail_records')
+                if i < request.limit:
+                    emit(f'length_histogram.{fields[0]}', dict(length_bin=fields[0], fragment_records=int(fields[1])),
+                         name, binding['sha256'], f'line:{i+1}')
+            if stream.read(1):
                 raise _Unavailable('invalid_detail_records')
-            if i < request.limit:
-                emit(f'length_histogram.{key}', dict(length_bin=key, fragment_records=int(count)),
-                     name, binding['sha256'], f'line:{i+1}')
-        facts.append(EvidenceFact('length_histogram.records_omitted', 'available', len(rows)-request.limit,
+        facts.append(EvidenceFact('length_histogram.records_omitted', 'available', max(0, 1001-request.limit),
             reason='presentation_coverage_count', artifact_name=name, artifact_sha256=binding['sha256']))
     return tuple(facts)
 
@@ -1296,8 +1254,8 @@ def read_evidence(sessions, session_id, revision_id, output_name, *, fields=None
     if detail is not None and not isinstance(detail, DetailRequest):
         raise ValueError('detail must be a DetailRequest.')
     if fields is not None:
-        if (not isinstance(fields, (tuple, list)) or len(fields) > MAX_FIELDS
-                or any(type(k) is not str or not k or len(k) > 256 for k in fields)
+        if (not isinstance(fields, (tuple, list))
+                or any(type(k) is not str or not k for k in fields)
                 or len(set(fields)) != len(fields)):
             raise ValueError('fields must be a bounded sequence of unique field names.')
         fields = tuple(fields)
@@ -1345,35 +1303,12 @@ def annotation_report_methods(sessions, session_id, revision_id, output_name):
         # Keep exact scalar settings and identities in the bounded client report.
         # Large native feature arrays remain complete in the accepted sidecars;
         # explicitly locate and hash each omission rather than changing its value.
-        report_omissions = []
-        for key, value in tuple(row['parameters'].items()):
-            fields = value.items() if isinstance(value, Mapping) else ((None, value),)
-            projected = dict(value) if isinstance(value, Mapping) else None
-            for field, child in fields:
-                raw = _bytes(child)
-                if len(raw) <= MAX_FACT_BYTES:
-                    continue
-                report_omissions.append(dict(parameter=key, field=field,
-                    reason='report_field_size_limit', size_bytes=len(raw),
-                    sha256=hashlib.sha256(raw).hexdigest(),
-                    items=len(child) if isinstance(child, (tuple, list, Mapping)) else None,
-                    complete_record='hierarchy.json: operations/native_result/parameters'))
-                if projected is None:
-                    row['parameters'].pop(key)
-                else:
-                    projected.pop(field)
-            if projected is not None:
-                row['parameters'][key] = projected
-        if report_omissions:
-            row['report_omitted_parameter_fields'] = report_omissions
         if not _unsafe_fact_value(row):
             methods.append(row)
     if 'native_methods' in facts:
         facts['native_methods_omitted'] = facts.get('native_methods_omitted', 0) + len(facts['native_methods']) - len(methods)
         facts['native_methods'] = methods
     facts = {key: value for key, value in facts.items() if not _unsafe_fact_value(value)}
-    if len(_bytes(facts)) > 1_048_576:
-        raise ValueError('Technical annotation methods exceed the report byte bound.')
     return facts
 
 
@@ -1426,6 +1361,11 @@ def field_semantics(registry, tool, field, *, function=None):
     from agent.report.analysis_report import _FIELD_LABELS, _REPORT_FIELDS
     spec = registry.get(tool)
     semantics = {}
+    if tool == 'train_pt_model' and field == 'held_out':
+        semantics.update(kind='evaluation_design', description=(
+            'Only the listed genes were held out. An empty list means none were held out. '
+            'Interpret membership alongside graph size, supervised genes and training cells. '
+            'Training rows may include repeated cells.'))
     if field in ('model_source', 'representations', 'representation_models'):
         semantics.update(kind='scientific_method', description_source='accepted_model_publication',
             description={'model_source': 'External means the supplied model was used for this operation. Training history and performance are separate questions.',
@@ -1666,8 +1606,6 @@ def figure_inventory(sessions, turn, revision=None):
         if path.name != ANALYSIS_VISUALIZATION_MANIFEST_FILENAME:
             continue
         workspace.require_regular_file(path)
-        if path.stat().st_size > MAX_EVIDENCE_BYTES:
-            raise ValueError('Unbounded accepted figure manifest.')
         raw = path.read_bytes()
         if hashlib.sha256(raw).hexdigest() != file.sha256:
             raise ValueError('Changed accepted figure manifest.')

@@ -6,7 +6,7 @@ import pytest
 
 from agent.application import ResearchAgentApplication, OutputSelection
 from agent.orchestration import (AgentRequest, SemanticPlanCandidate, SemanticPlanStep,
-    SemanticRequestInputSource, SemanticStepOutputSource, build_semantic_compiler_contract,
+    SemanticRequestInputSource, SemanticStepOutputSource,
     compile_semantic_plan, PlanStep)
 from agent.orchestration.semantic_compiler import isolate_output_directories
 from agent.tools.analysis import sequence_prediction as shared, sequence_optimization as design
@@ -27,8 +27,7 @@ class Planner:
         candidate = SemanticPlanCandidate((
             SemanticPlanStep('prepare', prepare, tuple(first)),
             SemanticPlanStep('design', design.TOOL, tuple(second))))
-        return compile_semantic_plan(request, candidate, registry,
-            build_semantic_compiler_contract(registry), planner_name='simulated-contract')
+        return compile_semantic_plan(request, candidate, registry, planner_name='simulated-contract')
 
 
 def test_sequential_publications_exact_consumption_restart_and_tamper(source, native, monkeypatch):

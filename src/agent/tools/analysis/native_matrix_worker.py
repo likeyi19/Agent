@@ -650,35 +650,8 @@ def main(request_path):
     return 0
 
 
-def parameter_metadata(package, name):
-    """Signature/default introspection only; never loads researcher data."""
-    import importlib
-    sys.path.insert(0, str(Path(__file__).parent))
-    from native_callable_worker import signature_metadata
-
-    def parameters(module):
-        fn = importlib.import_module(module)
-        for component in name.split('.'):
-            fn = getattr(fn, component)
-        return signature_metadata(fn)
-
-    metadata = parameters(package)
-    if package == 'episcanpy' and name in ('pp.neighbors', 'tl.tsne'):
-        # These unannotated wrappers forward their operands. Keep the outer
-        # signature and defaults, and use the delegated data-only editor types.
-        delegated = parameters('scanpy')
-        for key, field in metadata.items():
-            editor = delegated.get(key, {})
-            for hint in ('editor_types', 'editor_choices', 'nullable'):
-                if hint in editor:
-                    field.setdefault(hint, editor[hint])
-    return metadata
-
-
 if __name__ == '__main__':
-    if sys.argv[1] == '--parameters':
-        print(json.dumps(parameter_metadata(sys.argv[2], sys.argv[3])))
-    elif sys.argv[1] == '--runtime-check':
+    if sys.argv[1] == '--runtime-check':
         sys.path.insert(0, str(Path(__file__).parent))
         package, version, *names = sys.argv[2:]
         installed_functions(package, version, names)

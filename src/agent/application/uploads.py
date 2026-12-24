@@ -75,7 +75,7 @@ class UploadError(ValueError):
 
 def _request(upload_id, filename):
     if (type(upload_id) is not str or _UPLOAD_ID.fullmatch(upload_id) is None
-            or type(filename) is not str or not filename.strip() or len(filename) > 160
+            or type(filename) is not str or not filename.strip()
             or filename in {'.', '..'} or any(c in filename for c in '/\\:')
             or any(not c.isprintable() for c in filename)):
         raise UploadError('UPLOAD_REQUEST_INVALID')
@@ -288,7 +288,7 @@ class H5ADUploadAdmission:
         """
         _request(upload_id, filename)
         if session_id is not None and (type(session_id) is not str or not session_id.strip()
-                or len(session_id) > 256 or any(not c.isprintable() for c in session_id)):
+                or any(not c.isprintable() for c in session_id)):
             raise UploadError('UPLOAD_REQUEST_INVALID')
         paired = index_filename is not None or source_size is not None
         if (input_type not in ('attachment', 'h5ad', 'external_fragments', 'bam', 'fastq', 'groups', 'fasta')

@@ -15,7 +15,6 @@ from ._ordered_identity import ordered_identity_sha256
 
 ARTIFACT_TYPE = 'agent.chromap-reference-index'
 CONTRACT_VERSION = 'chromap-reference-index.v1'
-MAX_MANIFEST_BYTES = 65536
 
 @dataclass(frozen=True)
 class ChromapReferenceIndex:
@@ -80,9 +79,7 @@ def _pairs(pairs):
 
 def load_chromap_reference_index(path, *, expected_sha256=None):
     with Path(path).open('rb') as stream:
-        payload = stream.read(MAX_MANIFEST_BYTES + 1)
-    if len(payload) > MAX_MANIFEST_BYTES:
-        c.fail('CHROMAP_INDEX_CONTRACT_INVALID', 'Oversized index manifest.')
+        payload = stream.read()
     if expected_sha256 is not None:
         c.digest_text(expected_sha256)
         if hashlib.sha256(payload).hexdigest() != expected_sha256:
@@ -97,7 +94,7 @@ def load_chromap_reference_index(path, *, expected_sha256=None):
 def verify_fasta_fai(bundle):
     """Stream exact ordered names/lengths and check FAI offsets/line geometry.
 
-    Bounded line memory (1 MiB), dictionary memory proportional to contigs.
+    Read one line at a time and retain only contig metadata.
     Sequence case is retained; supported FASTA alphabet is ACGTN/acgtn.
     Header descriptions are allowed; the first token is the exact sequence name.
     """
@@ -105,12 +102,9 @@ def verify_fasta_fai(bundle):
     before = (c.snapshot(fasta), c.snapshot(fai))
     records = []; names = set(); digest = hashlib.sha256(); current = None
     with fasta.open('rb') as stream:
-        while True:
-            offset = stream.tell(); line = stream.readline(1024 * 1024 + 1)
-            if not line:
-                break
+        for line in stream:
             digest.update(line)
-            if len(line) > 1024 * 1024 or b'\r' in line or b'\0' in line:
+            if b'\r' in line or b'\0' in line:
                 c.fail('CHROMAP_FASTA_FAI_MISMATCH', 'Invalid FASTA line.')
             text = line.removesuffix(b'\n')
             if text.startswith(b'>'):
@@ -119,7 +113,7 @@ def verify_fasta_fai(bundle):
                         c.fail('CHROMAP_FASTA_FAI_MISMATCH', 'Empty FASTA record.')
                     records.append(tuple(current[:5]))
                 try:
-                    name = text[1:].split()[0].decode('utf-8')
+                    name = text[1:].split(None, 1)[0].decode('utf-8')
                 except (IndexError, UnicodeError):
                     c.fail('CHROMAP_FASTA_FAI_MISMATCH', 'Invalid FASTA header.')
                 if name in names or ':' in name:
@@ -140,9 +134,9 @@ def verify_fasta_fai(bundle):
         c.fail('CHROMAP_FASTA_FAI_MISMATCH', 'Missing/empty FASTA record.')
     rows = []; fai_digest = hashlib.sha256()
     with fai.open('rb') as stream:
-        for line in iter(lambda: stream.readline(65537), b''):
+        for line in stream:
             fai_digest.update(line)
-            if len(line) > 65536 or b'\r' in line:
+            if b'\r' in line:
                 c.fail('CHROMAP_FASTA_FAI_MISMATCH', 'Invalid FAI line.')
             try:
                 row = line.removesuffix(b'\n').decode('utf-8').split('\t')

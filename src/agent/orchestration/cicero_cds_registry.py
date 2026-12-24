@@ -8,12 +8,12 @@ def tool_spec():
     from .registry import (NativeFunctionCatalog, ToolSpec, ResultContract, DurableToolHooks, ScientificAuthorityHooks,
         ArtifactSemanticKind as A, PlanningToolRole, PlanningSourceEligibility as S, SemanticToolSpec,
         SemanticConsumerPortSpec as Consumer, SemanticProducerPortSpec as Producer, _planning_argument as arg,
-        _planning_result, _tool_planning, _semantic_member as member, _semantic_request as request,
-        _semantic_request_member as rm, _semantic_argument_port as scalar)
+        _planning_result, _tool_planning, _semantic_member as member, _semantic_argument_port as scalar)
     from .native_delivery import delivery_spec
+    native = NativeFunctionCatalog('cicero', owner.FUNCTIONS)
     required = dict(input_path=arg((str, Path), 'make_cicero_cds: H5AD regions by named features and supplied obsm coordinates; later functions: safe Cicero CDS exchange ZIP.', artifacts=(A.RAW_SCATAC,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
         output_dir=arg((str, Path), 'Managed native publication destination.'),
-        function_name=arg((str,), 'Native Cicero CDS function.', choices=tuple(owner.FUNCTIONS), scientific_parameter=True, conversational_choice=True, planner_choice=True))
+        function_name=native.function_argument('Native Cicero CDS function.'))
     optional = dict(input_sha256=arg((str,), 'Exact source checksum.'),
         kwargs=arg((dict,), 'Native ordinary arguments; omit native defaults.', scientific_parameter=True, conversational_json_object=True, conversational_members=owner.NATIVE_ARGUMENTS),
         count_slot=arg((str,), 'make_cicero_cds selected X or exact layer; no automatic preprocessing.', scientific_parameter=True, conversational_exact_string=True),
@@ -24,13 +24,12 @@ def tool_spec():
     from .native_parameters import scalar_port
     base_scalar = scalar
     scalar = lambda k, **kw: scalar_port(owner.TOOL, tuple(owner.FUNCTIONS), k, **kw) if ({**required, **optional}[k].planning.scientific_parameter) else base_scalar(k, **kw)
-    ports = [Consumer('dataset', (member('dataset','input_path'),), True,
-        request_sources=(request('input_path',rm('dataset','input_path')),), accepted_upstream_types=('raw_scatac_dataset.v1','scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1','native_matrix_h5ad.v1','cicero_cds_exchange.v1')),
-        Consumer('genomic_coords',(member('dataset','genomic_coords_path'),),False,
-            request_sources=(request('genomic_coords_path',rm('dataset','genomic_coords_path')),)),
+    ports = [Consumer.supplied('dataset', (member('dataset','input_path'),), True,
+        accepted_upstream_types=('raw_scatac_dataset.v1','scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1','native_matrix_h5ad.v1','cicero_cds_exchange.v1')),
+        Consumer.supplied('genomic_coords',(member('dataset','genomic_coords_path'),),False),
         *(scalar(k,required=k in required) for k in (*required,*optional) if k not in ('input_path','genomic_coords_path'))]
     pub = owner.publication
-    return ToolSpec(scientific_contract=owner.scientific_contract, source_encodings={'dataset':('h5ad','accepted_cicero_cds'),'genomic_coords':('tsv',)}, source_input_types={'dataset':('h5ad',), 'genomic_coords':('attachment',)}, native_functions=NativeFunctionCatalog('cicero', tuple((name, tuple(members)) for name, members in owner.FUNCTIONS.items())),name=owner.TOOL,function=owner.invoke,required_arguments=required,optional_arguments=optional,
+    return ToolSpec(scientific_contract=owner.scientific_contract, source_encodings={'dataset':('h5ad','accepted_cicero_cds'),'genomic_coords':('tsv',)}, source_input_types={'dataset':('h5ad',), 'genomic_coords':('attachment',)}, native_functions=native,name=owner.TOOL,function=owner.invoke,required_arguments=required,optional_arguments=optional,
         preparation_owner=owner.prepare_operation, application_inputs=frozenset({"reduced_coordinates_key"}), parameter_prerequisites=owner.parameter_prerequisites,scientific_delivery=delivery_spec(owner,'scientific_native_result'),
         result_contract=ResultContract('NativeCiceroCDSResult',owner.RESULT_FIELDS,planning_fields={k:_planning_result('Exact native CDS exchange or connection table.',bindable=True,artifact=A.RAW_SCATAC) for k in ('manifest_path','manifest_sha256','cds_path','cds_sha256','table_path','table_sha256')}),
         durable_hooks=DurableToolHooks(owner.execute,owner.recover),exception_classifier=classify,recovery_policy_version=owner.POLICY,

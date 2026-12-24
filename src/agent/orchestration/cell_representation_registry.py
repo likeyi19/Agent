@@ -70,15 +70,15 @@ def _matrix_contract(name, args):
         if name != owner.QDM:
             dataset['reference_batch'] = args.get('batch_label', 'dataset')
     elif name == owner.PT_PREDICT:
-        dataset.update({'x': True, 'measurement.X':'pt_predicted_tfidf', 'count_values.X':False,
+        dataset.update({'x': True, 'measurement.X':'pt_predicted_tfidf', 'predicted': True, 'count_values.X':False,
                         'representations':('X_epiagent_pt','X_epiagent_control'), 'produced_representation':'X_epiagent_pt',
                         'obsm.X_epiagent_pt':True, 'obsm.X_epiagent_control':True})
     elif name == owner.OSP_PREDICT:
-        dataset.update({'x': True, 'measurement.X': 'osp_predicted_tfidf', 'count_values.X': False, 'representations': ('X_epiagent_osp', 'X_epiagent_resting'),
+        dataset.update({'x': True, 'measurement.X': 'osp_predicted_tfidf', 'predicted': True, 'count_values.X': False, 'representations': ('X_epiagent_osp', 'X_epiagent_resting'),
                         'produced_representation': 'X_epiagent_osp', 'obsm.X_epiagent_osp': True,
                         'obsm.X_epiagent_resting': True})
     elif name == owner.IMPUTE:
-        dataset.update({'x':True, 'measurement.X':'imputed_tfidf', 'count_values.X':False})
+        dataset.update({'x':True, 'measurement.X':'imputed_tfidf', 'predicted': True, 'count_values.X':False})
         inputs['feature_axis'] = {'format': 'h5ad'}
     return ScientificContract(inputs=inputs, outputs={'dataset':dataset})
 
@@ -107,8 +107,7 @@ def tool_specs():
         optional = dict(matrix_semantics=arg((str,), 'Measurement of the selected matrix before model preprocessing.', choices=(*owner.MEASUREMENTS, 'native_tfidf') if name == owner.EMBED or human_only and name not in ko.TOOLS else owner.MEASUREMENTS, **direct_choice), model_resource_id=arg((str,),'Exact installed resource ID when explicitly requested. A same-species trained model supplies its own preprocessing resource. Omit this operand when selecting that model.',
                                               scientific_parameter=True,conversational_exact_string=True),
                         batch_size=arg((int,),'DataLoader batch size.',minimum=1,scientific_parameter=True),
-                        max_length=arg((int,),'Maximum token sequence length including special tokens.',minimum=2,scientific_parameter=True,
-                            clarification_terms=('length', 'longer', 'shorter', 'truncate', 'truncation', 'context window', '长度', '截断', '序列更长', '序列更短')),
+                        max_length=arg((int,),'Maximum token sequence length including special tokens.',minimum=2,scientific_parameter=True),
                         device=arg((str,), 'Native execution device, such as cpu, cuda, or cuda:0.',
                                    scientific_parameter=True, conversational_exact_string=True),
                         seed=arg((int,),'Sampling and training seed.',scientific_parameter=True,minimum=0))
@@ -127,7 +126,7 @@ def tool_specs():
         if dataset_alias != 'input_path':
             dataset_sources.append(request('input_path',rm('dataset','input_path')))
         ports = [Consumer('dataset',(member('dataset','input_path'),),True,
-            request_sources=tuple(dataset_sources),
+            request_sources=tuple(dataset_sources), primary_selector=dataset_alias,
             accepted_upstream_types=('raw_scatac_dataset.v1','native_matrix_h5ad.v1','scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1'))]
         if name in (*species_models.MODELS, owner.EMBED, owner.TRAIN, owner.QDM):
             for key in ('method','species','assembly'):
@@ -141,8 +140,7 @@ def tool_specs():
             optional['reference_species'] = arg((str,), 'Species of the official EpiZoo reference branch for mapped transfer.',
                                                  scientific_parameter=True, conversational_exact_string=True)
             optional['vocabulary_path'] = arg((str,Path),'Ordered target peak BED.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT,artifacts=(Artifact.SCATAC_REGULATORY_REGIONS,))
-            ports.append(Consumer('vocabulary',(member('dataset','vocabulary_path'),),False,
-                request_sources=(request('vocabulary_path',rm('dataset','vocabulary_path')),)))
+            ports.append(Consumer.supplied('vocabulary',(member('dataset','vocabulary_path'),),False))
             for key in ('genome_resource_id','seam_resource_id','chain_resource_id'):
                 optional[key] = arg((str,), 'Selected '+key.replace('_',' '),scientific_parameter=True,conversational_exact_string=True)
         if name == species_models.JOINT:
@@ -150,8 +148,7 @@ def tool_specs():
             for key in ('trained_model_path','trained_model_sha256'):
                 optional[key] = arg((str,), 'Optional accepted single-species post-trained anchor.',
                                     source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-            ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),False,
-                request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
+            ports.append(Consumer.supplied('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),False,
                 accepted_upstream_types=(owner.OWNERS[species_models.POSTTRAIN].CONTRACT,)))
         if name == owner.EMBED:
             optional['model_dtype'] = arg((str,), 'Explicit weight precision for official EpiZoo embedding extraction.',
@@ -170,8 +167,7 @@ def tool_specs():
                 choices=owner.MEASUREMENTS, **direct_choice)
             optional['additional_input_path'] = arg((str,Path,list,tuple), 'Additional selected training H5AD inputs in the same target assembly.',
                 source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.RAW_SCATAC,))
-            ports.append(Consumer('additional_dataset',(member('dataset','additional_input_path'),),False,
-                request_sources=(request('additional_input_path',rm('dataset','additional_input_path')),),
+            ports.append(Consumer.supplied('additional_dataset',(member('dataset','additional_input_path'),),False,
                 accepted_upstream_types=ports[0].accepted_upstream_types))
             optional['partner_input_path'] = arg((str,Path,list,tuple), 'Partner training populations for a joint model. Primary and additional inputs are anchor populations.',
                 source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.RAW_SCATAC,))
@@ -179,13 +175,11 @@ def tool_specs():
                 optional['partner_'+key] = arg((str,), 'Partner '+key+' for a joint vocabulary.',
                     scientific_parameter=True, conversational_exact_string=True)
             optional['partner_matrix_semantics'] = arg((str,), 'Partner accessibility measurement.',choices=owner.MEASUREMENTS, **direct_choice)
-            ports.append(Consumer('partner_dataset',(member('dataset','partner_input_path'),),False,
-                request_sources=(request('partner_input_path',rm('dataset','partner_input_path')),),
+            ports.append(Consumer.supplied('partner_dataset',(member('dataset','partner_input_path'),),False,
                 accepted_upstream_types=ports[0].accepted_upstream_types))
             for key in ('trained_model_path','trained_model_sha256'):
                 optional[key] = arg((str,), 'Selected EpiZooX model publication.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-            ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),False,
-                request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
+            ports.append(Consumer.supplied('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),False,
                 accepted_upstream_types=tuple(owner.OWNERS[k].CONTRACT for k in species_models.MODELS)))
             optional['recompute_df'] = arg((bool,), 'Refit document frequencies to this corpus.',operand_message='preparation.recomputeDf', scientific_parameter=True)
             optional['cca_alpha'] = arg((int,float),'Native CCA sampling ratio.',scientific_parameter=True,minimum=0)
@@ -218,8 +212,7 @@ def tool_specs():
                 optional['tfidf_mode']=arg((str,), 'Use study-fitted local frequency by default, or managed global frequency.',choices=('local','global'),**direct_choice)
             if name==ko.REFERENCE:
                 optional['state_b_input_path']=arg((str,Path),'Optional separate measured H5AD defining State B. The primary H5AD then defines State A.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT,artifacts=(Artifact.RAW_SCATAC,))
-                ports.append(Consumer('state_b_dataset',(member('dataset','state_b_input_path'),),False,
-                    request_sources=(request('state_b_input_path',rm('dataset','state_b_input_path')),),
+                ports.append(Consumer.supplied('state_b_dataset',(member('dataset','state_b_input_path'),),False,
                     accepted_upstream_types=ports[0].accepted_upstream_types))
                 optional['state_b_matrix_semantics']=arg((str,), 'Measurement of the optional State B matrix before model preparation.', choices=owner.MEASUREMENTS, **direct_choice)
                 optional['state_column']=arg((str,), 'Population column defining the two states.',observation_source='dataset',**exact)
@@ -334,8 +327,7 @@ def tool_specs():
                 for key in ('trained_model_path','trained_model_sha256'):
                     optional[key] = arg((str,), 'Explicitly selected compatible model for new training.',
                         source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-                ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),False,
-                    request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
+                ports.append(Consumer.supplied('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),False,
                     accepted_upstream_types=tuple(owner.OWNERS[t].CONTRACT for t in owner.model_sources(name))))
             if name in species_models.MODELS:
                 del optional['log_steps']
@@ -374,8 +366,7 @@ def tool_specs():
                 for port_name, field, description in (('labels','label_table_path','Reference cell IDs and their exact labels.'),
                         ('validation','validation_path','Explicit labeled validation dataset for EpiZoo.')):
                     optional[field] = arg((str,Path), description, source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.RAW_SCATAC,) if port_name=='validation' else (Artifact.CELL_ANNOTATION,))
-                    ports.append(Consumer(port_name,(member('dataset',field),),False,
-                        request_sources=(request(field,rm('dataset',field)),)))
+                    ports.append(Consumer.supplied(port_name,(member('dataset',field),),False))
             elif name == owner.DI:
                 optional['strategy'] = arg((str,), 'EpiZoo embedding / transformer / decoder strategy. Default FFT/FFT/FFT.',
                     choices=owner.STRATEGIES, **direct_choice)
@@ -386,8 +377,7 @@ def tool_specs():
             if name not in (ko.SHIFT,ko.EVALUATE):
                 for key in ('trained_model_path','trained_model_sha256'):
                     optional[key] = arg((str,), 'Exact trained model publication identity.',source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT)
-                ports.append(Consumer('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),False,
-                                      request_sources=(request('trained_model_path',rm('path','trained_model_path'),rm('sha256','trained_model_sha256')),),
+                ports.append(Consumer.supplied('model',(member('path','trained_model_path'),member('sha256','trained_model_sha256')),False,
                                       accepted_upstream_types=tuple(owner.OWNERS[k].CONTRACT for k in (
                                           *owner.model_sources(name), *(species_models.MODELS if name == owner.EMBED else ())))))
             if name == owner.RDI_INFER:
@@ -399,8 +389,7 @@ def tool_specs():
             if name == owner.QDM:
                 optional['reference_path'] = arg((str,Path), 'Reference H5AD with conditioned embeddings and encoder identity.',
                     source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.RAW_SCATAC,))
-                ports.append(Consumer('reference', (member('dataset','reference_path'),), False,
-                    request_sources=(request('reference_path', rm('dataset','reference_path')),),
+                ports.append(Consumer.supplied('reference', (member('dataset','reference_path'),), False,
                     accepted_upstream_types=('raw_scatac_dataset.v1','native_matrix_h5ad.v1','cell_embedding_h5ad.v1','scatac_matrix_h5ad.v1')))
                 optional['query_task'] = arg((str,), 'Infer query embeddings only, map (default), or assemble fixed embeddings for joint analysis.',
                     choices=('infer','map','joint'), scientific_parameter=True, planner_choice=True)
@@ -446,10 +435,14 @@ def tool_specs():
             optional['ot_max_iterations'] = arg((int,),
                 'Maximum iterations per exact POT solve (numItermax, default 2000000). Independent of training steps.',
                 minimum=1, scientific_parameter=True, operand_message='preparation.otMaxIterations')
+        if name in (owner.RDI, owner.RDI_INFER, owner.RDI_TRAIN):
+            from dataclasses import replace
+            producers = tuple(replace(p, companion=other.name, independent_companion=True)
+                              for p, other in (producers, reversed(producers)))
         if name in (owner.EMBED, species_models.POSTTRAIN):
             optional['df_corpus_cells'] = arg((int,), 'Number of cells underlying document frequencies.',minimum=1,scientific_parameter=True)
-        ports.extend(scalar(k,required=k in required) for k in (*required,*optional)
-                     if k not in ('partner_input_path','additional_input_path','vocabulary_path','state_b_input_path','baseline_embedding_path','reference_path','reference_sha256','knockout_path','knockout_sha256','input_path','trained_model_path','trained_model_sha256','label_table_path','validation_path','feature_axis_path','feature_axis_sha256'))
+        bound = {m.field_name for p in ports for m in p.members}
+        ports.extend(scalar(k, required=k in required) for k in (*required, *optional) if k not in bound)
         attachments = {}
         if name in (*species_models.MODELS, *owner.TRAINERS, owner.RDI_INFER, owner.QDM, owner.PREDICT, owner.IMPUTE, owner.EMBED, owner.OSP_PREDICT,
                     owner.PT_PREDICT, ko.SIMULATE, ko.REFERENCE):
@@ -466,7 +459,18 @@ def tool_specs():
             if name in (owner.EMBED,species_models.POSTTRAIN):
                 companions = species_models.FORMATS
             attachments = model_inputs(optional, ports, labels=labels.get(name), **companions)
-        reference_input = {'reference': ('h5ad',)} if name == owner.QDM else {}
+        formats = {} if name == ko.SHIFT else {**attachments, 'dataset': ('h5ad',)}
+        if name == owner.QDM:
+            formats['reference'] = ('h5ad',)
+        if name == species_models.POSTTRAIN:
+            formats.update(additional_dataset=('h5ad',), partner_dataset=('h5ad',))
+        if name in species_models.INITIALIZERS:
+            formats['vocabulary'] = ('bed',)
+        if name == ko.REFERENCE:
+            formats['state_b_dataset'] = ('h5ad',)
+        if name == owner.CLASSIFIER:
+            formats.update(validation=('h5ad',), labels=('tsv', 'csv'))
+        uploads = {*attachments, 'vocabulary', 'labels'}
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
             preparation_owner=partial(owner.prepare_operation, tool=name),
             application_inputs=frozenset((
@@ -481,15 +485,15 @@ def tool_specs():
                 *(('strategy', 'reference_species') if name in (*species_models.MODELS, owner.EMBED) else ()),
                 *(('feature_mode',) if name == owner.IMPUTE else ()),
                 *(('validation_matrix_semantics',) if name == owner.CLASSIFIER else ()))) & frozenset(required.keys() | optional.keys()),
-            source_request_aliases={} if name==ko.SHIFT else {'dataset':dataset_alias, **({'additional_dataset':'additional_input_path','partner_dataset':'partner_input_path'} if name==species_models.POSTTRAIN else {}), **({'vocabulary':'vocabulary_path'} if name in species_models.INITIALIZERS else {})},
-            source_encodings={} if name==ko.SHIFT else {**attachments, **reference_input, 'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('bed',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('tsv','csv')} if name==owner.CLASSIFIER else {})},
-            source_input_types={} if name==ko.SHIFT else {**dict.fromkeys(attachments, ('attachment',)), **reference_input, 'dataset':('h5ad',), **({'additional_dataset':('h5ad',),'partner_dataset':('h5ad',)} if name==species_models.POSTTRAIN else {}), **({'vocabulary':('attachment',)} if name in species_models.INITIALIZERS else {}), **({'state_b_dataset':('h5ad',)} if name==ko.REFERENCE else {}), **({'validation':('h5ad',),'labels':('attachment',)} if name==owner.CLASSIFIER else {})},
+            additional_products={'analysis': 'analysis_path'} if name in ko.TOOLS else {},
+            source_encodings=formats,
+            source_input_types={k: ('attachment',) if k in uploads else v for k, v in formats.items()},
             scientific_contract=partial(matrix_contract, name, inherited=tuple(
                 k for k, spec in {**required, **optional}.items()
                 if name in owner.TRAINERS and (k in owner.MODEL_ARGUMENTS or spec.planning and spec.planning.scientific_parameter))),
             scientific_delivery=delivery_spec(operation, 'scientific_native_result',
                 figures=operation.FIGURES,
-                complete_output=(port.publication_output_field or port.members[0].field_name,
+                complete_output=(port.product_field,
                                  name.replace('_', ' ').capitalize()),
                 tables=((('change-summary.tsv','tsv'), ('largest-changes.tsv', 'tsv')) if name in (owner.OSP_PREDICT,owner.PT_PREDICT) else ())
                        + ((('da_ccres.tsv.gz', 'tsv.gz'),) if name == owner.OSP_PREDICT else ()),
@@ -524,12 +528,11 @@ def tool_specs():
                  'For computed output features, bind the upstream filtered dataset to feature_axis and keep the complete '
                  'unfiltered input on dataset. The feature_axis port supplies explicit output identities in order.'}[name],
                 'Use selected cells. Fragment-backed selected cells use native SnapATAC2 region counting inside the selected capability. '
-                'Accept a cCRE matrix or project peak signals by all positive interval overlaps. Compose downstream analyses only when requested.', capability_ids=('species_adaptation',) if name in species_models.MODELS else ('embedding_analysis',) if name == owner.EMBED else ()),
+                'Accept a cCRE matrix or project peak signals by all positive interval overlaps. Compose downstream analyses only when requested.'),
             semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=producers)))
     return (*specs, evaluation_spec(), integration_evaluation_spec())
 
 
-_RESPONSE_PRODUCERS = (owner.PT_PREDICT, owner.OSP_PREDICT)
 
 
 def projection_spec(operation):
@@ -543,9 +546,8 @@ def projection_spec(operation):
     optional['include_measured'] = arg((bool,), 'Include an additional measured outcome population.',
         scientific_parameter=True)
     optional['seed'] = arg((int,), 'Joint UMAP seed, default zero. Does not change embedding extraction.', minimum=0, scientific_parameter=True)
-    ports = [Consumer('predictions', (member('dataset','input_path'),), True,
-                      request_sources=(request('input_path',rm('dataset','input_path')),),
-                      accepted_upstream_types=('native_matrix_h5ad.v1',), accepted_producers=_RESPONSE_PRODUCERS),
+    ports = [Consumer.supplied('predictions', (member('dataset','input_path'),), True,
+                      accepted_upstream_types=('native_matrix_h5ad.v1',)),
              next(p for p in evaluation.semantic_planning.consumer_ports if p.name == 'reference')]
     ports.extend(scalar(k, required=k in required) for k in ('output_dir',*optional) if k!='reference_path')
     output = Producer('dataset','cell_embedding_h5ad.v1',(member('dataset','analysis_path'),),
@@ -554,7 +556,6 @@ def projection_spec(operation):
         required_arguments=required, optional_arguments=optional,
         preparation_owner=owner.prepare_projection,
         application_inputs=frozenset(('reference_assembly','reference_matrix_semantics','reference_label','stimulated_label')),
-        source_encodings=dict.fromkeys(('predictions','reference'), ('h5ad',)),
         source_input_types=dict.fromkeys(('predictions','reference'), ('h5ad',)),
         scientific_contract=lambda args:ScientificContract(inputs={'predictions':{'format':'h5ad'},'reference':{'format':'h5ad'}},
             outputs={'dataset':{'format':'h5ad','x':False,'obsm.X_umap':True,'obsm.X_epiagent':True}},
@@ -582,8 +583,7 @@ def cross_species_spec(operation):
         key = role+'_path'
         required[key] = arg((str,Path),'Raw joint-model embedding H5AD for the '+role+' species.',
             source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.CELL_EMBEDDING,))
-        ports.append(Consumer(role,(member('dataset',key),),True,
-            request_sources=(request(key,rm('dataset',key)),),
+        ports.append(Consumer.supplied(role,(member('dataset',key),),True,
             accepted_upstream_types=('cell_embedding_h5ad.v1','native_matrix_h5ad.v1')))
         optional[role+'_label'] = arg((str,), 'Exact '+role+' annotation column for coloring or reference votes.',
             scientific_parameter=True, conversational_exact_string=True, observation_source=role)
@@ -603,7 +603,6 @@ def cross_species_spec(operation):
                       accepted_file_sha256_field='analysis_sha256')
     return ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
         preparation_owner=partial(owner.cross.prepare,name),
-        source_encodings=dict.fromkeys(('anchor','partner'), ('h5ad',)),
         source_input_types=dict.fromkeys(('anchor','partner'), ('h5ad',)),
         scientific_contract=lambda args:ScientificContract(inputs={role:{'obsm.X_epizoo':True} for role in ('anchor','partner')},
             outputs={'dataset':{'format':'h5ad','x':False,'obsm.X_epizoo':True,
@@ -615,7 +614,7 @@ def cross_species_spec(operation):
         scientific_authority=ScientificAuthorityHooks(kind=pub.kind,producer_ports=('dataset',),describe=pub.describe,
             publication_record=pub.publication_record,reuse_result=pub.reuse_result,proof_metadata=pub.proof_metadata,
             independent_active_publications=True),planning=_tool_planning(PlanningToolRole.OPERATION,description,
-            'Bind anchor and partner H5ADs with X_epizoo from the same joint checkpoint and token space.', capability_ids=('embedding_analysis',)),
+            'Bind anchor and partner H5ADs with X_epizoo from the same joint checkpoint and token space.'),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(output,)))
 
 
@@ -650,17 +649,17 @@ def integration_evaluation_spec():
         target_cluster_count=arg((int,), 'Explicit independent target for the reference Leiden resolution scan.',
                                  minimum=1, scientific_parameter=True),
         seed=arg((int,), 'Scanpy seed. Defaults to the recorded reference seed.', scientific_parameter=True))
-    ports = (Consumer('dataset', (member('dataset', 'input_path'),), True,
-                      request_sources=(request('input_path', rm('dataset', 'input_path')),),
+    ports = (Consumer.supplied('dataset', (member('dataset', 'input_path'),), True,
                       accepted_upstream_types=('native_matrix_h5ad.v1','cell_embedding_h5ad.v1','scatac_matrix_h5ad.v1','raw_scatac_dataset.v1')),
              *(scalar(k, required=k in required) for k in ('output_dir', 'metrics', *optional)))
     outputs = (Producer('evaluation', ev.CONTRACT, (member('path', 'manifest_path'), member('sha256', 'manifest_sha256')),
+                        companion='dataset', independent_companion=True,
                         publication_output_field='metrics_path'),
                Producer('dataset', 'native_matrix_h5ad.v1', (member('dataset', 'analysis_path'),
                         member('sha256', 'analysis_sha256')), lineage_from_port='dataset'))
     return ToolSpec(name=ev.TOOL, function=ev.evaluate_reference_integration,
         required_arguments=required, optional_arguments=optional, preparation_owner=ev.prepare_operation,
-        source_encodings={'dataset': ('h5ad',)}, source_input_types={'dataset': ('h5ad',)},
+        source_input_types={'dataset': ('h5ad',)},
         scientific_contract=lambda _: ScientificContract(inputs={'dataset': {'format': 'h5ad'}},
             outputs={'dataset': {'format': 'h5ad', 'x': False}}, effects={'dataset_focus': 'preserve'}),
         scientific_delivery=delivery_spec(ev, 'scientific_native_result', figures=ev.FIGURES, h5ad_roles=('comparison.h5ad',),
@@ -693,8 +692,7 @@ def evaluation_spec():
         inputs[key] = arg((str,Path),'Selected '+port+' H5AD or, for classification, a cell-ID label table.',
                           waiting_on=('input_path',) if port == 'reference' else (),
                           source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.RAW_SCATAC,))
-        ports.append(Consumer(port,(member('dataset',key),),port == 'predictions',
-            request_sources=(request(key,rm('dataset',key)),),
+        ports.append(Consumer.supplied(port,(member('dataset',key),),port == 'predictions',
             accepted_upstream_types=('native_matrix_h5ad.v1', 'raw_scatac_dataset.v1', 'scatac_matrix_h5ad.v1',
                                      'hierarchical_annotation_h5ad.v1', 'cell_annotation.v1', 'cell_embedding_h5ad.v1'),
             upstream_member_names=(('cell_annotation.v1', 'dataset', 'annotation'),)))
@@ -745,8 +743,7 @@ def evaluation_spec():
                       scientific_parameter=True, conversational_exact_string=True),
         coordinates_path=arg((str,Path), 'Shared UMAP for aligned labels or a saved states.h5ad for this exact response prediction.',
                              source=Source.REQUEST_INPUT_OR_UPSTREAM_RESULT, artifacts=(Artifact.RAW_SCATAC,)))
-    ports.append(Consumer('coordinates', (member('dataset', 'coordinates_path'),), False,
-        request_sources=(request('coordinates_path', rm('dataset', 'coordinates_path')),),
+    ports.append(Consumer.supplied('coordinates', (member('dataset', 'coordinates_path'),), False,
         accepted_upstream_types=('native_matrix_h5ad.v1', 'hierarchical_annotation_h5ad.v1', 'cell_embedding_h5ad.v1')))
     for side in ('prediction', 'reference'):
         for field, description in (
@@ -764,7 +761,7 @@ def evaluation_spec():
                  if k not in ('reference_path', 'coordinates_path', 'stage_sources'))
     pub = ev.publication
     output = Producer('evaluation',ev.CONTRACT,(member('path','manifest_path'),member('sha256','manifest_sha256')))
-    return ToolSpec(name=ev.TOOL,function=ev.evaluate_cell_predictions,required_arguments=required,optional_arguments=optional,
+    return ToolSpec(additional_products={'metrics': 'metrics_path'}, name=ev.TOOL,function=ev.evaluate_cell_predictions,required_arguments=required,optional_arguments=optional,
         preparation_owner=ev.prepare_operation, application_inputs=frozenset(('reference_path', 'reference_matrix_semantics', 'reference_model_resource_id', 'stage_sources', 'ot_max_iterations', 'reference_label', 'control_label', 'stimulated_label', 'reference_assembly')),
         scientific_contract=lambda args: ScientificContract(effects={'dataset_focus': 'preserve'}) if args.get('evaluation') in ('classification', 'class_probability')
             else ScientificContract(inputs={k: {'format': 'h5ad'} for k in ('predictions', 'reference')},
@@ -773,8 +770,6 @@ def evaluation_spec():
             if args.get('evaluation') in ('label_correspondence','response_summary')
             else ScientificContract(inputs={k: {'format': 'h5ad'} for k in ('predictions', 'reference')},
                                     effects={'dataset_focus': 'preserve'} if args.get('evaluation') in ('imputation','imputation_distribution') else {},
-                                    selection={'source_producers': {'predictions': (owner.IMPUTE,)
-                                        if args.get('evaluation') in ('imputation','imputation_distribution') else _RESPONSE_PRODUCERS}},
                                     parameters={'required_ports': ('reference',),
                                                 'reference_lineage': {'reference': 'predictions'}}),
         source_encodings={'predictions': ('h5ad','csv','tsv'), 'reference': ('h5ad','csv','tsv'), 'coordinates': ('h5ad',)},

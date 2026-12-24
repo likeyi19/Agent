@@ -68,6 +68,14 @@ and batch stream. Warm starts keep the ordered label checks.
 
 ## Installed API metadata
 
+AI Research and Native Functions share the installed signatures for overlapping
+functions. The service reads a package once per runtime path and process. Restart
+the service after replacing a runtime in place. Configure the operator resource
+library or the applicable runtime override. Without a runtime, AI Research marks
+signature information as unavailable. A configured worker failure is reported.
+Required values, omitted arguments, explicit nulls and native expression defaults
+are distinct. Type and editor hints describe inputs without validating the science.
+
 Python discovery reads public functions in the configured package's root, `pp`,
 `tl`, `pl`, `metrics`, `get`, `utils` and `logging` namespaces. Signatures, defaults
 and reliable native choices come from installed Python implementations. Imported
@@ -75,9 +83,9 @@ EpiScanpy aliases to Scanpy retain their actual implementation. This is broader
 than the former hand-maintained matrix function map; it is not a claim that every
 function's required objects or return values have adapters.
 
-R discovery reads installed namespace exports, formals and available S3 default
-method formals, plus reliably inspectable S4 Matrix method formals. Calls use the exported function with native dispatch; R defaults
-that are expressions remain **Native default** and are never evaluated by the UI.
+R discovery reads installed documentation, namespace exports and formals,
+including applicable S3 default and S4 method formals. Calls use native dispatch.
+The editor shows expression defaults as text and leaves evaluation to R.
 R S4-specific objects are not interchangeable with matrices or data frames.
 MACS3 discovery reads its installed argparse definitions and invokes the selected
 subcommand as argv, without a shell. A CLI option without a null representation

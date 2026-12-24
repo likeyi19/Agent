@@ -11,7 +11,7 @@ from .registry import (ArtifactSemanticKind as A, DurableToolHooks, PlanningSour
     PlanningToolRole, ResultContract, ScientificAuthorityHooks, SemanticConsumerPortSpec as Consumer,
     SemanticProducerPortSpec as Producer, SemanticToolSpec, ToolSpec, _planning_argument as arg,
     _planning_result, _semantic_argument_port as scalar, _semantic_member as member,
-    _semantic_request as request, _semantic_request_member as rm, _tool_planning)
+    _tool_planning)
 from .scientific_inputs import ScientificContract, ScientificDiagnostic, ScientificInputRequired, parameter_requirements
 
 
@@ -87,7 +87,7 @@ def tool_spec():
                        scientific_parameter=True, planner_choice=True),
             input_sha256=arg((str,), 'Exact source checksum.')),
         application_inputs=frozenset(('input_sha256', 'value_field')),
-        source_encodings={'dataset': ('h5ad',)}, source_input_types={'dataset': ('h5ad',)},
+        source_input_types={'dataset': ('h5ad',)},
         scientific_contract=lambda _: ScientificContract(inputs={'dataset': {'format': 'h5ad'}},
                                                           effects={'dataset_focus': 'preserve'}),
         preparation_owner=prepare_operation, recovery_policy_version=owner.POLICY,
@@ -110,8 +110,7 @@ def tool_spec():
             'Use numerical for overall or grouped distributions. The existing groupby, value_field and statistic interface also supports single grouped numerical summaries. Request a figure only when wanted.',
             'Read the actual dataset to answer metadata questions. The complete statistics table records counts and denominators.'),
         semantic_planning=SemanticToolSpec(consumer_ports=(
-            Consumer('dataset', (member('dataset', 'input_path'),), True,
-                request_sources=(request('input_path', rm('dataset', 'input_path')),),
+            Consumer.supplied('dataset', (member('dataset', 'input_path'),), True,
                 accepted_upstream_types=upstream,
                 upstream_member_names=(('cell_annotation.v1', 'dataset', 'annotation'),)),
             scalar('output_dir', required=True), *(scalar(k, required=False) for k in ('groupby', 'value_field', 'statistic', 'axis', 'analysis', 'fields', 'metrics', 'figure'))),

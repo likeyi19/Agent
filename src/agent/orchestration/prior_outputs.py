@@ -5,6 +5,7 @@ from functools import wraps
 import hashlib
 import json
 
+from agent.schemas.orchestration import argument_items
 from agent.schemas.prior_output import PriorOutputBinding, PriorOutputRef
 from agent.schemas.verification_authority import AuthorityError
 from agent.schemas.run_state import RunLifecycleStatus
@@ -106,7 +107,7 @@ def source_load_guard(function):
     def call(store, run_id, *args, **kwargs):
         key = (id(store), run_id)
         stack = _LOADING.get()
-        if key in stack or len(stack) >= 64:
+        if key in stack:
             raise AuthorityError('Cyclic or excessive historical dependency closure.')
         token = _LOADING.set(stack + (key,))
         try:
@@ -119,7 +120,7 @@ def source_load_guard(function):
 def references(plan):
     if plan is None:
         return ()
-    return tuple(a for s in plan.steps for a in s.arguments.values() if isinstance(a, PriorOutputRef))
+    return tuple(a for s in plan.steps for _, _, a in argument_items(s.arguments) if isinstance(a, PriorOutputRef))
 
 
 def source_port(registry, tool_name, name, *, result=None):
@@ -137,30 +138,23 @@ def bind_output(store, registry, run_id, step_id, port_name):
     return _bound_output(store, registry, run_id, step_id, port_name)[0]
 
 
-# Additional views of the same publication, with their own Registry ports.
-_COMPANION_PORTS = {
-    ('train_rdi_model','model'): 'dataset',
-    ('train_rdi_model','dataset'): 'model',
-    ('infer_reference_embeddings','model'): 'dataset',
-    ('infer_reference_embeddings','dataset'): 'model',
-    ('integrate_reference_data', 'model'): 'dataset',
-    ('integrate_reference_data', 'dataset'): 'model',
-    ('evaluate_reference_integration', 'evaluation'): 'dataset',
-}
-
-
 def _consumed(planned, stored, steps):
     from agent.schemas import StepOutputRef, StepStatus
     from .executor import PlanExecutor
     # Continuous units record the entry operation's inputs on the terminal step.
     entry = PlanExecutor.recorded_unit(planned, stored)[0]
-    for key, ref in entry.arguments.items():
+    for key, index, ref in argument_items(entry.arguments):
         if not isinstance(ref, StepOutputRef) or ref.step_id not in entry.depends_on:
             continue
+        actual = (stored.resolved_arguments or {}).get(key)
+        if index is not None:
+            if not isinstance(actual, (tuple, list)) or index >= len(actual):
+                continue
+            actual = actual[index]
         source = steps.get(ref.step_id)
         if (source and source.status is StepStatus.SUCCEEDED and source.result
                 and source.result.get(ref.output_key) is not None
-                and (stored.resolved_arguments or {}).get(key) == source.result[ref.output_key]
+                and actual == source.result[ref.output_key]
                 and source.verification and source.verification.passed):
             yield source, ref.output_key
 
@@ -216,7 +210,7 @@ def failed_step_inputs(state, registry):
             port = ports[0]
             if field != port.members[0].field_name:
                 continue
-            companion = _COMPANION_PORTS.get((source.tool_name, port.name))
+            companion = port.companion if port.independent_companion else None
             views = (port, source_port(registry, source.tool_name, companion)) if companion else (port,)
             for view in views:
                 if (view.accepted_file_sha256_field is not None or not qualified_port(source.tool_name, view.name, registry)
@@ -328,32 +322,29 @@ def _resolve(reference, registry, verified, integrity=False):
     return value
 
 
-def historical_ports(tool, binding, contract):
-    """A declared prediction publication cannot supply its measured counterpart.
-
-    Unknown publishers retain ordinary channels. The native owner still checks
-    the measurement, provenance and actual contents of the accepted input.
-    """
-    ports = tool.semantic_planning.consumer_ports
-    names = {p.name for p in ports if p.accepts(binding.tool_name, binding.semantic_type)}
-    for reference, parent in contract.parameters.get('reference_lineage', {}).items():
-        primary = next(p for p in ports if p.name == parent)
-        producers = primary.accepted_producers or contract.selection.get('source_producers', {}).get(parent, ())
-        if binding.tool_name in producers:
-            names.discard(reference)
+def historical_ports(tool, binding, contract, registry):
+    """A known predicted measurement cannot serve as its measured reference."""
+    names = {p.name for p in tool.input_ports.values()
+             if binding.semantic_type in p.accepted_upstream_types}
+    references = contract.parameters.get('reference_lineage', {})
+    if references:
+        producer = registry.get(binding.tool_name)
+        facts = producer.selected_scientific_contract({}).outputs.get(binding.source_port, {})
+        if facts.get('predicted'):
+            names.difference_update(references)
     return names
 
 
 def channel_for(binding, tool_name, target_port, registry):
-    from .semantic_compiler import StepOutputChannelRule
+    from .semantic_compiler import OutputBinding
     producer = source_port(registry, binding.tool_name, binding.source_port)
     semantic = registry.get(tool_name).semantic_planning
     consumer = next((p for p in semantic.consumer_ports if p.name == target_port), None) if semantic else None
     if (producer.semantic_type != binding.semantic_type or consumer is None
-            or not consumer.accepts_output(binding.tool_name, producer)):
+            or not consumer.accepts_output(producer)):
         raise AuthorityError('Historical output is incompatible with the consumer port.')
     try:
-        channel = StepOutputChannelRule.from_ports(binding.tool_name, producer, tool_name, consumer)
+        channel = OutputBinding.resolve(producer, consumer)
     except (KeyError, ValueError) as exc:
         raise AuthorityError('Historical output lacks a required semantic member or lineage.') from exc
     if channel.required_lineage is not None:
@@ -367,7 +358,20 @@ def channel_for(binding, tool_name, target_port, registry):
 
 
 def validate_step_references(step, registry):
-    refs = {k: a for k, a in step.arguments.items() if isinstance(a, PriorOutputRef)}
+    refs = {}
+    for key, index, value in argument_items(step.arguments):
+        if not isinstance(value, PriorOutputRef):
+            continue
+        if index is None:
+            refs[key] = value
+            continue
+        port = registry.get(step.tool_name).ordered_arguments.get(key)
+        if port is None:
+            raise AuthorityError('Historical reference outside ordered input.')
+        channel = channel_for(value.binding, step.tool_name, port.name, registry)
+        if value.output_key != channel.members[0].output_key:
+            raise AuthorityError('Historical member differs from selected publication.')
+        validate_binding(value.binding, registry=registry)
     if not refs:
         return
     semantic = registry.get(step.tool_name).semantic_planning
@@ -409,7 +413,7 @@ def import_plan_sources(plan, context, store, registry, *, steps=None):
     from .verification_authority import _load_context
     bindings = dict.fromkeys(ref.binding for step in (() if plan is None else plan.steps)
                              if steps is None or step.step_id in steps
-                             for ref in step.arguments.values() if isinstance(ref, PriorOutputRef))
+                             for _, _, ref in argument_items(step.arguments) if isinstance(ref, PriorOutputRef))
     grouped = {}
     for binding in bindings:
         accepted, _ = validated_output(binding, store=store, registry=registry)
@@ -498,27 +502,11 @@ def optional_binding_for_locator(locator, store, registry):
     return _optional_member_binding(accepted, locator.output_key, locator.accepted_step_sha256, store, registry)
 
 
-def _companion_port(tool, port, registry):
-    companion = _COMPANION_PORTS.get((tool, port))
-    if companion:
-        return companion
-    if port == 'analysis' and tool in ('analyze_variant_prioritization', 'analyze_driver_gene_enrichment'):
-        return 'candidate_genes'
-    if port == 'matrix':
-        from agent.tools.scientific_authority import tool_kind
-        spec = registry.get(tool)
-        if tool_kind(tool, registry) == 'matrix' or (
-                spec.scientific_authority and spec.scientific_authority.kind.startswith('native_')):
-            return next((p.name for p in spec.semantic_planning.producer_ports if p.name == 'dataset'
-                and p.semantic_type in ('scatac_matrix_h5ad.v1', 'native_matrix_h5ad.v1')
-                and p.members[0].field_name == 'matrix_path'), None)
-
-
 def companion_output_bindings(binding, store, registry):
     """Exact producer projections of the same accepted result."""
     if binding.verification_mode != 'scientific-authority.v2':
         return ()
-    name = _companion_port(binding.tool_name, binding.source_port, registry)
+    name = source_port(registry, binding.tool_name, binding.source_port).companion
     if not name:
         return ()
     accepted, authority = validated_output(binding, store=store, registry=registry)
@@ -595,7 +583,7 @@ def recoverable_publications(state, selections, store, registry):
                     views[port.name] = _binding(state.run_id, stored, port, registry, authority, anchor, authority_sha)
                     if failed or not authority:
                         continue
-                    extra = _companion_port(stored.tool_name, port.name, registry)
+                    extra = port.companion
                     if extra and extra not in views:
                         companion = source_port(registry, stored.tool_name, extra)
                         views[extra] = _binding(state.run_id, stored, companion, registry, authority, anchor, authority_sha)
@@ -625,7 +613,7 @@ def qualified_dependencies_for_locator(locator, store, registry, *, through_reus
     def walk(accepted, output_key, *, anchor=None, binding=None):
         stored, _, state = accepted
         key = (state.run_id, stored.step_id, output_key)
-        if key in walking or len(walking) >= 64:
+        if key in walking:
             raise AuthorityError('Cyclic or excessive accepted argument lineage.')
         if key in visited:
             return
@@ -638,7 +626,7 @@ def qualified_dependencies_for_locator(locator, store, registry, *, through_reus
                 return
         walking.add(key)
         unit = executor.recorded_unit({step.step_id: step for step in state.plan.steps}, stored)
-        references = tuple(argument for argument in unit[0].arguments.values()
+        references = tuple(argument for _, _, argument in argument_items(unit[0].arguments)
                            if isinstance(argument, (PriorOutputRef, StepOutputRef)))
         if not references:
             walking.remove(key)
@@ -768,7 +756,7 @@ def validate_active_outputs(locators, store, registry):
         step = unit[0]
         recorded = recorded_registry(registry, step)
         validate_step_references(step, recorded)
-        for name, argument in step.arguments.items():
+        for name, _, argument in argument_items(step.arguments):
             if isinstance(argument, PriorOutputRef):
                 if step.tool_name == 'annotate_scATAC_cell_types' and name == 'previous_annotation_path':
                     # Result editing uses the accepted predecessor to qualify reused child work.

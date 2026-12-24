@@ -303,6 +303,8 @@ def revision_focus(sessions, state, revision, run=None):
             if port.name in changes or (port.name == 'dataset' and preserve_dataset_focus):
                 continue
             sources = [step.arguments.get(member.field_name) for member in port.members]
+            if port.minimum_items:
+                sources = sources[0] or ()
             refs = list(dict.fromkeys(source.binding for source in sources if isinstance(source, PriorOutputRef)))
             if refs:
                 role = role_for(refs[0], app.registry, app.run_store) if port.name == 'dataset' else port.name
@@ -435,41 +437,42 @@ class ScientificContext:
                 for member in port.members:
                     if member.name == 'sha256' or member.field_name not in op.arguments:
                         continue
-                    source = op.arguments[member.field_name]
-                    if isinstance(source, PriorOutputRef):
-                        ref = accepted(source.binding)
-                    elif port.name in spec.source_input_types:
-                        ref = self.source_reference(source, selected, port=port, tool_name=op.tool_name)
-                    else:
-                        continue
-                    if ref is None:
-                        continue
-                    refs = selection.setdefault(port.name, [])
-                    if ref not in refs:
-                        refs.append(ref)
-                    answer = resource_answers.get(op.step_id, {}).get(member.field_name, {})
-                    chosen = answer.get('component', {}).get('member') if answer.get('source_input') else None
-                    exact_selection = (key(ref) in exact_results or (chosen is not None and ref == registration(chosen))
-                        or ('accepted_binding' in answer and ref.get('accepted') == answer['accepted_binding'])
-                        or (ref.get('resource_id') in new_ids and any(role['tool'] == op.tool_name
-                            and role['port'] == port.name for role in role_selection)))
-                    if exact_selection and (port.name != 'dataset' or effects.get('dataset_focus') != 'preserve'):
-                        refs = explicit_focus.setdefault(port.name, [])
+                    value = op.arguments[member.field_name]
+                    for source in (value if port.minimum_items else (value,)):
+                        if isinstance(source, PriorOutputRef):
+                            ref = accepted(source.binding)
+                        elif port.name in spec.source_input_types:
+                            ref = self.source_reference(source, selected, port=port, tool_name=op.tool_name)
+                        else:
+                            continue
+                        if ref is None:
+                            continue
+                        refs = selection.setdefault(port.name, [])
                         if ref not in refs:
                             refs.append(ref)
-                    if member.name not in ('dataset', 'path'):
-                        continue
-                    fields = {m.name: m.field_name for m in port.members if m.name in SOURCE_FIELDS}
-                    if port.name in ('dataset', 'input_path'):
-                        fields = {name: name for name in SOURCE_FIELDS} | fields
-                    values = {name:op.arguments[argument] for name, argument in fields.items()
-                        if argument in op.arguments and (argument in scalars.get(op.step_id, {})
-                            or any(row['tool'] == op.tool_name and row['argument'] == argument
-                                   and row.get('step_id') in (None, op.step_id) for row in explicit)
-                            or self.admitted['inputs'].get(argument) == op.arguments[argument])}
-                    if values:
-                        row = declarations.setdefault(key(ref), dict(source=ref, facts={}))
-                        row['facts'].update(values)
+                        answer = resource_answers.get(op.step_id, {}).get(member.field_name, {})
+                        chosen = answer.get('component', {}).get('member') if answer.get('source_input') else None
+                        exact_selection = (key(ref) in exact_results or (chosen is not None and ref == registration(chosen))
+                            or ('accepted_binding' in answer and ref.get('accepted') == answer['accepted_binding'])
+                            or (ref.get('resource_id') in new_ids and any(role['tool'] == op.tool_name
+                                and role['port'] == port.name for role in role_selection)))
+                        if exact_selection and (port.name != 'dataset' or effects.get('dataset_focus') != 'preserve'):
+                            refs = explicit_focus.setdefault(port.name, [])
+                            if ref not in refs:
+                                refs.append(ref)
+                        if member.name not in ('dataset', 'path'):
+                            continue
+                        fields = {m.name: m.field_name for m in port.members if m.name in SOURCE_FIELDS}
+                        if port.name in ('dataset', 'input_path'):
+                            fields = {name: name for name in SOURCE_FIELDS} | fields
+                        values = {name:op.arguments[argument] for name, argument in fields.items()
+                            if argument in op.arguments and (argument in scalars.get(op.step_id, {})
+                                or any(row['tool'] == op.tool_name and row['argument'] == argument
+                                       and row.get('step_id') in (None, op.step_id) for row in explicit)
+                                or self.admitted['inputs'].get(argument) == op.arguments[argument])}
+                        if values:
+                            row = declarations.setdefault(key(ref), dict(source=ref, facts={}))
+                            row['facts'].update(values)
             for name, field in (*spec.required_arguments.items(), *spec.optional_arguments.items()):
                 plan = field.planning
                 if plan is None or plan.observation_source is None or plan.provenance_role is None:
@@ -518,12 +521,16 @@ class ScientificContext:
         new_ids = {r['resource_id'] for r in (*received.get('attachments', ()),
                    *registered_members(received.get('registered_input')))}
         contract = tool.selected_scientific_contract(arguments)
-        reference_from = contract.parameters.get('reference_lineage', {}).get(port.name)
+        pairs = contract.parameters.get('reference_lineage', {})
+        reference_from = pairs.get(port.name)
+        distinct = [arguments[member.field_name] for reference, primary in pairs.items()
+                    if primary == port.name for member in tool.input_ports[reference].members
+                    if member.field_name in arguments]
         reference_format = contract.inputs.get(port.name, {}).get('format') if reference_from else None
         candidates = []
         explicit_bindings = set()
         for item in self.items:
-            if port.name not in historical_ports(tool, item.binding, contract):
+            if port.name not in historical_ports(tool, item.binding, contract, registry):
                 continue
             try:
                 channel = channel_for(item.binding, tool.name, port.name, registry)
@@ -536,9 +543,7 @@ class ScientificContext:
             offer = dict(handle='accepted.' + key(reference), label=getattr(item,'label', None)
                          or item.binding.tool_name + ' · ' + item.binding.step_id,
                          accepted_binding=item.binding.to_dict())
-            priority = int(port.name == 'dataset' and
-                role_for(item.binding, registry, self.sessions._application.run_store) in {'grouping','representation'})
-            candidates.append((reference, values, offer, priority))
+            candidates.append((reference, values, offer, False))
         if port.name in tool.source_input_types and port.request_sources:
             for index, member in enumerate(self.members):
                 if not source_matches(tool, port, member, required_format=reference_format):
@@ -552,9 +557,9 @@ class ScientificContext:
                     continue
                 offer = dict(handle=f'source.{index}', label=member['label'], source_input=True,
                     component=dict(path=member['source_path'], sha256=member['source_sha256'], member=_serialize(member)))
-                candidates.append((reference, values, offer, 0))
-        compatible = [(ref,values,offer,priority) for ref,values,offer,priority in candidates
-                      if all(arguments.get(k,v) == v for k,v in values.items())]
+                candidates.append((reference, values, offer, False))
+        compatible = [(ref,values,offer,verified_reference) for ref,values,offer,verified_reference in candidates
+                      if all(arguments.get(k,v) == v and v not in distinct for k,v in values.items())]
         if port.name == 'model':
             from agent.orchestration.active_context import current_context
             active = current_context()
@@ -582,9 +587,8 @@ class ScientificContext:
             compatible = [row for row in compatible if consumed not in row[1].values()]
             explicit = [row for row in explicit if consumed not in row[1].values()]
             if explicit:
-                return tuple((ref, values, offer, 1) for ref, values, offer, _ in explicit)
-            producers = contract.selection.get('source_producers', {}).get(reference_from, ())
-            if isinstance(consumed, PriorOutputRef) and (not producers or consumed.binding.tool_name in producers):
+                return tuple((ref, values, offer, True) for ref, values, offer, _ in explicit)
+            if isinstance(consumed, PriorOutputRef):
                 from .result_reading import accepted_parent_source
                 from .source_observations import existing_object
                 app = self.sessions._application
@@ -599,7 +603,7 @@ class ScientificContext:
                         if (component.get('path'), component.get('sha256')) == (origin['path'], origin['sha256']):
                             matches.append(row)
                     if matches:
-                        return tuple((ref, values, offer, 1) for ref, values, offer, _ in matches)
+                        return tuple((ref, values, offer, True) for ref, values, offer, _ in matches)
                     if len(port.members) == 1 and port.name in tool.source_input_types:
                         from agent.tools._file_identity import checked_file
                         member = dict(input_type='attachment', source_path=origin['path'])
@@ -620,8 +624,7 @@ class ScientificContext:
         if (new_ids or self.admitted.get('context') == 'new') and port.name in tool.source_input_types:
             return ()
         if continued and focused:
-            priority = max(row[3] for row in focused)
-            return tuple(row for row in focused if row[3] == priority)
+            return tuple(focused)
         if continued or needs:
             return tuple(compatible)
         return ()

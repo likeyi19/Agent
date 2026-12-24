@@ -126,7 +126,8 @@ def motif_details(manifest, section, subject, candidate, offset, limit, field=No
                 if match['aligned_genomic_overlap']:
                     match['genomic_orientation'] = '+' if row['Orientation'] == record['interval']['strand'] else '-'
         found.append(match)
-    result.update(candidates=list(summaries.values())[:limit], total_records=len(matches),
+    page_ids = {match['candidate'] for match in found}
+    result.update(candidates=[s for s in summaries.values() if s['id'] in page_ids], total_records=len(matches),
                   records=found, tf_or_accession_prefix=field)
     return result, pin
 
@@ -164,7 +165,7 @@ def attribution_details(manifest, subject, offset, limit):
 
 
 def evidence(step, request):
-    from .dialogue_evidence import EvidenceFact, MAX_FACT_BYTES, _bytes, _Unavailable
+    from .dialogue_evidence import EvidenceFact
     from .sequence_delivery import metadata_bytes
     import json
 
@@ -175,8 +176,6 @@ def evidence(step, request):
         value, pin = motif_details(manifest, request.section, request.subject, request.candidate,
                                    request.offset, request.limit, request.field)
     value = json.loads(metadata_bytes(value))
-    if len(_bytes(value)) > MAX_FACT_BYTES:
-        raise _Unavailable('field_size_limit')
     return (EvidenceFact(request.section, 'available', value, '/records',
                          artifact_name=Path(pin['path']).name, artifact_sha256=pin['sha256']),)
 

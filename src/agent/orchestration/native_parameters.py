@@ -7,6 +7,66 @@ from dataclasses import replace
 from itertools import chain
 
 
+def is_exact_string_argument(argument_spec):
+    """Reviewed column declarations identified by existing Registry semantics.
+
+    Port uniqueness is checked separately by the shared request-input resolver.
+    Scientific parameter status alone never authorizes a free-text operand.
+    """
+    from agent.orchestration.registry import PlanningProvenanceRole, PlanningSourceEligibility
+    planning = argument_spec.planning
+    return (str in argument_spec.accepted_types
+        and (set(argument_spec.accepted_types) <= {str, type(None)}
+             or planning and planning.conversational_exact_string and set(argument_spec.accepted_types) == {str, list, tuple})
+        and not argument_spec.choices
+        and planning is not None and planning.scientific_parameter
+        and not planning.conversational_choice and not planning.accepted_artifact_kinds
+        and planning.source_eligibility == PlanningSourceEligibility.REQUEST_INPUT_ONLY
+        and (planning.conversational_exact_string or planning.provenance_role in
+            (PlanningProvenanceRole.REFERENCE, PlanningProvenanceRole.GROUND_TRUTH)
+             or planning.observation_source is not None))
+
+
+def is_json_object_argument(argument_spec):
+    planning = argument_spec.planning
+    return (dict in argument_spec.accepted_types and not argument_spec.choices
+        and planning is not None and planning.conversational_json_object)
+
+
+def parameter_bindings(tool):
+    """Canonical request identities for AI declarations and the editor.
+
+    A missing key is unsupported. An eligible parameter without a unique
+    reviewed binding is kept ambiguous for admission, never offered for editing.
+    """
+    if tool.semantic_planning is None:
+        return {}
+    ports = {m.field_name: p for p in tool.input_ports.values() for m in p.members}
+    bindings = {}
+    for name, argument in (*tool.required_arguments.items(), *tool.optional_arguments.items()):
+        planning = argument.planning
+        if not planning or not planning.scientific_parameter:
+            continue
+        choice = (planning.conversational_choice and str in argument.accepted_types
+                  and argument.choices and not planning.accepted_artifact_kinds
+                  and all(v is None or type(v) is str and v.strip() for v in argument.choices))
+        structured = is_exact_string_argument(argument) or is_json_object_argument(argument)
+        if not (choice or structured or set(argument.accepted_types).intersection((bool, int, float))):
+            continue
+        bindings[name] = None
+        port = ports.get(name)
+        if port is None or not port.request_sources:
+            continue
+        sources = [s for s in port.request_sources if s.selector not in tool.function_inputs]
+        if structured and (len(port.members) != 1 or port.accepted_upstream_types or len(sources) != 1):
+            continue
+        inputs = {s.members[0].input_name for s in sources if len(s.members) == 1
+                  and any(m.field_name == name and m.name == s.members[0].name for m in port.members)}
+        if len(inputs) == 1:
+            bindings[name] = inputs.pop()
+    return bindings
+
+
 def input_name(tool, function, argument):
     return tool + '__' + function.replace('.', '_') + '__' + argument
 
@@ -20,7 +80,7 @@ def kwarg_functions(tool, members):
     """Return the registered native consumers of this member set."""
     if tool.native_functions is None:
         return ()
-    return tuple(function for function, allowed in tool.native_functions.functions
+    return tuple(function for function, allowed in tool.native_functions.functions.items()
                  if members <= set(allowed))
 
 
@@ -39,11 +99,8 @@ def request_source_applies(tool, selector, function):
     """
     if function is None:
         return True
-    for candidate in function_choices(tool):
-        for argument in (*tool.required_arguments, *tool.optional_arguments):
-            if selector == input_name(tool.name, candidate, argument):
-                return candidate == function
-    return True
+    scope = tool.function_inputs.get(selector)
+    return scope is None or scope[0] == function
 
 
 def prerequisite_inputs(tool, inputs):
@@ -53,13 +110,11 @@ def prerequisite_inputs(tool, inputs):
     Multiple function scopes must wait for planning and native input validation;
     a tool-level prerequisite callback cannot assign them to individual steps.
     """
-    qualified = {
-        function: {argument: inputs[name]
-                   for argument in (*tool.required_arguments, *tool.optional_arguments)
-                   if (name := input_name(tool.name, function, argument)) in inputs}
-        for function in function_choices(tool)
-    }
-    qualified = {function: values for function, values in qualified.items() if values}
+    qualified = {}
+    for name, value in inputs.items():
+        if name in tool.function_inputs:
+            function, field = tool.function_inputs[name]
+            qualified.setdefault(function, {})[field] = value
     if not qualified:
         return inputs
     if len(qualified) != 1:
@@ -96,18 +151,17 @@ def declaration_input(registry, declaration, ordinary):
 def parameter_matches(steps, row, registry, admitted):
     from agent.application.turn_decisions import IntentError
     tool = registry.get(row['tool'])
-    declared = {source.selector for port in tool.semantic_planning.consumer_ports
-                if any(member.field_name == row['argument'] for member in port.members)
-                for source in port.request_sources} if tool.native_functions is not None else set()
-    supported = {function for function in function_choices(tool)
-                 if input_name(tool.name, function, row['argument']) in declared}
-    if row['argument'] == 'kwargs' and tool.native_functions is not None and row.get('value'):
-        supported = set(kwarg_functions(tool, set(row['value'])))
-        if not supported:
-            return []
+    supported = None
+    if row.get('native_function') is not None:
+        supported = (row['native_function'],)
+    elif tool.native_functions:
+        if row['argument'] == 'kwargs' and row.get('value'):
+            supported = kwarg_functions(tool, set(row['value']))
+        else:
+            supported = tuple(fn for fn, field in tool.function_inputs.values()
+                              if field == row['argument']) or None
     selected = [s for s in steps if s.tool_name == row['tool']
-                and (not supported or s.arguments.get('function_name') in supported)
-                and (row.get('native_function') is None or s.arguments.get('function_name') == row['native_function'])]
+                and (supported is None or s.arguments.get('function_name') in supported)]
     if row.get('port') is not None:
         from agent.application.local_resources import _group_port, plan_source_path
         members = (admitted.get('registered_input') or {}).get('members', ())
@@ -161,7 +215,7 @@ def _effective_value(step, row, value, prepared_values):
     return _serialize(value)
 
 
-def assert_native_parameter_scopes(steps, rows, registry, admitted):
+def assert_native_parameter_scopes(steps, owned, registry, admitted):
     """Protect explicitly scoped kwarg members from unrelated native calls.
 
     Omission preserves native defaults. A separately owned consumer retains its
@@ -170,20 +224,18 @@ def assert_native_parameter_scopes(steps, rows, registry, admitted):
     """
     from agent.application.turn_decisions import IntentError
     from agent.schemas.orchestration import _serialize
-    protected={};owned=set()
-    for row in rows:
-        tool=registry.get(row['tool'])
-        if row['argument']!='kwargs' or tool.native_functions is None:continue
-        selected=parameter_matches(steps,row,registry,admitted)
-        if len(selected)!=1:raise IntentError('ambiguous_parameter')
-        protected.setdefault(tool.name,set()).update(row['value'])
-        owned.update((selected[0].step_id,key) for key in row['value'])
+    if not owned:
+        return
+    protected = {}
     for step in steps:
-        keys=protected.get(step.tool_name,set()) & set(step.arguments.get('kwargs',{}))
-        missing=[key for key in keys if (step.step_id,key) not in owned]
+        if step.step_id in owned:
+            protected.setdefault(step.tool_name, set()).update(owned[step.step_id])
+    for step in steps:
+        keys = protected.get(step.tool_name, set()).intersection(step.arguments.get('kwargs', {}))
+        missing = keys.difference(owned.get(step.step_id, ()))
         if not missing:continue
         native=registry.get(step.tool_name).native_functions
-        metadata={} if native.parameter_metadata is None else native.parameter_metadata(step.arguments.get('function_name'))
+        metadata=native.parameters(step.arguments.get('function_name'))
         from .scientific_inputs import OperationPreparationContext
         context=OperationPreparationContext(registry.get(step.tool_name),step.step_id,registry,
             {s.step_id:(s.tool_name,s.arguments) for s in steps},admitted,{},[],None,None,{},observe_existing=False)
@@ -310,9 +362,6 @@ def bind_structured_parameters(selected, settings, registry, request_inputs, *, 
             spec.validate(name, value)
             arguments[name] = value
         applied.setdefault(step, set()).add(name)
-    if (settings or prepared) and not ambiguous and not questions:
-        operations=tuple(AnalyzedOperation(step,tool,args,()) for step,(tool,args) in bound.items())
-        assert_native_parameter_scopes(operations,(*settings,*prepared),registry,scope)
     return bound, applied, ambiguous
 
 
@@ -348,8 +397,6 @@ def select_native_parameters(tool, arguments):
         return arguments
     if arguments.get('parameter_selection')=='asw':
         return dict(arguments, require_asw=arguments.get('require_asw',True))
-    if arguments.get('parameter_selection') is None:
-        return dict(arguments,parameter_selection='asw',require_asw=False)
     return arguments
 
 
@@ -386,7 +433,7 @@ def missing_clustering_parameters(tool, inputs):
     if tool.native_functions is None:
         return ()
     missing = []
-    for function,_ in tool.native_functions.functions:
+    for function in tool.native_functions.functions:
         policy=tool.selected_scientific_contract({'function_name':function}).selection.get('asw',{})
         if policy.get('parameter')!='num_clusters':continue
         selection = inputs.get(input_name(tool.name, function, 'parameter_selection'))

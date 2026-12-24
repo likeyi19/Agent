@@ -11,7 +11,7 @@ from agent.orchestration.semantic_compiler import (
     AnalysisDisposition as D, SemanticPlanCandidate as Candidate, SemanticPlanStep as Step,
     SemanticRequestInputSource as Input, SemanticStepOutputSource as Output,
     SemanticRegisteredChoiceSource as Choice, analyze_candidate, compile_semantic_plan,
-    build_semantic_compiler_contract, SemanticPlanCompileError, candidate_record, candidate_from_record,
+    SemanticPlanCompileError, candidate_record, candidate_from_record,
 )
 
 
@@ -63,7 +63,7 @@ def test_independent_requirements_exact_repeated_steps_and_reanalysis(registry):
     complete = analyze_candidate(request(), candidate, registry, bindings=bindings)
     assert complete.disposition is D.COMPLETE
     assert complete.candidate_id == outcome.candidate_id
-    strict = compile_semantic_plan(request(), candidate, registry, build_semantic_compiler_contract(registry), bindings=bindings)
+    strict = compile_semantic_plan(request(), candidate, registry, bindings=bindings)
     assert strict.steps[1].arguments['effective_genome_size'] == 100
     assert strict.steps[3].arguments['function_name'] == 'pp.pca'
     assert len({s.arguments['output_dir'] for s in strict.steps if 'output_dir' in s.arguments}) == 3
@@ -96,8 +96,7 @@ def test_null_is_invalid_not_a_missing_value(registry):
 
 def test_no_incomplete_plan_even_in_plan_only(registry):
     with pytest.raises(SemanticPlanCompileError):
-        compile_semantic_plan(replace(request(), mode=RunMode.PLAN_ONLY), graph(), registry,
-                              build_semantic_compiler_contract(registry))
+        compile_semantic_plan(replace(request(), mode=RunMode.PLAN_ONLY), graph(), registry)
 
 
 def test_missing_external_source_is_distinct_from_managed_output(registry):

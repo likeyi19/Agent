@@ -20,12 +20,11 @@ def tool_spec():
     from .registry import (NativeFunctionCatalog, ToolSpec,ResultContract,DurableToolHooks,ScientificAuthorityHooks,
         ArtifactSemanticKind as A,PlanningToolRole,PlanningSourceEligibility as S,SemanticToolSpec,
         SemanticConsumerPortSpec as Consumer,SemanticProducerPortSpec as Producer,_planning_argument as arg,
-        _planning_result,_tool_planning,_semantic_member as member,_semantic_request as request,
-        _semantic_request_member as rm,_semantic_argument_port as scalar)
+        _planning_result,_tool_planning,_semantic_member as member,_semantic_argument_port as scalar)
+    native = NativeFunctionCatalog('motifmatchr', {'matchMotifs': tuple(dict(owner.NATIVE_ARGUMENTS))})
     required = dict(input_path=arg((str,Path),'Ordinary H5AD genomic peaks in var; counts, cells and X measurement are not used.',
         artifacts=(A.RAW_SCATAC,),source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),output_dir=arg((str,Path),'Managed native result destination.'),
-        function_name=arg((str,),'Explicitly requested motifmatchr::matchMotifs function.',
-            choices=('matchMotifs',),scientific_parameter=True,conversational_choice=True,planner_choice=True))
+        function_name=native.function_argument('Explicitly requested motifmatchr::matchMotifs function.'))
     optional = dict(input_sha256=arg((str,),'Exact captured source checksum.'),
         genome_path=arg((str,Path),'Optional authorized assembly-matched FASTA instead of an installed genome.',artifacts=(A.DNA_SEQUENCES,)),
         genome_sha256=arg((str,),'Exact captured task FASTA checksum.'),
@@ -47,13 +46,12 @@ def tool_spec():
     from .native_parameters import scalar_port
     base_scalar = scalar
     scalar = lambda k, **kw: scalar_port(owner.TOOL, ('matchMotifs',), k, **kw) if ({**required, **optional}[k].planning.scientific_parameter) else base_scalar(k, **kw)
-    ports = [Consumer('dataset',(member('dataset','input_path'),),True,
-        request_sources=(request('input_path',rm('dataset','input_path')),),accepted_upstream_types=('scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1','native_matrix_h5ad.v1')),
-        Consumer('genome',(member('path','genome_path'),member('sha256','genome_sha256')),False,
-            request_sources=(request('genome_path',rm('path','genome_path'),rm('sha256','genome_sha256')),)),
+    ports = [Consumer.supplied('dataset',(member('dataset','input_path'),),True,
+        accepted_upstream_types=('scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1','native_matrix_h5ad.v1')),
+        Consumer.supplied('genome',(member('path','genome_path'),member('sha256','genome_sha256')),False),
         *(scalar(k,required=k in required) for k in (*required,*optional) if k not in ('input_path','genome_path','genome_sha256'))]
     from .native_delivery import delivery_spec
-    return ToolSpec(application_inputs=frozenset({'assembly'}), scientific_contract=owner.scientific_contract, source_encodings={'dataset':('h5ad',),'genome':('fasta',)}, source_input_types={'dataset':('h5ad',), 'genome':('fasta',)}, native_functions=NativeFunctionCatalog('motifmatchr', (('matchMotifs', tuple(name for name, _ in owner.NATIVE_ARGUMENTS)),)),scientific_delivery=delivery_spec(owner,'scientific_motif_matches'),name=owner.TOOL,function=owner.run_motifmatchr,required_arguments=required,optional_arguments=optional,
+    return ToolSpec(application_inputs=frozenset({'assembly'}), scientific_contract=owner.scientific_contract, source_input_types={'dataset':('h5ad',), 'genome':('fasta',)}, native_functions=native,scientific_delivery=delivery_spec(owner,'scientific_motif_matches'),name=owner.TOOL,function=owner.run_motifmatchr,required_arguments=required,optional_arguments=optional,
         preparation_owner=owner.prepare_operation, parameter_prerequisites=owner.parameter_prerequisites,
         result_contract=ResultContract('NativeMotifMatchesResult',owner.RESULT_FIELDS,planning_fields={k:_planning_result(
             'Exact native motif result; no cell accessibility analysis.',bindable=True,artifact=A.MOTIF_MATCHES)

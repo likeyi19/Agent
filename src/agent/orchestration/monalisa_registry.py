@@ -8,13 +8,13 @@ def tool_spec():
     from .registry import (NativeFunctionCatalog, ToolSpec, ResultContract, DurableToolHooks, ScientificAuthorityHooks,
         ArtifactSemanticKind as A, PlanningToolRole, PlanningSourceEligibility as S, SemanticToolSpec,
         SemanticConsumerPortSpec as Consumer, SemanticProducerPortSpec as Producer, _planning_argument as arg,
-        _planning_result, _tool_planning, _semantic_member as member, _semantic_request as request,
-        _semantic_request_member as rm, _semantic_argument_port as scalar)
+        _planning_result, _tool_planning, _semantic_member as member, _semantic_argument_port as scalar)
     from .native_delivery import delivery_spec
+    native = NativeFunctionCatalog(owner.package, owner.FUNCTIONS)
     required = dict(input_path=arg((str, Path), 'H5AD ordered genomic regions in var. Counts/cells are not analyzed. Supply a region bin field or exact ordered bins table.',
         artifacts=(A.RAW_SCATAC,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
         output_dir=arg((str, Path), 'Managed native publication destination.'),
-        function_name=arg((str,), 'Native monaLisa function.', choices=tuple(owner.FUNCTIONS), scientific_parameter=True, conversational_choice=True, planner_choice=True))
+        function_name=native.function_argument('Native monaLisa function.'))
     optional = dict(input_sha256=arg((str,), 'Exact source checksum.'),
         kwargs=arg((dict,), 'Native ordinary arguments; omitted values retain native defaults.', scientific_parameter=True, conversational_json_object=True, conversational_members=owner.NATIVE_ARGUMENTS),
         bins_path=arg((str, Path), 'Optional TSV feature_id and bin, exactly matching ordered H5AD regions. Alternative to bin_key.', artifacts=(A.RAW_SCATAC,), source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT),
@@ -34,17 +34,16 @@ def tool_spec():
     for name, choices in [('coordinate_source', ('var_columns', 'feature_names')), ('coordinate_system', ('zero_based_half_open', 'one_based_closed'))]:
         optional[name] = arg((str,), 'Actual genomic coordinate declaration, never inferred from filenames.', choices=choices, scientific_parameter=True, conversational_choice=True)
     from .native_parameters import scalar_port
-    ports = [Consumer('dataset', (member('dataset', 'input_path'),), True,
-        request_sources=(request('input_path', rm('dataset', 'input_path')),), accepted_upstream_types=('scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1', 'native_matrix_h5ad.v1')),
-        Consumer('bins', (member('dataset', 'bins_path'),), False, request_sources=(request('bins_path', rm('dataset', 'bins_path')),)),
-        Consumer('genome', (member('path', 'genome_path'), member('sha256', 'genome_sha256')), False,
-            request_sources=(request('genome_path', rm('path', 'genome_path'), rm('sha256', 'genome_sha256')),))]
+    ports = [Consumer.supplied('dataset', (member('dataset', 'input_path'),), True,
+        accepted_upstream_types=('scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1', 'native_matrix_h5ad.v1')),
+        Consumer.supplied('bins', (member('dataset', 'bins_path'),), False),
+        Consumer.supplied('genome', (member('path', 'genome_path'), member('sha256', 'genome_sha256')), False)]
     for key, spec in {**required, **optional}.items():
         if key not in ('input_path', 'bins_path', 'genome_path', 'genome_sha256'):
             ports.append(scalar_port(owner.TOOL, tuple(owner.FUNCTIONS), key, required=key in required)
                 if spec.planning.scientific_parameter else scalar(key, required=key in required))
     pub = owner.publication
-    return ToolSpec(application_inputs=frozenset({'assembly'}), scientific_contract=owner.scientific_contract, source_encodings={'dataset':('h5ad',),'bins':('tsv',),'genome':('fasta',)}, source_input_types={'dataset':('h5ad',), 'bins':('h5ad','attachment'), 'genome':('fasta',)}, native_functions=NativeFunctionCatalog(owner.package, tuple(owner.FUNCTIONS.items())), name=owner.TOOL, function=owner.invoke,
+    return ToolSpec(application_inputs=frozenset({'assembly'}), scientific_contract=owner.scientific_contract, source_encodings={'dataset':('h5ad',),'bins':('tsv',),'genome':('fasta',)}, source_input_types={'dataset':('h5ad',), 'bins':('h5ad','attachment'), 'genome':('fasta',)}, native_functions=native, name=owner.TOOL, function=owner.invoke,
         required_arguments=required, optional_arguments=optional, preparation_owner=owner.prepare_operation, parameter_prerequisites=owner.parameter_prerequisites,
         scientific_delivery=delivery_spec(owner, 'scientific_native_result'),
         result_contract=ResultContract('NativeMonaLisaResult', owner.RESULT_FIELDS, planning_fields={k: _planning_result('Exact native enrichment publication.', bindable=True, artifact=A.RAW_SCATAC)

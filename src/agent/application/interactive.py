@@ -29,14 +29,13 @@ from .interactive_schemas import (
     SessionView, StepView, TurnView, EvidenceView, ArtifactContent, ScientificArtifactHandle,
 )
 from .service import RESERVED_APPLICATION_INPUTS, ResearchAgentApplication
-from .session_state import SessionConflictError, SessionError, canonical, digest, submission_payload_size
+from .session_state import SessionConflictError, SessionError, canonical, digest
 from .session_store import completion_explanation_failed, finalization_failed, provider_retryable
 from .matrix_delivery import MatrixDeliveryError, MATRIX_CONTRACTS as _MATRIX_CONTRACTS, _open_matrix_source
 from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value, public_citation_source, figure_inventory
 from .local_resources import (LocalResourceAdmission, RegisteredInput, RegisteredInputCollection, RegisteredInputGroup, ResourceAdmissionError)
 
 
-MAX_RESULT_VIEW_BYTES = 262_144
 
 
 
@@ -80,7 +79,7 @@ def _fail(code):
 
 
 def _identifier(value):
-    if (type(value) is not str or not value.strip() or len(value) > 256
+    if (type(value) is not str or not value.strip()
             or any(not c.isprintable() for c in value)):
         raise _fail('INTERACTIVE_INPUT_INVALID')
     return value
@@ -201,15 +200,13 @@ def _revision_methods(run, revision, annotation_facts):
     """Read methods for this Revision's own plan, including intermediate steps."""
     from agent.orchestration.prior_outputs import accepted_step_digest
     from agent.schemas.prior_output import PriorOutputRef
-    from .dialogue_evidence import MAX_FACT_BYTES
     from .structured_parameters import operation_arguments
 
     def safe_fields(values):
         if not isinstance(values, Mapping):
             return {}
         return {key: _serialize(value) for key, value in values.items()
-                if not _unsafe_fact_field(key) and not _unsafe_fact_value(value)
-                and len(canonical(_serialize(value))) <= MAX_FACT_BYTES}
+                if not _unsafe_fact_field(key) and not _unsafe_fact_value(value)}
 
     def compact(key, value):
         return (key not in {'function_name', 'omitted_optional_arguments', 'output_storage',
@@ -217,8 +214,7 @@ def _revision_methods(run, revision, annotation_facts):
                             'effective_native_parameters', 'agent_selected_parameters', 'graph_inputs',
                             'result_shapes', 'population', 'qc_population', 'qc_selection',
                             'grouping_summary', 'operation_overrides'}
-                and not key.endswith(('_sha256', '_id'))
-                and len(canonical(value)) <= 256)
+                and not key.endswith(('_sha256', '_id')))
 
     checkpoints = {step.step_id: step for step in run.steps}
     methods = []
@@ -742,21 +738,17 @@ class InteractiveAgentApplication:
             from agent.report.analysis_report import _TOOL_TITLES
             from .responses import conversation_language
             language = conversation_language(state.interactions)
-            groups, annotation_facts, remaining = [], {}, MAX_RESULT_VIEW_BYTES
+            groups, annotation_facts = [], {}
             for group in revision_results(self._application.sessions, state, revision):
                 source = group['canonical']
                 evidence = self.evidence(session_id, revision_id, source['output_name']).to_dict()
-                size = len(canonical(evidence))
-                included = size <= remaining
-                if included:
-                    remaining -= size
                 groups.append(dict(handle=group['handle'], tool=group['tool'],
                     label=_TOOL_TITLES.get(group['tool'], group['tool']),
                     canonical_output=source['output_name'],
                     outputs=[dict(name=o.name, field=o.output_key) for o in revision.outputs
                              if o.name in {m['output_name'] for m in group['members']}],
                     parameters=group['parameters'], derived_from=group['derived_from'],
-                    evidence=evidence if included else None))
+                    evidence=evidence))
                 facts = {f['field']: f['value'] for f in evidence['facts'] if f['status'] == 'available'}
                 if title := reference_title(group['tool'], facts):
                     groups[-1]['title_id'] = title
@@ -765,10 +757,9 @@ class InteractiveAgentApplication:
                     if locator.run_id == revision.run_id:
                         annotation_facts[locator.step_id] = facts
                     from agent.report.analysis_report import render_annotation_facts
-                    if included:
-                        from agent.locales import resolve_locale
-                        report_language = 'zh' if resolve_locale(language) == 'zh-CN' else 'en'
-                        groups[-1]['factual_report'] = render_annotation_facts(facts, language=report_language)
+                    from agent.locales import resolve_locale
+                    report_language = 'zh' if resolve_locale(language) == 'zh-CN' else 'en'
+                    groups[-1]['factual_report'] = render_annotation_facts(facts, language=report_language)
             from .result_summary import contributing_outcomes, revision_summary
             retained = {o.name for o in turn.retained_outputs}
             by_id = {i.turn_id: i for i in state.interactions}
@@ -897,7 +888,7 @@ class InteractiveAgentApplication:
 
     def _attachment_records(self, session_id, attachment_ids, registered_input=None):
         """Resolve source identities only; this grants no scientific role or authority."""
-        if (type(attachment_ids) not in (tuple, list) or len(attachment_ids) > 16
+        if (type(attachment_ids) not in (tuple, list)
                 or any(type(value) is not str for value in attachment_ids)
                 or len(set(attachment_ids)) != len(attachment_ids)):
             raise _fail('INTERACTIVE_INPUT_INVALID')
@@ -949,7 +940,7 @@ class InteractiveAgentApplication:
                             registered_input=None, attachment_ids=(), clarification_choice=None, parameter_overrides=(), candidate_selection=None, selected_results=(), rerun_revision_id=None, resume_task_id=None):
         _identifier(turn_id)
         if (type(expected_generation) is not int or expected_generation < 0
-                or type(utterance) is not str or (not utterance.strip() and not resume_task_id and not rerun_revision_id and not parameter_overrides and not clarification_choice) or len(utterance) > 4096):
+                or type(utterance) is not str or (not utterance.strip() and not resume_task_id and not rerun_revision_id and not parameter_overrides and not clarification_choice)):
             raise _fail('INTERACTIVE_INPUT_INVALID')
         if predecessor_turn_id is not None:
             _identifier(predecessor_turn_id)
@@ -1017,17 +1008,12 @@ class InteractiveAgentApplication:
                 _identifier(value)
             submission['candidate_selection'] = dict(candidate_selection)
         if selected_results:
-            if len(selected_results) > 32 or any(not isinstance(row, Mapping) or set(row) != {'revision_id', 'output_name', 'accepted_step_sha256'} for row in selected_results):
+            if any(not isinstance(row, Mapping) or set(row) != {'revision_id', 'output_name', 'accepted_step_sha256'} for row in selected_results):
                 raise _fail('INTERACTIVE_INPUT_INVALID')
             submission['selected_results'] = _serialize(list(selected_results))
         attachments = self._attachment_records(session_id, attachment_ids, registered_input)
         if attachments:
             submission['attachments'] = attachments
-        try:
-            if submission_payload_size(submission) > 65536:
-                raise ValueError('Submission bound exceeded.')
-        except (ValueError, TypeError, UnicodeError) as exc:
-            raise _fail('INTERACTIVE_INPUT_INVALID') from exc
         if existing is None and not utterance.strip() and not resume_task_id and not rerun_revision_id and not clarification_choice:
             from .dialogue_execution import capture_prerequisite
             pending = capture_prerequisite(state.interactions, state.active_revision_id,
@@ -1061,8 +1047,6 @@ class InteractiveAgentApplication:
                 current += attachments
                 captured = {item['resource_id']: (item['resource_id'], item['record_sha256']) for item in current}
                 current_ids = set(captured)
-                if len(current_ids) > 16:
-                    raise _fail('INTERACTIVE_INPUT_INVALID')
                 if single_h5ad and len(current_ids) > 1:
                     submission['candidate_input'] = self.resources.compose_group(tuple(captured),
                         attachment_candidates=True, verify_source=False).attribution()
@@ -1074,15 +1058,6 @@ class InteractiveAgentApplication:
                 captured.update((row['resource_id'], (row['resource_id'], row['record_sha256']))
                                 for row in inventory)
                 offered = tuple(captured)
-                if len(captured) > 16:
-                    # Keep bounded Interpreter offers and let Preparation query
-                    # all captured identities when an operation needs a source.
-                    submission['available_input_overflow'] = True
-                    submission['scientific_source_inventory'] = list(inventory)
-                    focused = {ref['resource_id'] for refs in state.scientific_focus.values()
-                               for ref in refs if 'resource_id' in ref}
-                    offered = tuple(resource_id for resource_id in offered
-                                    if resource_id in current_ids or resource_id in focused)[:16]
                 if set(offered) - current_ids:
                     for resource_id in offered:
                         _, record_sha = captured[resource_id]
@@ -1093,8 +1068,6 @@ class InteractiveAgentApplication:
                     candidates = self.resources.compose_group(offered,
                         attachment_candidates=True, verify_source=False)
                     submission['candidate_input' if single_h5ad else 'available_input'] = candidates.attribution()
-        if submission_payload_size(submission) > 65536:
-            raise _fail('INTERACTIVE_INPUT_INVALID')
         duplicate = self._duplicate(state, turn_id, utterance, submission)
         if not duplicate and state.generation != expected_generation:
             raise _fail('INTERACTIVE_GENERATION_CONFLICT')
@@ -2051,9 +2024,9 @@ class InteractiveAgentApplication:
 
     def _read_presentation_file(self, path, sha256):
         with _open_matrix_source(path, self._application._workspace.root) as stream:
-            data = stream.read(16 * 1024 * 1024 + 1)
-        if len(data) > 16 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != sha256:
-            raise ValueError('Changed or unbounded presentation bytes.')
+            data = stream.read()
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise ValueError('Changed presentation bytes.')
         return data
 
     @staticmethod
@@ -2096,9 +2069,7 @@ class InteractiveAgentApplication:
                 f'Original accepted report SHA-256: {reference.sha256}', '',
                 'This text projects accepted revision output evidence. It is not the original Markdown report.',
                 'No scientific reconstruction or fresh scientific verification was performed.', '']
-            size = sum(len(line.encode('utf-8')) + 1 for line in lines)
             for group in revision.result_groups:
-                start = len(lines)
                 view = group['evidence']
                 if view is None:
                     view = self.evidence(session_id, revision_id, group['canonical_output']).to_dict()
@@ -2124,12 +2095,7 @@ class InteractiveAgentApplication:
                                 if fact['status'] == 'available' else fact['reason'] or fact['status'])
                     lines.append(f"{fact['field']} [{fact['status']}]: {rendered}")
                 lines.extend(['Limitations:'] + list(view['limitations']) + [''])
-                size += sum(len(line.encode('utf-8')) + 1 for line in lines[start:])
-                if size > 1_048_576:
-                    raise ValueError('Report projection exceeds the byte bound.')
             data = ('\n'.join(lines) + '\n').encode('utf-8')
-            if len(data) > 1_048_576:
-                raise ValueError('Report projection exceeds the byte bound.')
             return ArtifactContent(reference, 'text/plain; charset=utf-8', reference.download_filename,
                 data, hashlib.sha256(data).hexdigest(), 'client_safe_report_projection',
                 ('The original accepted report is digest-checked but its raw bytes are not delivered.',

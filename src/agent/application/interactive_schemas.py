@@ -1,4 +1,4 @@
-"""Bounded presentation contracts for transport-independent interactive clients.
+"""Presentation contracts for transport-independent interactive clients.
 
 These views contain display history and stable identities, never scientific
 authority, executable bindings, provider configuration, or storage locations.
@@ -8,28 +8,23 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-import json
 import re
 
-from agent.schemas.orchestration import _JsonModel, freeze_json_mapping, _serialize
+from agent.schemas.orchestration import _JsonModel, freeze_json_mapping
 from .dialogue_evidence import DialogueEvidence, EvidenceFact, EvidenceSource, detail_sections
 
 
-MAX_IDENTIFIER_LENGTH = 256
-MAX_UTTERANCE_LENGTH = 16_384
-MAX_PRESENTATION_LENGTH = 131_072
-MAX_PRESENTATION_BYTES = 262_144
 
 
-def _text(value, name, maximum, *, empty=False):
-    if (type(value) is not str or len(value) > maximum
+def _text(value, name, *, empty=False):
+    if (type(value) is not str
             or not empty and not value.strip()):
         raise ValueError(f'Invalid interactive {name}.')
     return value
 
 
 def _identifier(value, name):
-    _text(value, name, MAX_IDENTIFIER_LENGTH)
+    _text(value, name)
     if any(not char.isprintable() for char in value):
         raise ValueError(f'Invalid interactive {name}.')
 
@@ -63,7 +58,7 @@ def _strings(value, name):
     if not isinstance(value, (tuple, list)):
         raise ValueError(f'Invalid interactive {name}.')
     for item in value:
-        _text(item, name, 4_096)
+        _text(item, name)
 
 
 def _collection(values, cls, key, name):
@@ -118,7 +113,7 @@ def _scientific(value, *, version=1):
         for citation in citations:
             _shape(citation, ('claim_id', 'field', 'source'), 'scientific citation')
             _identifier(citation['claim_id'], 'claim identity')
-            _text(citation['field'], 'claim field', 4096)
+            _text(citation['field'], 'claim field')
             if not isinstance(citation['source'], Mapping):
                 raise ValueError('Invalid scientific citation source.')
         if value['availability'] == 'unavailable' and citations:
@@ -129,7 +124,7 @@ def _guidance(value):
     _shape(value, ('candidates', 'limitations'), 'guidance presentation')
     _strings(value['limitations'], 'guidance limitations')
     candidates = value['candidates']
-    if not isinstance(candidates, (list, tuple)) or len(candidates) > 4:
+    if not isinstance(candidates, (list, tuple)):
         raise ValueError('Invalid interactive guidance candidates.')
     for item in candidates:
         legacy = {'candidate_id', 'origin_turn_id', 'option', 'capability', 'text', 'support', 'limitations'}
@@ -138,9 +133,9 @@ def _guidance(value):
             raise ValueError('Invalid interactive guidance candidate fields.')
         for key in ('candidate_id', 'origin_turn_id', 'capability'):
             _identifier(item[key], key)
-        if type(item['option']) is not int or not 1 <= item['option'] <= 4:
+        if type(item['option']) is not int or not 1 <= item['option'] <= len(candidates):
             raise ValueError('Invalid interactive guidance option.')
-        _text(item['text'], 'candidate text', MAX_PRESENTATION_LENGTH, empty=True)
+        _text(item['text'], 'candidate text', empty=True)
         _support(item['support'])
         _strings(item['limitations'], 'candidate limitations')
         if set(item) == richer:
@@ -175,7 +170,7 @@ class ModelChoice(_JsonModel):
 
     def __post_init__(self):
         _identifier(self.profile_id, 'profile_id')
-        _text(self.display_label, 'display_label', 512)
+        _text(self.display_label, 'display_label')
         _boolean(self.is_default, 'is_default')
         _optional_identifier(self.provider_id, 'provider_id')
         _optional_identifier(self.model_id, 'model_id')
@@ -190,7 +185,7 @@ class ClientError(_JsonModel):
 
     def __post_init__(self):
         _identifier(self.code, 'error code')
-        _text(self.message, 'error message', 4_096)
+        _text(self.message, 'error message')
 
     @classmethod
     def from_dict(cls, value):
@@ -230,8 +225,8 @@ class PresentedResponse(_JsonModel):
             raise ValueError('Invalid presentation language.')
         if self.kind not in ('answer', 'clarify', 'navigate', 'execute'):
             raise ValueError('Invalid interactive response kind.')
-        _text(self.status, 'response status', 64)
-        _text(self.text, 'response text', MAX_PRESENTATION_LENGTH, empty=True)
+        _text(self.status, 'response status')
+        _text(self.text, 'response text', empty=True)
         if self.error is not None and not isinstance(self.error, ClientError):
             raise TypeError('Interactive response error must be a ClientError.')
         for name, validator, kind in (
@@ -258,13 +253,13 @@ class PresentedResponse(_JsonModel):
                 {'rows': self.summary_refs}, 'summary references')['rows'])
         if self.visualization_options is not None:
             rows = self.visualization_options
-            if self.kind != 'clarify' or not isinstance(rows, (list, tuple)) or not 2 <= len(rows) <= 16:
+            if self.kind != 'clarify' or not isinstance(rows, (list, tuple)) or len(rows) < 2:
                 raise ValueError('Invalid coloring field choices.')
             for row in rows:
                 _shape(row, ('handle', 'index', 'field', 'label', 'count'), 'coloring field choice')
                 _identifier(row['handle'], 'coloring field choice')
-                _text(row['field'], 'coloring field', 256)
-                _text(row['label'], 'coloring label', 256)
+                _text(row['field'], 'coloring field')
+                _text(row['label'], 'coloring label')
                 _natural(row['index'], 'coloring position')
                 _natural(row['count'], 'observed categories')
             object.__setattr__(self, 'visualization_options',
@@ -279,13 +274,13 @@ class PresentedResponse(_JsonModel):
             for item in items:
                 _shape(item, ('requirement_id', 'operand', 'options', 'mapped'), 'Preparation labels')
                 _sha256(item['requirement_id'], 'Preparation requirement')
-                _text(item['operand'], 'operand label', 4096)
+                _text(item['operand'], 'operand label')
                 for group in ('options', 'mapped'):
                     if not isinstance(item[group], Mapping):
                         raise ValueError('Invalid Preparation choice labels.')
                     for handle, label in item[group].items():
                         _identifier(handle, 'choice')
-                        _text(label, 'choice label', 4096)
+                        _text(label, 'choice label')
             object.__setattr__(self, 'preparation_labels', freeze_json_mapping(labels, 'Preparation labels'))
         if self.version == 3:
             if not isinstance(self.artifacts, (tuple, list)) or not self.artifacts:
@@ -319,10 +314,6 @@ class PresentedResponse(_JsonModel):
             if type(review['generation']) is not int or review['generation'] < 0:
                 raise ValueError('Invalid refinement generation.')
             object.__setattr__(self, 'cluster_refinement', freeze_json_mapping(review, 'cluster refinement'))
-        # Bound generated prose independently of exact reference metadata.
-        # SessionStore bounds the full encoded record, including every source.
-        if len(self.text.encode('utf-8')) > MAX_PRESENTATION_BYTES:
-            raise ValueError('Interactive presentation text exceeds its byte limit.')
 
     @classmethod
     def failure(cls, error, language):
@@ -385,13 +376,13 @@ class StepView(_JsonModel):
         if self.executing is not None:
             _boolean(self.executing, 'currently executing operation')
         if self.function_name is not None:
-            _text(self.function_name, 'native function', 256)
+            _text(self.function_name, 'native function')
         if self.package_name is not None:
-            _text(self.package_name, 'native package', 128)
+            _text(self.package_name, 'native package')
         if self.model_name is not None:
-            _text(self.model_name, 'scientific model', 128)
+            _text(self.model_name, 'scientific model')
         if self.error_message is not None:
-            _text(self.error_message, 'step error', 2048)
+            _text(self.error_message, 'step error')
         _optional_identifier(self.error_code, 'step error code')
 
 
@@ -447,7 +438,7 @@ class TurnView(_JsonModel):
                     _natural(reference['revision_number'], 'submitted result number')
                     _identifier(reference['output_name'], 'submitted result output')
                     _optional_identifier(reference['language'], 'submitted result language')
-                _text(reference['label'], 'submitted reference label', MAX_IDENTIFIER_LENGTH)
+                _text(reference['label'], 'submitted reference label')
             object.__setattr__(self, 'submitted_references', tuple(
                 freeze_json_mapping(reference, 'submitted reference') for reference in self.submitted_references))
         if self.result_actions is not None:
@@ -466,30 +457,31 @@ class TurnView(_JsonModel):
                 {'answers': self.preparation_answers}, 'preparation answers')['answers'])
         _optional_identifier(self.preparation_action, 'preparation_action')
         if self.submitted_attachment_ids is not None:
-            if not isinstance(self.submitted_attachment_ids, tuple) or len(self.submitted_attachment_ids) > 16:
+            if not isinstance(self.submitted_attachment_ids, tuple):
                 raise ValueError('Invalid submitted attachment identities.')
             for resource_id in self.submitted_attachment_ids:
                 _identifier(resource_id, 'submitted attachment')
         if self.clarification_choices is not None:
             object.__setattr__(self, 'clarification_choices', freeze_json_mapping(
                 {'choices': self.clarification_choices}, 'clarification choices')['choices'])
-        if type(self.attachments) is not tuple or len(self.attachments) > 16:
+        if type(self.attachments) is not tuple:
             raise ValueError('Invalid turn attachments.')
         for item in self.attachments:
             _shape(item, ('resource_id', 'label', 'input_type', 'use'), 'attachment')
             _identifier(item['resource_id'], 'attachment resource')
-            _text(item['label'], 'attachment label', 160)
+            _text(item['label'], 'attachment label')
             _identifier(item['input_type'], 'attachment type')
             if item['use'] not in ('staged', 'offered_for_analysis', 'consumed'):
                 raise ValueError('Invalid attachment use.')
         object.__setattr__(self, 'attachments', tuple(freeze_json_mapping(a, 'attachment') for a in self.attachments))
         _identifier(self.session_id, 'session_id')
         _identifier(self.turn_id, 'turn_id')
-        _text(self.utterance, 'utterance', MAX_UTTERANCE_LENGTH, empty=True)
+        if type(self.utterance) is not str:
+            raise ValueError('Invalid utterance.')
         _natural(self.base_generation, 'base_generation')
         for name in ('profile_id', 'run_id', 'revision_id', 'base_revision_id', 'reasoning_effort'):
             _optional_identifier(getattr(self, name), name)
-        _text(self.status, 'turn status', 64)
+        _text(self.status, 'turn status')
         if self.response is not None and not isinstance(self.response, PresentedResponse):
             raise TypeError('Interactive turn response must be a PresentedResponse.')
         if self.error is not None and not isinstance(self.error, ClientError):
@@ -597,7 +589,7 @@ class SessionView(_JsonModel):
         _optional_identifier(self.active_revision_id, 'active_revision_id')
         _optional_identifier(self.active_preparation_turn_id, 'active_preparation_turn_id')
         if self.conversation_title is not None:
-            _text(self.conversation_title, 'conversation title', 80)
+            _text(self.conversation_title, 'conversation title')
         _collection(self.revisions, RevisionView, 'revision_id', 'revisions')
         _collection(self.turns, TurnView, 'turn_id', 'turns')
         _boolean(self.history_truncated, 'history_truncated')
@@ -726,7 +718,6 @@ class ScientificArtifactHandle(ArtifactHandle):
             from .dialogue_evidence import _unsafe_fact_value
             contents = freeze_json_mapping(self.contents, 'export contents')
             if (self.artifact_type != 'scientific_composition'
-                    or len(json.dumps(_serialize(contents), ensure_ascii=False).encode()) > 65_536
                     or _unsafe_fact_value(contents)):
                 raise ValueError('Unsafe or unbounded composed export description.')
             object.__setattr__(self, 'contents', contents)
@@ -805,7 +796,7 @@ class EvidenceView(DialogueEvidence):
         _strings(self.unselected_fields, 'unselected_fields')
         _strings(self.limitations, 'limitations')
         supported = detail_sections(self.source.tool_name) if self.source else ()
-        if (type(self.supported_details) is not tuple or len(self.supported_details) > 5
+        if (type(self.supported_details) is not tuple
                 or len(set(self.supported_details)) != len(self.supported_details)
                 or any(section not in supported for section in self.supported_details)):
             raise ValueError('Invalid supported evidence detail inventory.')
@@ -814,10 +805,8 @@ class EvidenceView(DialogueEvidence):
             raise ValueError('Invalid evidence field labels.')
         for name, label in self.field_labels.items():
             _identifier(name, 'evidence field')
-            _text(label, 'evidence label', 4096)
+            _text(label, 'evidence label')
         object.__setattr__(self, 'field_labels', freeze_json_mapping(self.field_labels, 'field_labels'))
-        if len(json.dumps(self.to_dict(), ensure_ascii=False, allow_nan=False).encode('utf-8')) > 131_072:
-            raise ValueError('Interactive evidence exceeds the client byte limit.')
 
 
 @dataclass(frozen=True)
@@ -837,9 +826,9 @@ class ArtifactContent:
         if self.content_type not in ('text/plain; charset=utf-8', 'image/png'):
             raise ValueError('Unsupported artifact delivery content type.')
         if (type(self.filename) is not str or not self.filename.startswith('agent-')
-                or len(self.filename) > 128 or any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789-.' for c in self.filename)):
+                or any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789-.' for c in self.filename)):
             raise ValueError('Invalid server-controlled artifact filename.')
-        if type(self.data) is not bytes or len(self.data) > 16 * 1024 * 1024:
+        if type(self.data) is not bytes:
             raise ValueError('Artifact delivery exceeds the byte bound.')
         if self.presentation not in ('client_safe_report_projection', 'accepted_png'):
             raise ValueError('Invalid artifact presentation kind.')

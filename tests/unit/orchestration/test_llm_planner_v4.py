@@ -284,19 +284,8 @@ def test_v4_sends_only_semantic_prompt_and_schema(
     assert schema != _response_schema(registry, request)
     assert secret_path not in prompt
     assert secret_path not in json.dumps(schema)
-    def request_names(value):
-        if isinstance(value, dict):
-            props = value.get('properties', {})
-            if props.get('kind', {}).get('enum') == ('input',) and 'input' in props:
-                yield from props['input'].get('enum', ())
-            for child in value.values(): yield from request_names(child)
-        elif isinstance(value, (list, tuple)):
-            for child in value: yield from request_names(child)
-    assert set(request_names(schema)) == {'input_path'}
-    assert tuple(
-        step["properties"]["tool"]["enum"][0]
-        for step in schema["$defs"]["step"]["anyOf"]
-    ) == tuple(sorted(registry.names()))
+    assert set(json.loads(prompt)['catalog']['overview']) == set(registry.planning_names)
+    assert schema['$defs']['step']['properties']['tool'] == {'type': 'string'}
     assert not _contains_callable(json.loads(prompt))
     assert not _contains_callable(schema)
     assert attempt.context.planning_wire_schema_version == 4
@@ -574,7 +563,7 @@ def test_v4_incomplete_tool_semantic_metadata_fails_before_model_call(
     registry: ToolRegistry,
 ) -> None:
     incomplete = ToolRegistry(
-        (replace(registry.get("inspect_scATAC"), semantic_planning=None),)
+        (replace(registry.get("inspect_scATAC"), source_input_types={}, source_encodings={}, semantic_planning=None),)
     )
     model = CapturingPlanningModel(_payload(*_inspection_steps()))
 

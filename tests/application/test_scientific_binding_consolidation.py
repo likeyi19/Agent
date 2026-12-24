@@ -241,7 +241,7 @@ def test_scoped_request_port_binds_the_function_before_compound_parameter_matchi
         response = json.loads(complete(**kwargs))
         if response.get('schema_version') == 4:
             sources = response['decision']['steps'][0]['sources']
-            sources[0] = dict(target='kwargs', source=dict(kind='input', input='run_scanpy__pp_scale__kwargs'))
+            sources[0] = dict(target='kwargs', source=dict(kind='input', input='pp.scale'))
         return json.dumps(response)
     model.complete = qualified_request
     turn = app.submit_turn('session','task','Scale, then compute log1p.',expected_generation=0,

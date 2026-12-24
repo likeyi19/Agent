@@ -923,8 +923,8 @@ def prepare_operation(arguments, context):
         conditions=list(map(str,_series(metadata_item(handle,'obs/condition'))))
     checked_file(observed.path,observed.sha256)
     group=arguments.get('group_value');choices={}
-    choices['group_value']=tuple(dict.fromkeys(groups))[:64]
-    available=tuple(dict.fromkeys(c for g,c in zip(groups,conditions) if g==group))[:64] if group is not None else ()
+    choices['group_value']=tuple(dict.fromkeys(groups))
+    available=tuple(dict.fromkeys(c for g,c in zip(groups,conditions) if g==group)) if group is not None else ()
     choices.update(numerator_condition=available,denominator_condition=available)
     missing=[name for name in choices if not arguments.get(name)]
     for name in ('group_value','numerator_condition','denominator_condition'):

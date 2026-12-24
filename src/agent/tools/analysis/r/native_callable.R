@@ -2,14 +2,42 @@
 suppressPackageStartupMessages(library(jsonlite))
 suppressPackageStartupMessages(library(Matrix))
 args <- commandArgs(trailingOnly=TRUE)
+# Read installed argument documentation as text, without evaluating examples.
+argument_help <- function(package) {
+  docs <- list()
+  tag <- function(x, key) identical(attr(x, 'Rd_tag'), key)
+  plain <- function(x) {
+    if (tag(x, 'USERMACRO')) return('')
+    if (tag(x, 'COMMENT') || tag(x, '\\Sexpr')) return('')
+    if (!is.list(x)) return(paste(as.character(x), collapse=''))
+    if (tag(x, '\\ifelse')) return(plain(x[[3]]))
+    paste(vapply(x, plain, ''), collapse='')
+  }
+  text <- function(x) trimws(gsub('[[:space:]]+', ' ', plain(x)))
+  for (page in tools::Rd_db(package)) {
+    aliases <- vapply(Filter(function(x) tag(x, '\\alias'), page), text, '')
+    fields <- list()
+    for (section in Filter(function(x) tag(x, '\\arguments'), page)) {
+      for (item in section) if (tag(item, '\\item') && length(item)==2L) {
+        for (key in trimws(strsplit(text(item[[1]]), ',', fixed=TRUE)[[1]]))
+          fields[[key]] <- text(item[[2]])
+      }
+    }
+    for (name in aliases) docs[[name]] <- fields
+  }
+  docs
+}
 metadata <- function(package, name) {
   fn <- getExportedValue(package, name)
   effective <- fn
   method <- tryCatch(getS3method(name, 'default', optional=TRUE, envir=asNamespace(package)), error=function(e) NULL)
   method_label <- 'default method'
   if(is.null(method) && methods::isGeneric(name,where=asNamespace(package))) {
-    method <- tryCatch(methods::selectMethod(fn,signature='Matrix',optional=TRUE),error=function(e) NULL)
-    method_label <- 'Matrix method'
+    # matchMotifs converts the adapter's PFMatrixList to PWMatrixList and
+    # forwards ... to the GenomicRanges method.
+    signature <- if(package=='motifmatchr' && name=='matchMotifs') c('PWMatrixList','GenomicRanges') else 'Matrix'
+    method <- tryCatch(methods::selectMethod(fn,signature=signature,optional=TRUE),error=function(e) NULL)
+    method_label <- paste(paste(signature,collapse=', '),'method')
   }
   if (!is.null(method)) effective <- method
   formal <- formals(effective)
@@ -28,25 +56,29 @@ metadata <- function(package, name) {
     missing <- identical(formal[key],setNames(alist(a=),key))
     if(missing) return(list(name=key,kind='value',annotation='',required=key!='...',
       parameter_kind=if(key=='...') 'VAR_KEYWORD' else 'POSITIONAL_OR_KEYWORD',
-      default_known=FALSE,default=NULL,default_label='Native default'))
+      default_known=FALSE,default=NULL,default_label=if(key=='...') 'Variadic' else 'Required'))
     value <- formal[[key]]
-    known <- !missing && (is.null(value) || is.atomic(value))
+    known <- is.null(value) || (is.atomic(value) && !anyNA(value) && (!is.numeric(value) || all(is.finite(value))))
     kind <- if(missing) 'value' else if (is.logical(value)) 'boolean' else if (is.integer(value)) 'integer' else if (is.double(value)) 'number' else if (is.character(value)) 'string' else 'value'
     list(name=key, kind=kind, annotation='', required=missing && key != '...',
       parameter_kind=if (key == '...') 'VAR_KEYWORD' else 'POSITIONAL_OR_KEYWORD',
       default_known=known, default=if(known) value else NULL,
-      default_label=if(known) paste(deparse(value),collapse=' ') else 'Native default')
+      default_label=paste(deparse(value),collapse=' '), native_default=if(!known) paste(deparse(value),collapse=' ') else NULL)
   })
+  for (i in seq_along(parameters))
+    parameters[[i]]$help <- docs[[name]][[parameters[[i]]$name]]
   list(name=name, signature=paste(deparse(args(effective)),collapse=' '), parameters=parameters,
     description=if(is.null(method)) '' else paste('Installed generic; defaults shown for its',method_label), limitation=NULL)
 }
 if (args[[1]] == '--discover') {
   package <- args[[2]]
   exports <- getNamespaceExports(package)
+  docs <- argument_help(package)
   names <- sort(exports[vapply(exports, function(n) is.function(getExportedValue(package,n)), logical(1))])
   selected <- if(length(args) > 2 && nzchar(args[[3]])) args[[3]] else NULL
-  values <- if(is.null(selected)) lapply(names,function(n)list(name=n)) else lapply(intersect(names,selected),function(n)metadata(package,n))
-  encoded <- toJSON(list(package=package,version=as.character(packageVersion(package)),functions=values),auto_unbox=TRUE,null='null')
+  values <- if(is.null(selected)) lapply(names,function(n)list(name=n)) else lapply(if(selected=='*') names else intersect(names,selected), function(n)
+    tryCatch(metadata(package,n),error=function(e)list(name=n,parameters=list(),limitation='Installed signature unavailable')))
+  encoded <- toJSON(list(package=package,version=as.character(packageVersion(package)),functions=values),auto_unbox=TRUE,null='null',digits=NA)
   if(length(args)>3) writeLines(encoded,args[[4]]) else cat(encoded)
   quit(status=0)
 }

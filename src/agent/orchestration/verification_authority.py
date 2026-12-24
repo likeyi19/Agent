@@ -4,6 +4,7 @@ RunStore is a trusted application dependency, not a user/planner input. Its
 existing checksum/revision protections are not authentication against an actor
 who can replace the store itself. No manifest/receipt-only adoption API exists.
 """
+from agent.schemas.orchestration import argument_items
 from agent.schemas import StepStatus
 from agent.schemas.verification_authority import (
     AuthorityError, AuthorityValidation, VerifiedArtifactAuthority, digest,
@@ -141,7 +142,7 @@ def _load_context(store, run_id, source_policy, *, steps=None, context=None, sta
             if key in steps:
                 continue
             steps.add(key)
-            pending.extend(v.step_id for v in by_id[key].arguments.values() if isinstance(v, StepOutputRef))
+            pending.extend(v.step_id for _, _, v in argument_items(by_id[key].arguments) if isinstance(v, StepOutputRef))
     import_plan_sources(state.plan, context, store, registry, steps=steps)
     selected = []
     qualified = _qualified_records(store, run_id)

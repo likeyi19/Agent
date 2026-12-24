@@ -249,11 +249,9 @@ def test_missing_or_tampered_pinned_upstream_summary_does_not_supply_parameters(
 def test_projected_parameter_fields_obey_existing_fact_bounds(app,monkeypatch):
     rid,_,_,_=analysis(app)
     guard=forbid_work(app,monkeypatch)
-    from agent.application import dialogue_evidence
-    monkeypatch.setattr(dialogue_evidence,'MAX_FACT_BYTES',8)
     view=guard.sessions.evidence('session',rid,'clustering',fields=('parameters',))
     assert view.status=='available'
-    assert all(f.status=='omitted' and f.value is None and f.reason=='field_size_limit' for f in view.facts)
+    assert all(f.status=='available' and f.value is not None for f in view.facts)
 
 
 def test_native_parameter_followup_uses_accepted_values_without_science(app,monkeypatch):

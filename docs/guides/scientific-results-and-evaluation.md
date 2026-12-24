@@ -184,6 +184,10 @@ input preparation and execution-time revalidation. Historical descriptions canno
 alias same-named current files; select the intended scientific base through the
 existing navigation before reusing it. Saved historical responses remain exact.
 
+Selecting files preserves their identities and order. Capability discovery can
+return only the target and candidate tools. Planning receives the selected files
+as opaque handles alongside the selected tool definitions. The plan binds these
+handles to inputs in scientific order. Explicit assignments remain visible.
 Historical uploads remain candidates until this task assigns their consumer roles.
 Executable admission records the selected upload attribution explicitly, including
 its absence; execution does not fall back to a candidate group. Accepted inputs
@@ -197,10 +201,13 @@ cells must agree. Composition and marker/RP panels use actual annotation evidenc
 unassigned labels remain missing categories. Rendering creates neither a synthetic
 analysis result nor another scientific Run.
 
-`MatrixDownloadPreparer` owns finite source, destination, decoded-storage,
-decoded-chunk, temporary-storage and concurrent-transfer limits. Defaults are
-1 GiB source/destination, 2 GiB decoded storage, 16 MiB decoded chunks, 8 GiB
-aggregate temporary reservation and two transfers. Operators may configure
+`MatrixDownloadPreparer` checks space for known source snapshots and charges
+temporary files as they grow. Each file releases its bytes on shrink or close.
+Filesystem free space already accounts for materialized files. An unfinished
+HDF5 derivative shares the remaining capacity with other downloads.
+Defaults allow two transfers, 16 GiB of temporary space in total,
+2 GiB of logical HDF5 storage and 16 MiB per decoded chunk. Source, destination
+and checkpoint byte ceilings apply only when explicitly configured. Operators may set
 `AGENT_DELIVERY_SOURCE_BYTES`, `AGENT_DELIVERY_DELIVERED_BYTES`, `AGENT_DELIVERY_CHECKPOINT_BYTES`,
 `AGENT_DELIVERY_LOGICAL_BYTES`, `AGENT_DELIVERY_CHUNK_BYTES`,
 `AGENT_DELIVERY_TEMPORARY_BYTES` and `AGENT_DELIVERY_TRANSFERS` with finite positive

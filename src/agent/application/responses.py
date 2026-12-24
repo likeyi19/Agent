@@ -45,39 +45,28 @@ def language_tag(value):
             + match['variants'] + match['extensions'] + match['private'])
 
 
-def conversation_utterances(state, turn_id):
-    """Bound language context to captured user utterances through this turn."""
-    rows = []
-    for interaction in state.interactions:
-        rows.append(interaction.utterance)
-        if interaction.turn_id == turn_id:
-            break
-    return rows[-4:]
-
-
 def discussion_history(state, turn_id, predecessor_id):
-    """Bound saved dialogue, with an explicit predecessor outside the recent window."""
+    """Keep the explicit conversational parent and the immediately preceding turn."""
     preceding = []
     for interaction in state.interactions:
         if interaction.turn_id == turn_id:
             break
         preceding.append(interaction)
-    recent = preceding[-3:]
+    recent = preceding[-1:]
     predecessor = next((row for row in preceding if row.turn_id == predecessor_id), None)
     if predecessor is not None and predecessor not in recent:
         recent = [predecessor, *recent]
     rows = []
     for interaction in recent:
         selected = interaction is predecessor
-        row = dict(researcher=interaction.utterance[:4096])
+        row = dict(researcher=interaction.utterance)
         presentation = interaction.presentation or {}
-        limit = 12000 if selected else 2000
         if presentation.get('text'):
-            row['assistant'] = presentation['text'][:limit]
+            row['assistant'] = presentation['text']
         candidates = (presentation.get('guidance') or {}).get('candidates', ())
         if candidates:
             row['assistant_candidates'] = [dict(option=c.get('option', index),
-                capability=c['capability'], explanation=c['text'][:limit // len(candidates)])
+                capability=c['capability'], explanation=c['text'])
                 for index, c in enumerate(candidates, 1)]
         if selected:
             row['selected_predecessor'] = True

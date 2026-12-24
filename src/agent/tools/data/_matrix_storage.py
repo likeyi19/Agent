@@ -10,7 +10,6 @@ import numpy as np
 
 from agent.tools._cancellation import cancellation_checkpoint
 from . import scatac_matrix_contract as m
-from ._barcode_qc_contract import MAX_BARCODES
 
 CHUNK = 4096
 
@@ -18,16 +17,12 @@ CHUNK = 4096
 @dataclass(frozen=True)
 class MatrixLimits:
     """Operational ceilings, never scientific truncation or recovery defaults."""
-    max_features: int = 2_000_000
-    max_selected: int = 10_000_000
     max_scratch_bytes: int = 100 * 1024**3
     max_seconds: int = 24 * 3600
 
     def __post_init__(self):
-        for value in (self.max_features, self.max_selected, self.max_scratch_bytes, self.max_seconds):
+        for value in (self.max_scratch_bytes, self.max_seconds):
             m.integer(value, 1)
-        if self.max_features > 2_000_000 or self.max_selected > MAX_BARCODES:
-            m.fail('MATRIX_RESOURCE_LIMIT')
 
 
 class Budget:

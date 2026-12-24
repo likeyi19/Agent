@@ -35,18 +35,17 @@ def inspect_scATAC_fragments(source_path, source_sha256, source_index_path=None,
         if kind != 'bgzf': m.fail('EXTERNAL_FRAGMENTS_INDEX_BINDING_INVALID')
         io.source_index_format(source_index_path)
         index_status = 'tbi_header_only_pair_unverified'
-    count = support = header_count = header_bytes = 0
+    count = support = 0
     columns = None
     barcodes, contigs = set(), set()
     complete = False
     reader = io.lines(source_path, kind)
     try:
         for line in reader:
-            if len(line) > m.MAX_LINE or not line.endswith(b'\n') or b'\r' in line or b'\0' in line:
+            if not line.endswith(b'\n') or b'\r' in line or b'\0' in line:
                 m.fail('EXTERNAL_FRAGMENTS_RECORD_INVALID')
             if line.startswith(b'#'):
-                header_count += 1; header_bytes += len(line)
-                if count or header_count > m.MAX_HEADERS or header_bytes > m.MAX_HEADER_BYTES:
+                if count:
                     m.fail('EXTERNAL_FRAGMENTS_HEADER_INVALID')
                 try: line.decode('utf-8')
                 except UnicodeError: m.fail('EXTERNAL_FRAGMENTS_HEADER_INVALID')

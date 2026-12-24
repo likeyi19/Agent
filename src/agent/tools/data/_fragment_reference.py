@@ -26,9 +26,7 @@ def load(path, sha, *, neutral_reference=None):
     # Dispatch by a closed manifest discriminator, never by a failed legacy load.
     if neutral_reference is None:
         with Path(path).open('rb') as f:
-            raw = f.read(legacy.MAX_MANIFEST_BYTES + 1)
-        if len(raw) > legacy.MAX_MANIFEST_BYTES:
-            v2.fail('FRAGMENTS_V2_REFERENCE_MISMATCH')
+            raw = f.read()
         value = json.loads(raw, object_pairs_hook=v2._pairs)
         neutral_reference = value.get('contract_version') == neutral.REFERENCE_CONTRACT
     loader = neutral.load_reference if neutral_reference else legacy.load_scatac_reference_bundle

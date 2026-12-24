@@ -19,8 +19,8 @@ def test_retired_operations_and_modules_are_absent_while_native_science_remains(
     offers=json.dumps(scientific_parameters(registry))
     assert not any(n in offers for n in (*retired,'prediction_mapping','reference_mapping','string_mapping'))
     assert 'name_evidence' not in json.dumps(decision_schema())
-    from agent.orchestration.planning_scope import CAPABILITY_DESCRIPTIONS
-    assert 'fixed annotation evaluation' not in CAPABILITY_DESCRIPTIONS['reference_annotation']
+    assert all('fixed annotation evaluation' not in registry.get(name).planning.description
+               for name in registry.planning_names)
 
 
 def test_annotation_report_preserves_native_names_and_missing_states_without_model_prose():

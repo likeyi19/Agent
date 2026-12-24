@@ -7,7 +7,6 @@ import os
 import pytest
 
 from agent.orchestration import AgentRequest, build_default_tool_registry
-from agent.orchestration.semantic_compiler import build_semantic_compiler_contract
 from agent.orchestration.semantic_wire_v4 import parse_semantic_wire_v4
 from agent.orchestration.semantic_compiler import compile_semantic_plan
 from agent.tools.analysis.native_matrix import SNAPATAC2
@@ -19,7 +18,7 @@ def test_ordinary_spectral_native_plan_composes_without_dedicated_pca(tmp_path):
     request=AgentRequest('spectral','Cluster processed peak counts.',dict(input_path=str(tmp_path/'counts.h5ad'),output_dir=str(tmp_path/'out')))
     wire=SpectralModel().complete(prompt='{}',response_schema={})
     candidate=parse_semantic_wire_v4(wire,request,registry)
-    plan=compile_semantic_plan(request,candidate,registry,build_semantic_compiler_contract(registry))
+    plan=compile_semantic_plan(request,candidate,registry)
     assert [s.arguments['function_name'] for s in plan.steps]==['pp.select_features','tl.spectral','pp.knn','tl.leiden','tl.umap']
     assert all('kwargs' not in s.arguments and s.tool_name=='run_snapatac2' for s in plan.steps)
     assert plan.steps[-1].arguments['input_path'].step_id=='s3'

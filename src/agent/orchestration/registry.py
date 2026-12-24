@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace as dataclass_replace
 from collections.abc import Mapping as MappingABC
 import errno
 from enum import Enum
+from functools import cache, cached_property
 import inspect
 import json
 import math
@@ -37,7 +38,6 @@ from agent.tools.analysis.differential_accessibility_backend import (
 from .error_policy import classified_agent_error
 
 
-MAX_PLANNING_IDENTIFIER_LENGTH = 128
 ToolCallable = Callable[..., object]
 ResultValidator = Callable[[Mapping[str, object]], None]
 
@@ -66,8 +66,6 @@ class ErrorClassification:
 ExceptionClassifier = Callable[[Exception], ErrorClassification]
 
 
-_MAX_PLANNING_DESCRIPTION_LENGTH = 512
-_MAX_PLANNING_NOTE_LENGTH = 512
 
 
 class PlanningToolRole(str, Enum):
@@ -152,11 +150,9 @@ class SemanticLineage(str, Enum):
     GROUND_TRUTH = "ground_truth"
 
 
-def _planning_text(value: object, name: str, maximum: int) -> str:
+def _planning_text(value: object, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise TypeError(f"`{name}` must be a non-empty string.")
-    if len(value) > maximum:
-        raise ValueError(f"`{name}` exceeds {maximum} characters.")
     return value
 
 
@@ -171,6 +167,7 @@ class ArgumentPlanningSemantics:
     provenance_role: PlanningProvenanceRole | None = None
     conditional_note: str | None = None
     default_when_omitted: object = inspect.Parameter.empty
+    model_value: bool = False
     conversational_choice: bool = False
     selection_options: tuple[str, ...] = ()
     planner_choice: bool = False
@@ -185,7 +182,6 @@ class ArgumentPlanningSemantics:
     operand_message: str | None = None
     category_field: str | None = None
     waiting_on: tuple[str, ...] = ()
-    clarification_terms: tuple[str, ...] = ()
 
     @property
     def is_direct_scientific_parameter(self) -> bool:
@@ -199,7 +195,6 @@ class ArgumentPlanningSemantics:
         _planning_text(
             self.description,
             "description",
-            _MAX_PLANNING_DESCRIPTION_LENGTH,
         )
         if not isinstance(self.source_eligibility, PlanningSourceEligibility):
             raise TypeError(
@@ -235,14 +230,14 @@ class ArgumentPlanningSemantics:
             raise ValueError('JSON objects require a direct scientific declaration.')
         # Catalog members are the union across a package's functions, not the
         # number of assignments authorized in one conversational declaration.
-        if (type(self.conversational_members) is not tuple or len(self.conversational_members) > 128
+        if (type(self.conversational_members) is not tuple
                 or self.conversational_members and not self.conversational_json_object):
             raise ValueError('Structured members require a reviewed JSON argument.')
         for member in self.conversational_members:
             if type(member) is not tuple or len(member) != 2:
                 raise ValueError('Invalid structured member metadata.')
-            _planning_text(member[0], 'native member name', 128)
-            _planning_text(member[1], 'native member description', _MAX_PLANNING_DESCRIPTION_LENGTH)
+            _planning_text(member[0], 'native member name')
+            _planning_text(member[1], 'native member description')
         if len({name for name, _ in self.conversational_members}) != len(self.conversational_members):
             raise ValueError('Duplicate structured member metadata.')
         if self.conversational_member_pattern is not None:
@@ -262,7 +257,6 @@ class ArgumentPlanningSemantics:
         if self.observation_source is not None and (
             type(self.observation_source) is not str
             or not self.observation_source.isidentifier()
-            or len(self.observation_source) > 128
             or not self.scientific_parameter or self.accepted_artifact_kinds
             or self.source_eligibility != PlanningSourceEligibility.REQUEST_INPUT_ONLY
         ):
@@ -277,7 +271,6 @@ class ArgumentPlanningSemantics:
             _planning_text(
                 self.conditional_note,
                 "conditional_note",
-                _MAX_PLANNING_NOTE_LENGTH,
             )
 
 
@@ -294,7 +287,6 @@ class ResultFieldPlanningSemantics:
         _planning_text(
             self.description,
             "description",
-            _MAX_PLANNING_DESCRIPTION_LENGTH,
         )
         if not isinstance(self.downstream_bindable, bool):
             raise TypeError("`downstream_bindable` must be a boolean.")
@@ -319,7 +311,6 @@ class ToolPlanningSemantics:
     role: PlanningToolRole
     description: str
     conditional_notes: tuple[str, ...] = ()
-    capability_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.role, PlanningToolRole):
@@ -327,16 +318,11 @@ class ToolPlanningSemantics:
         _planning_text(
             self.description,
             "description",
-            _MAX_PLANNING_DESCRIPTION_LENGTH,
         )
         if not isinstance(self.conditional_notes, tuple):
             raise TypeError("`conditional_notes` must be a tuple.")
-        if (not isinstance(self.capability_ids, tuple)
-                or any(not isinstance(value, str) or not value for value in self.capability_ids)
-                or len(set(self.capability_ids)) != len(self.capability_ids)):
-            raise ValueError("Capability membership must contain unique nonempty IDs.")
         for note in self.conditional_notes:
-            _planning_text(note, "conditional_note", _MAX_PLANNING_NOTE_LENGTH)
+            _planning_text(note, "conditional_note")
 
 
 @dataclass(frozen=True)
@@ -347,8 +333,8 @@ class SemanticPortMember:
     field_name: str
 
     def __post_init__(self) -> None:
-        _planning_text(self.name, "semantic member name", 128)
-        _planning_text(self.field_name, "semantic member field_name", 128)
+        _planning_text(self.name, "semantic member name")
+        _planning_text(self.field_name, "semantic member field_name")
 
 
 @dataclass(frozen=True)
@@ -359,8 +345,8 @@ class SemanticRequestMember:
     input_name: str
 
     def __post_init__(self) -> None:
-        _planning_text(self.name, "request member name", 128)
-        _planning_text(self.input_name, "request member input_name", 128)
+        _planning_text(self.name, "request member name")
+        _planning_text(self.input_name, "request member input_name")
 
 
 @dataclass(frozen=True)
@@ -372,7 +358,7 @@ class SemanticRequestSourceSpec:
     lineage: SemanticLineage | None = None
 
     def __post_init__(self) -> None:
-        _planning_text(self.selector, "request source selector", 128)
+        _planning_text(self.selector, "request source selector")
         if not isinstance(self.members, tuple) or not self.members or not all(
             isinstance(member, SemanticRequestMember) for member in self.members
         ):
@@ -396,20 +382,53 @@ class SemanticConsumerPortSpec:
     accepted_upstream_types: tuple[str, ...] = ()
     required_lineage: SemanticLineage | None = None
     upstream_member_names: tuple[tuple[str, str, str], ...] = ()
-    accepted_producers: tuple[str, ...] = ()
+    minimum_items: int | None = None
+    primary_selector: str | None = None
 
-    def accepts_output(self, tool_name, output):
-        # A combined population has no single reference/query branch to inherit.
-        return self.accepts(tool_name, output.semantic_type) and not (
+    @staticmethod
+    def is_handle(key):
+        return isinstance(key, str) and re.fullmatch(r'source\.(?:0|[1-9][0-9]*)', key) is not None
+
+    def ordered_value(self, inputs, handle):
+        supplied = inputs.get(self.members[0].field_name)
+        if self.is_handle(handle) and isinstance(supplied, Mapping):
+            return supplied.get(handle)
+        return None
+
+    def offers(self, inputs):
+        if self.minimum_items:
+            values = inputs.get(self.members[0].field_name, {})
+            if not isinstance(values, Mapping):
+                return {}
+            return {key: value for key, value in values.items() if self.is_handle(key)}
+        return {s.selector: s for s in self.request_sources
+                if all(m.input_name in inputs for m in s.members)}
+
+    @classmethod
+    def supplied(cls, name, members, required, **constraints):
+        """The request uses the adapter fields directly, as one atomic source."""
+        source = SemanticRequestSourceSpec(members[0].field_name, tuple(
+            SemanticRequestMember(m.name, m.field_name) for m in members))
+        return cls(name, members, required, request_sources=(source,), **constraints)
+
+    def accepts_output(self, output):
+        return output.semantic_type in self.accepted_upstream_types and not (
             output.multiple_sources and self.required_lineage is not None)
 
-    def accepts(self, producer, semantic_type):
-        """A shared storage type may require a particular publication owner."""
-        return semantic_type in self.accepted_upstream_types and (
-            not self.accepted_producers or producer in self.accepted_producers)
+    def output_fields(self, output):
+        """Resolve just this operand, including companion files and digests."""
+        if not self.accepts_output(output):
+            raise ValueError('The result does not provide the requested object type.')
+        fields = {m.name: m.field_name for m in output.members}
+        aliases = {local: upstream for kind, local, upstream in self.upstream_member_names
+                   if kind == output.semantic_type}
+        try:
+            return {m.field_name: fields[aliases.get(m.name, m.name)] for m in self.members}
+        except KeyError as exc:
+            raise ValueError('Missing member of the requested object.') from exc
 
     def __post_init__(self) -> None:
-        _planning_text(self.name, "consumer port name", 128)
+        _planning_text(self.name, "consumer port name")
         if not isinstance(self.members, tuple) or not self.members or not all(
             isinstance(member, SemanticPortMember) for member in self.members
         ):
@@ -428,7 +447,7 @@ class SemanticConsumerPortSpec:
         if not isinstance(self.accepted_upstream_types, tuple):
             raise TypeError("Accepted upstream semantic types must be a tuple.")
         for semantic_type in self.accepted_upstream_types:
-            _planning_text(semantic_type, "accepted upstream type", 128)
+            _planning_text(semantic_type, "accepted upstream type")
         if (type(self.upstream_member_names) is not tuple
                 or any(type(row) is not tuple or len(row) != 3 for row in self.upstream_member_names)):
             raise TypeError('Upstream member mappings must be triples in a tuple.')
@@ -436,7 +455,7 @@ class SemanticConsumerPortSpec:
         for semantic_type, local, upstream in self.upstream_member_names:
             if semantic_type not in self.accepted_upstream_types or local not in {m.name for m in self.members}:
                 raise ValueError('Upstream member mapping must belong to the declared port.')
-            _planning_text(upstream, 'upstream member', 128)
+            _planning_text(upstream, 'upstream member')
             keys.append((semantic_type, local))
         if len(keys) != len(set(keys)):
             raise ValueError('Repeated upstream member mapping.')
@@ -459,10 +478,18 @@ class SemanticProducerPortSpec:
     observation_sha256_field: str | None = None
     publication_output_field: str | None = None
     multiple_sources: bool = False
+    # Ports carrying only verification evidence have no researcher-facing result.
+    selectable: bool = True
+    companion: str | None = None
+    independent_companion: bool = False
+
+    @property
+    def product_field(self):
+        return self.publication_output_field or self.members[0].field_name
 
     def __post_init__(self) -> None:
-        _planning_text(self.name, "producer port name", 128)
-        _planning_text(self.semantic_type, "producer semantic_type", 128)
+        _planning_text(self.name, "producer port name")
+        _planning_text(self.semantic_type, "producer semantic_type")
         if not isinstance(self.members, tuple) or not self.members or not all(
             isinstance(member, SemanticPortMember) for member in self.members
         ):
@@ -470,14 +497,14 @@ class SemanticProducerPortSpec:
                 "Semantic producer ports require SemanticPortMember values."
             )
         if self.observation_sha256_field is not None:
-            _planning_text(self.observation_sha256_field,'observation digest field',128)
+            _planning_text(self.observation_sha256_field,'observation digest field')
         if self.accepted_file_sha256_field is not None:
-            _planning_text(self.accepted_file_sha256_field, 'accepted file digest field', 128)
+            _planning_text(self.accepted_file_sha256_field, 'accepted file digest field')
             if len(self.members) != 1:
                 raise ValueError('Accepted-file reuse requires one exact file output.')
         if self.lineage_from_port is not None:
             _planning_text(
-                self.lineage_from_port, "producer lineage_from_port", 128
+                self.lineage_from_port, "producer lineage_from_port"
             )
 
 
@@ -793,21 +820,32 @@ class NativeFunctionCatalog:
     """Registered public names and kwargs, projected from the native owner."""
 
     package: str
-    functions: tuple[tuple[str, tuple[str, ...]], ...]
+    functions: Mapping[str, tuple[str, ...]]
     parameter_metadata: Callable | None = field(default=None, compare=False, repr=False)
     output_available: Callable | None = field(default=None, compare=False, repr=False)
 
+    def parameters(self, function):
+        if self.parameter_metadata:
+            return self.parameter_metadata(function)
+        from agent.tools.analysis.native_callable import parameter_metadata
+        return parameter_metadata(self.package, function)
+
+    def function_argument(self, description):
+        return _planning_argument((str,), description, choices=tuple(self.functions),
+                                  scientific_parameter=True, conversational_choice=True, planner_choice=True)
+
     def __post_init__(self):
-        _planning_text(self.package, 'native package', 128)
-        if (not isinstance(self.functions, tuple) or not self.functions
-                or len(dict(self.functions)) != len(self.functions)):
-            raise ValueError('Native functions must have unique registered names.')
-        for name, members in self.functions:
-            _planning_text(name, 'native function', 128)
-            if not isinstance(members, tuple) or len(set(members)) != len(members):
+        _planning_text(self.package, 'native package')
+        if not self.functions:
+            raise ValueError('A native package requires registered functions.')
+        object.__setattr__(self, 'functions', MappingProxyType(
+            {name: tuple(members) for name, members in self.functions.items()}))
+        for name, members in self.functions.items():
+            _planning_text(name, 'native function')
+            if len(set(members)) != len(members):
                 raise ValueError('Native kwargs must have unique registered names.')
             for member in members:
-                _planning_text(member, 'native kwarg', 128)
+                _planning_text(member, 'native kwarg')
 
 
 @dataclass(frozen=True)
@@ -833,8 +871,7 @@ class ToolSpec:
     preparation_owner: Callable | None = None
     scientific_contract: Callable | None = field(default=None, compare=False, repr=False)
     source_input_types: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
-    source_request_aliases: Mapping[str, str] = field(default_factory=dict)
-    source_encodings: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    source_encodings: Mapping[str, tuple[str, ...]] | None = None
     native_functions: NativeFunctionCatalog | None = None
     application_inputs: frozenset[str] = field(default_factory=frozenset)
     # Reviewed, internal annotation orchestration only. No production tool opts
@@ -845,6 +882,125 @@ class ToolSpec:
     # An accepted publication may contain an ordered collection of outputs of
     # one semantic type. Members become selectable only after execution.
     collection_port: SemanticProducerPortSpec | None = None
+
+    # Named readings or deliverables without a downstream binding port.
+    additional_products: Mapping[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def from_callable(cls, function, *, results, arguments=None, purpose=None):
+        """Register a trusted scalar calculation returning named values.
+
+        Parameters are data, never paths, commands or execution controls. Tools
+        needing those use explicit source bindings and publication hooks.
+        """
+        from types import UnionType
+        from typing import Union, get_args, get_origin, get_type_hints
+        hints = get_type_hints(function)
+        required, optional, inputs, outputs = {}, {}, [], []
+        arguments = arguments or {}
+        scalar = (int, float, bool, str, type(None))
+        for name, parameter in inspect.signature(function).parameters.items():
+            if parameter.kind not in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY):
+                raise TypeError('Calculations need named keyword arguments.')
+            hint = hints.get(name)
+            types = get_args(hint) if get_origin(hint) in (Union, UnionType) else (hint,)
+            if not all(t in scalar for t in types):
+                raise TypeError('Declare scalar parameter types.')
+            mandatory = parameter.default is parameter.empty
+            (required if mandatory else optional)[name] = ArgumentSpec(types,
+                planning=ArgumentPlanningSemantics(description=arguments.get(name, name),
+                    source_eligibility=PlanningSourceEligibility.REQUEST_INPUT_ONLY,
+                    scientific_parameter=True, model_value=True))
+            inputs.append(SemanticConsumerPortSpec.supplied(name, (_semantic_member('value', name),),
+                mandatory, accepted_upstream_types=tuple(t.__name__ for t in types)))
+        for name, (kind, _) in results.items():
+            if kind not in scalar:
+                raise TypeError('Declare scalar result types.')
+            outputs.append(SemanticProducerPortSpec(name, kind.__name__, (_semantic_member('value', name),)))
+        contract = ResultContract(function.__name__, {k: (t,) for k, (t, _) in results.items()},
+            planning_fields={k: _planning_result(text, bindable=True) for k, (_, text) in results.items()})
+        return cls(function.__name__, function, required, optional, contract, _classify_tool_exception,
+            planning=_tool_planning(PlanningToolRole.OPERATION, purpose or inspect.getdoc(function)),
+            semantic_planning=SemanticToolSpec(tuple(inputs), tuple(outputs)))
+
+    @cached_property
+    def input_ports(self):
+        return MappingProxyType({port.name: port for port in self.semantic_planning.consumer_ports} if self.semantic_planning else {})
+
+    def accepts_value(self, field):
+        """Model-selected settings cannot supply files, identities or managed arguments."""
+        spec = self.required_arguments.get(field) or self.optional_arguments[field]
+        planning = spec.planning
+        return bool(planning and field not in self.application_inputs and
+                    (planning.model_value or
+                     planning.is_direct_scientific_parameter and not planning.provenance_role
+                     and not planning.observation_source and not planning.category_field
+                     and not spec.choices and set(spec.accepted_types) <= {int, float, type(None)}))
+
+    @cached_property
+    def ordered_arguments(self):
+        return MappingProxyType({p.members[0].field_name: p for p in self.input_ports.values() if p.minimum_items})
+
+    @cached_property
+    def parameter_bindings(self):
+        from .native_parameters import parameter_bindings
+        return MappingProxyType(parameter_bindings(self))
+
+    @cached_property
+    def function_inputs(self):
+        from .native_parameters import function_choices, input_name
+        return MappingProxyType({input_name(self.name, fn, field): (fn, field)
+            for fn in function_choices(self) for field in (*self.required_arguments, *self.optional_arguments)})
+
+    def source_label(self, port, selector):
+        scope = self.function_inputs.get(selector)
+        return scope[0] if scope else selector
+
+    @cached_property
+    def source_offers(self):
+        # The enclosing tool and target already give the scope. A qualified
+        # source can be chosen by its reviewed function name alone.
+        offers = {}
+        for name, port in self.input_ports.items():
+            by_label = {self.source_label(name, s.selector): s for s in port.request_sources}
+            if len(by_label) != len(port.request_sources):
+                raise ValueError('Ambiguous input selectors for a scientific role.')
+            offers[name] = MappingProxyType(by_label)
+        return MappingProxyType(offers)
+
+    @cached_property
+    def planning_detail(self):
+        from .semantic_prompt import _planning_detail
+        return _planning_detail(self)
+
+    def native_parameters(self, function):
+        """Keyword definitions for exactly one registered function in its installed runtime."""
+        native = self.native_functions
+        if not native or function not in native.functions:
+            raise ValueError('Choose a registered native function.')
+        descriptions = dict(self.optional_arguments['kwargs'].planning.conversational_members)
+        installed = native.parameters(function)
+        return {key: {'description': descriptions.get(key, 'Native ' + key), **installed.get(key, {'signature_unavailable': True})}
+                for key in native.functions[function]}
+
+    def publishes(self, arguments, fields):
+        predicate = self.native_functions and self.native_functions.output_available
+        return not predicate or all(predicate(arguments, key) for key in fields)
+
+    def available_ports(self, arguments):
+        return tuple(p for p in self.semantic_planning.producer_ports
+                     if self.publishes(arguments, (m.field_name for m in p.members)))
+
+    @cached_property
+    def products(self):
+        ports = self.semantic_planning.producer_ports if self.semantic_planning else ()
+        fields = {port.name: port.product_field for port in ports if port.selectable}
+        fields.update(self.additional_products)
+        if self.scientific_delivery and self.scientific_delivery.complete_output:
+            key, _ = self.scientific_delivery.complete_output
+            if key not in fields.values():
+                fields['complete'] = key
+        return MappingProxyType(fields)
 
     def is_collection_member(self, name, result=None):
         if self.collection_port is None:
@@ -893,14 +1049,22 @@ class ToolSpec:
             raise TypeError('Selected-operation preparation owner must be callable.')
         ports = {p.name: p for p in (() if self.semantic_planning is None else self.semantic_planning.consumer_ports)}
         if (set(self.source_input_types) - ports.keys()
-                or any(not isinstance(types, tuple) or not types for types in self.source_input_types.values())
-                or set(self.source_request_aliases) - self.source_input_types.keys()):
+                or any(not isinstance(types, tuple) or not types for types in self.source_input_types.values())):
             raise ValueError('Source admission must describe registered consumer ports and physical types.')
+        if self.source_encodings is None:
+            object.__setattr__(self, 'source_encodings', self.source_input_types)
         if set(self.source_encodings) - self.source_input_types.keys():
             raise ValueError('Physical encoding metadata requires an authorized source port.')
         object.__setattr__(self, 'source_encodings', MappingProxyType(dict(self.source_encodings)))
         object.__setattr__(self, 'source_input_types', MappingProxyType(dict(self.source_input_types)))
-        object.__setattr__(self, 'source_request_aliases', MappingProxyType(dict(self.source_request_aliases)))
+        producers = {p.name: p for p in self.semantic_planning.producer_ports} if self.semantic_planning else {}
+        if (producers.keys() & self.additional_products.keys()
+                or set(self.additional_products.values()) - self.result_contract.required_fields.keys()):
+            raise ValueError('Additional products must identify distinct registered results.')
+        for port in producers.values():
+            if port.companion is not None and port.companion not in producers:
+                raise ValueError('Unknown companion product.')
+        object.__setattr__(self, 'additional_products', MappingProxyType(dict(self.additional_products)))
         if self.parameter_prerequisites is not None and not callable(self.parameter_prerequisites):
             raise TypeError('Tool parameter prerequisites must be callable.')
         if self.durable_hooks is not None and not isinstance(self.durable_hooks, DurableToolHooks):
@@ -926,23 +1090,21 @@ class ToolSpec:
             if not isinstance(argument_spec, ArgumentSpec):
                 raise TypeError("Tool argument contracts must be ArgumentSpec values.")
             if argument_spec.planning and argument_spec.planning.planner_choice:
-                # registered_choice is a bounded string on both the wire and the compiler.
                 choices = argument_spec.choices
                 if (not choices or str not in argument_spec.accepted_types
-                        or any(type(item) is not str or not item.strip()
-                               or len(item) > MAX_PLANNING_IDENTIFIER_LENGTH for item in choices)
+                        or any(type(item) is not str or not item.strip() for item in choices)
                         or len(set(choices)) != len(choices)):
                     raise ValueError(
                         f'{self.name}.{argument_name}: planner_choice requires a string argument and a nonempty '
-                        f'domain of unique, nonblank strings up to {MAX_PLANNING_IDENTIFIER_LENGTH} characters.')
+                        'domain of unique, nonblank strings.')
         if self.native_functions is not None:
             catalog = self.native_functions
             function = required.get('function_name')
             kwargs = optional.get('kwargs')
             if (not isinstance(catalog, NativeFunctionCatalog) or function is None
-                    or tuple(dict(catalog.functions)) != tuple(function.choices)
+                    or tuple(catalog.functions) != tuple(function.choices)
                     or kwargs is None or kwargs.planning is None
-                    or set(n for _, names in catalog.functions for n in names)
+                    or set(n for names in catalog.functions.values() for n in names)
                        - set(dict(kwargs.planning.conversational_members))):
                 raise ValueError('Native catalog must agree with registered function and kwarg declarations.')
         if not isinstance(self.result_contract, ResultContract):
@@ -977,6 +1139,7 @@ class ToolSpec:
                     f"Tool {self.name!r} lacks planning semantics for arguments: "
                     f"{missing_planning}."
                 )
+        if any(arg.planning is not None for arg in optional.values()):
             signature = inspect.signature(self.function)
             for argument_name, argument_spec in tuple(optional.items()):
                 argument_planning = argument_spec.planning
@@ -1186,93 +1349,41 @@ def _validate_semantic_tool_spec(spec: ToolSpec) -> None:
             )
 
 
-def _semantic_result_fits_argument(
-    result_types: tuple[type, ...], argument_types: tuple[type, ...]
-) -> bool:
-    for result_type in result_types:
-        # A native function can omit an output family. Static compatibility
-        # describes present values; resolved null still fails argument validation.
-        if result_type is type(None):
-            continue
-        if result_type is bool and bool not in argument_types:
-            return False
-        if not any(
-            issubclass(result_type, accepted) for accepted in argument_types
-        ):
-            return False
-    return True
-
-
-def _validate_semantic_registry(specs: tuple[ToolSpec, ...]) -> None:
-    producers: dict[str, list[tuple[ToolSpec, SemanticProducerPortSpec]]] = {}
-    for spec in specs:
-        semantic = spec.semantic_planning
-        if semantic is None:
-            continue
-        for port in semantic.producer_ports:
-            producers.setdefault(port.semantic_type, []).append((spec, port))
-
-    for consumer_spec in specs:
-        semantic = consumer_spec.semantic_planning
-        if semantic is None:
-            continue
-        for consumer in semantic.consumer_ports:
-            consumer_members = {
-                member.name: member.field_name for member in consumer.members
-            }
-            for semantic_type in consumer.accepted_upstream_types:
-                candidates = producers.get(semantic_type, ())
-                if not candidates:
-                    continue
-                for producer_spec, producer in candidates:
-                    if not consumer.accepts_output(producer_spec.name, producer):
-                        continue
-                    if (
-                        consumer.required_lineage is not None
-                        and producer.lineage_from_port is None
-                    ):
-                        raise ValueError(
-                            f"Semantic type {semantic_type!r} does not provide "
-                            f"lineage required by {consumer_spec.name}."
-                            f"{consumer.name}."
-                        )
-                    producer_members = {
-                        member.name: member.field_name
-                        for member in producer.members
-                    }
-                    names = {local: upstream for kind, local, upstream in consumer.upstream_member_names if kind == semantic_type}
-                    missing = {names.get(name, name) for name in consumer_members}.difference(producer_members)
-                    if missing:
-                        raise ValueError(
-                            f"Semantic type {semantic_type!r} does not provide "
-                            f"members {sorted(missing)} required by "
-                            f"{consumer_spec.name}.{consumer.name}."
-                        )
-                    for logical_name, argument_name in consumer_members.items():
-                        result_name = producer_members[names.get(logical_name, logical_name)]
-                        argument = consumer_spec.required_arguments.get(
-                            argument_name,
-                            consumer_spec.optional_arguments.get(argument_name),
-                        )
-                        assert argument is not None
-                        result_types = producer_spec.result_contract.required_fields[
-                            result_name
-                        ]
-                        if not _semantic_result_fits_argument(
-                            result_types, argument.accepted_types
-                        ):
-                            raise ValueError(
-                                f"Semantic type {semantic_type!r} maps "
-                                f"incompatible fields {producer_spec.name}."
-                                f"{result_name} and {consumer_spec.name}."
-                                f"{argument_name}."
-                            )
-
-
 class ToolRegistry:
     """Process-local immutable allowlist of executable scientific tools."""
 
-    __slots__ = ("_specs", "_names", "authority_kinds")
+    @cached_property
+    def planning_names(self):
+        return tuple(sorted(name for name in self.names() if self.get(name).planning is not None))
+
+    @cached_property
+    def request_names(self):
+        return frozenset(m.input_name for name in self.planning_names
+                         for port in self.get(name).input_ports.values()
+                         for source in port.request_sources for m in source.members)
+
+    @cached_property
+    def catalog_digest(self):
+        from .planning_scope import fingerprint
+        return fingerprint(dict(self.planning_fingerprints))
+
+    @cached_property
+    def planning_fingerprints(self):
+        from .planning_scope import _tool_fingerprint
+        return MappingProxyType({name: _tool_fingerprint(self.get(name)) for name in self.planning_names})
+
+    @cached_property
+    def execution_fields(self):
+        from .llm_planner import _execution_fields
+        from agent.schemas.orchestration import freeze_json_mapping
+        return freeze_json_mapping({name: _execution_fields(self.get(name)) for name in self.planning_names},
+                                   'wire-v3 metadata')
+
+    @cached_property
+    def execution_fingerprint(self):
+        from agent.schemas.orchestration import _serialize
+        from .planning_scope import fingerprint
+        return fingerprint(_serialize(self.execution_fields))
 
     def __init__(self, specs: tuple[ToolSpec, ...]) -> None:
         if not isinstance(specs, tuple):
@@ -1289,7 +1400,6 @@ class ToolRegistry:
                            or 'output_dir' not in by_name[name].required_arguments
                            for name in spec.annotation_children)):
                 raise ValueError('Annotation requires registered non-coordinator children with managed outputs.')
-        _validate_semantic_registry(specs)
         object.__setattr__(
             self, "_specs", MappingProxyType({spec.name: spec for spec in specs})
         )
@@ -1340,6 +1450,15 @@ class ToolRegistry:
             if argument_spec is None:  # pragma: no cover - checked above
                 raise ToolArgumentError(f"Unknown argument {argument_name!r}.")
             from agent.schemas.prior_output import PriorOutputRef
+            if spec.semantic_planning and argument_name in spec.ordered_arguments:
+                port = spec.ordered_arguments[argument_name]
+                if not isinstance(value, (tuple, list)) or len(value) < port.minimum_items:
+                    raise ToolArgumentError(f"{port.name} requires at least {port.minimum_items} inputs.")
+                for item in value:
+                    argument_spec.validate(argument_name, item)
+                continue
+            if isinstance(value, (list,tuple)) and any(isinstance(v, (PriorOutputRef, StepOutputRef)) for v in value):
+                raise ToolArgumentError("Nested references require an ordered operand.")
             if isinstance(value, PriorOutputRef):
                 semantic = spec.semantic_planning
                 allowed = semantic is not None and any(
@@ -1354,6 +1473,13 @@ class ToolRegistry:
                 ArgumentSpec.validate(argument_spec, argument_name, value)
             else:
                 argument_spec.validate(argument_name, value)
+        # function_name has already passed the registered ArgumentSpec choices.
+        # A keyword is scoped to that function, not to the union of the package.
+        function = arguments.get('function_name')
+        if spec.native_functions and isinstance(function, str) and isinstance(arguments.get('kwargs'), Mapping):
+            unexpected = set(arguments['kwargs']) - set(spec.native_functions.functions[function])
+            if unexpected:
+                raise ToolArgumentError(f'Unknown keyword for {name}.{function}: {sorted(unexpected)}')
         return MappingProxyType(dict(arguments))
 
     def validate_result(self, name: str, result: object) -> None:
@@ -1835,7 +1961,6 @@ def _planning_argument(
     provenance: PlanningProvenanceRole | None = None,
     conditional_note: str | None = None,
     minimum: int | float | None = None,
-    clarification_terms: tuple[str, ...] = (),
 ) -> ArgumentSpec:
     return ArgumentSpec(
         accepted_types,
@@ -1843,7 +1968,6 @@ def _planning_argument(
         minimum=minimum,
         planning=ArgumentPlanningSemantics(
             description=description,
-            clarification_terms=clarification_terms,
             source_eligibility=source,
             accepted_artifact_kinds=artifacts,
             scientific_parameter=scientific_parameter,
@@ -1884,9 +2008,8 @@ def _tool_planning(
     role: PlanningToolRole,
     description: str,
     *conditional_notes: str,
-    capability_ids: tuple[str, ...] = (),
 ) -> ToolPlanningSemantics:
-    return ToolPlanningSemantics(role, description, tuple(conditional_notes), capability_ids)
+    return ToolPlanningSemantics(role, description, tuple(conditional_notes))
 
 
 def _semantic_member(name: str, field_name: str | None = None) -> SemanticPortMember:
@@ -1928,16 +2051,18 @@ def _semantic_argument_port(
     )
 
 
+@cache
 def build_default_tool_registry() -> ToolRegistry:
-    """Build the fixed Milestone 3 allowlist from public scientific APIs."""
-
+    """Share fixed capability definitions. Installed APIs and request offers stay live."""
 
     path_types = (str, Path)
     direct = PlanningSourceEligibility.REQUEST_INPUT_ONLY
     composable = PlanningSourceEligibility.REQUEST_INPUT_OR_UPSTREAM_RESULT
     branch = PlanningProvenanceRole.BRANCH_PRESERVING
     inspect_spec = ToolSpec(
-        source_encodings={'dataset': ('h5ad',)}, source_input_types={'dataset': ('h5ad',)}, source_request_aliases={'dataset':'input_path'},
+        source_input_types={'dataset': ('h5ad',)}, additional_products={key: key for key in (
+            'density', 'n_cells', 'n_features', 'nnz', 'obs_columns', 'obs_names_sample',
+            'var_columns', 'var_names_sample', 'x_dtype', 'x_is_sparse', 'x_storage_type')},
         name="inspect_scATAC",
         scientific_contract=inspection_scientific_contract,
         function=inspect_scATAC,
@@ -1981,23 +2106,22 @@ def build_default_tool_registry() -> ToolRegistry:
         planning=_tool_planning(
             PlanningToolRole.INSPECTION,
             "Explore one AnnData dataset, including stored slots, actual low-cardinality labels and counts, missingness, unique counts and numerical metadata summaries. Supports compact embeddings without X.",
-            capability_ids=('processed_inspection',),
         ),
         semantic_planning=SemanticToolSpec(
             consumer_ports=(
                 SemanticConsumerPortSpec(
                     "dataset",
                     (_semantic_member("dataset", "path"),),
-                    True,
+                    True, primary_selector="input_path",
                     accepted_upstream_types=(
                         "raw_scatac_dataset.v1", "scatac_matrix_h5ad.v1", "hierarchical_annotation_h5ad.v1", "native_matrix_h5ad.v1", "cell_embedding_h5ad.v1"
                     ),
                     request_sources=(
-                        _semantic_request('source_path', _semantic_request_member('dataset', 'source_path')),
                         _semantic_request(
                             "input_path",
                             _semantic_request_member("dataset", "input_path"),
                         ),
+                        _semantic_request('source_path', _semantic_request_member('dataset', 'source_path')),
                         _semantic_request(
                             "reference_input_path",
                             _semantic_request_member(
@@ -2026,7 +2150,7 @@ def build_default_tool_registry() -> ToolRegistry:
     evaluation_spec = ToolSpec(
         scientific_contract=evaluation_owner.scientific_contract,
         preparation_owner=evaluation_owner.prepare_operation,
-        source_encodings={'analysis': ('h5ad',), 'ground_truth_dataset': ('h5ad',)}, source_input_types={'analysis': ('h5ad',), 'ground_truth_dataset': ('h5ad',)},
+        source_input_types={'analysis': ('h5ad',), 'ground_truth_dataset': ('h5ad',)},
         name="evaluate_cell_clustering",
         function=evaluate_cell_clustering,
         required_arguments={
@@ -2121,20 +2245,13 @@ def build_default_tool_registry() -> ToolRegistry:
             "Evaluate already-fixed clusters against ordered ground-truth labels.",
             "Keep both operands fixed. A prior search that used the number of reference categories "
             "conditions the interpretation of the agreement scores.",
-            capability_ids=('embedding_analysis',),
         ),
         semantic_planning=SemanticToolSpec(
             consumer_ports=(
-                SemanticConsumerPortSpec(
+                SemanticConsumerPortSpec.supplied(
                     "analysis",
                     (_semantic_member("analysis", "analysis_path"),),
                     True,
-                    request_sources=(
-                        _semantic_request(
-                            "analysis_path",
-                            _semantic_request_member("analysis", "analysis_path"),
-                        ),
-                    ),
                     accepted_upstream_types=(
                         "native_matrix_h5ad.v1",
                         "raw_scatac_dataset.v1",
@@ -2178,7 +2295,7 @@ def build_default_tool_registry() -> ToolRegistry:
     )
     label_transfer_spec = ToolSpec(
         scientific_contract=transfer_owner.scientific_contract,
-        source_encodings={'reference_dataset': ('h5ad',), 'query_dataset': ('h5ad',)}, source_input_types={'reference_dataset': ('h5ad',), 'query_dataset': ('h5ad',)},
+        source_input_types={'reference_dataset': ('h5ad',), 'query_dataset': ('h5ad',)},
         name="transfer_cell_labels",
         function=transfer_cell_labels,
         required_arguments={
@@ -2356,7 +2473,6 @@ def build_default_tool_registry() -> ToolRegistry:
             "species, and checkpoint provenance; branch order is irrelevant.",
             "Reference and query species must match and checkpoint paths must resolve "
             "to the same checkpoint.",
-            capability_ids=('reference_annotation',),
         ),
         semantic_planning=SemanticToolSpec(
             consumer_ports=(
@@ -2480,7 +2596,7 @@ def build_default_tool_registry() -> ToolRegistry:
     feature_space_spec = ToolSpec(
         scientific_contract=feature_owner.feature_space_contract,
         preparation_owner=feature_owner.prepare_feature_space,
-        source_encodings={'input_path': ('h5ad',)}, source_input_types={'input_path': ('h5ad',)},
+        source_input_types={'input_path': ('h5ad',)},
         name="validate_scATAC_feature_space",
         function=validate_scATAC_feature_space,
         required_arguments={
@@ -2643,12 +2759,10 @@ def build_default_tool_registry() -> ToolRegistry:
             "Species and assembly are retained declarations; count aggregation does not qualify genome-reference compatibility.",
             "Only fragment_counts, insertion_counts, or binary_accessibility are "
             "eligible for replicate pseudobulk.",
-            capability_ids=('differential_accessibility',),
         ),
         semantic_planning=SemanticToolSpec(
             consumer_ports=tuple(
-                (SemanticConsumerPortSpec('input_path',(_semantic_member('dataset','input_path'),),True,
-                    request_sources=(_semantic_request('input_path',_semantic_request_member('dataset','input_path')),),
+                (SemanticConsumerPortSpec.supplied('input_path',(_semantic_member('dataset','input_path'),),True,
                     accepted_upstream_types=('scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1','native_matrix_h5ad.v1')) if argument=='input_path'
                  else _semantic_argument_port(argument, required=required))
                 for argument, required in (
@@ -2784,7 +2898,6 @@ def build_default_tool_registry() -> ToolRegistry:
             PlanningToolRole.OPERATION,
             "Build replicate-aware sparse SUM pseudobulks from a verified feature space.",
             "group_annotation_path is used only with group_source verified_annotation.",
-            capability_ids=('differential_accessibility',),
         ),
         semantic_planning=SemanticToolSpec(
             consumer_ports=(
@@ -2794,7 +2907,7 @@ def build_default_tool_registry() -> ToolRegistry:
                     True,
                     accepted_upstream_types=("validated_feature_space.v1",),
                 ),
-                SemanticConsumerPortSpec(
+                SemanticConsumerPortSpec.supplied(
                     "group_annotation",
                     (
                         _semantic_member(
@@ -2802,14 +2915,6 @@ def build_default_tool_registry() -> ToolRegistry:
                         ),
                     ),
                     False,
-                    request_sources=(
-                        _semantic_request(
-                            "group_annotation_path",
-                            _semantic_request_member(
-                                "annotation", "group_annotation_path"
-                            ),
-                        ),
-                    ),
                     accepted_upstream_types=("cell_annotation.v1",),
                 ),
                 *(
@@ -2963,22 +3068,13 @@ def build_default_tool_registry() -> ToolRegistry:
             "under condition_key for the selected group.",
             "A paired design requires compatible paired-replicate structure in the "
             "pseudobulk artifact.",
-            capability_ids=('differential_accessibility',),
         ),
         semantic_planning=SemanticToolSpec(
             consumer_ports=(
-                SemanticConsumerPortSpec(
+                SemanticConsumerPortSpec.supplied(
                     "pseudobulk",
                     (_semantic_member("artifact", "pseudobulk_path"),),
                     True,
-                    request_sources=(
-                        _semantic_request(
-                            "pseudobulk_path",
-                            _semantic_request_member(
-                                "artifact", "pseudobulk_path"
-                            ),
-                        ),
-                    ),
                     accepted_upstream_types=("replicate_pseudobulk.v1",),
                 ),
                 *(
@@ -3097,27 +3193,9 @@ __all__ = [
 
 def scientific_products(tool, arguments=None):
     """Project scientific ports and other deliveries, narrowing conditional outputs at preparation."""
-    outputs = {}
-    fields = tool.result_contract.required_fields
-    for port in tool.semantic_planning.producer_ports:
-        field = port.publication_output_field or next((m.field_name for m in port.members
-            if m.field_name in fields and not m.field_name.endswith('_sha256')), None)
-        if field:
-            outputs[port.name] = field
-    if tool.planning and tool.planning.role is PlanningToolRole.INSPECTION:
-        for field in fields:
-            if field not in outputs.values() and not field.endswith('_sha256') and field != 'record_limit':
-                outputs[field.removesuffix('_path')] = field
-    for field, info in tool.result_contract.planning_fields.items():
-        if (info.downstream_bindable and field.endswith('_path') and field != 'manifest_path'
-                and field not in outputs.values()):
-            outputs.setdefault(field.removesuffix('_path'), field)
-    delivery = tool.scientific_delivery
-    if delivery and delivery.complete_output:
-        field, _ = delivery.complete_output
-        if field not in outputs.values():
-            outputs['complete'] = field
-    available = tool.native_functions and tool.native_functions.output_available
-    if arguments is not None and available:
-        return {name: key for name, key in outputs.items() if available(arguments, key)}
-    return outputs
+    if arguments is not None and tool.native_functions and tool.native_functions.output_available:
+        ports = {p.name for p in tool.available_ports(arguments)}
+        conditional = {p.name for p in tool.semantic_planning.producer_ports}
+        return {name: key for name, key in tool.products.items()
+                if (name in ports if name in conditional else tool.publishes(arguments, (key,)))}
+    return dict(tool.products)

@@ -127,9 +127,16 @@ def test_invalid_selection_fails_before_planner(app,monkeypatch,bad):
     if bad=='stale': accepted(app,'inspect_scATAC',name='newer')
     if bad=='evidence': path.write_text('{}')
     if bad=='catalog':
-        from agent.application import scientific_guidance
-        original=scientific_guidance.catalog
-        monkeypatch.setattr(scientific_guidance,'catalog',lambda registry: original(registry) | dict(changed=True))
+        from dataclasses import replace
+        from agent.orchestration import ToolRegistry
+
+        previous = app.registry
+        tool = previous.get('inspect_scATAC')
+        changed = replace(tool, planning=replace(tool.planning, description='Updated inspection capability.'))
+        registry = ToolRegistry(tuple(changed if name == 'inspect_scATAC' else previous.get(name)
+                                      for name in previous.names()))
+        assert registry.catalog_digest != previous.catalog_digest
+        app = ResearchAgentApplication(app.workspace_root, registry=registry)
     before=app.sessions.load('session'); runs=set(app.run_store.root.glob('*.json'))
     app=no_planning(app,monkeypatch)
     model=Selection(cid,'Run option 1.')

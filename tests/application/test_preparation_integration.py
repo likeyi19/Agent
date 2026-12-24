@@ -699,21 +699,25 @@ def test_replace_answered_operation_with_real_inspection(tmp_path, source, reuse
         if 'previous_plan' not in task:
             reply = json.loads(original(**kwargs))
             if source == 'function':
-                name, = [k for k in prompt['catalog']['request_inputs'] if k.endswith('function_name')]
                 step, = [s for s in reply['decision']['steps']
                          if any(arg['source'].get('choice') == 'pp.scale' for arg in s['sources'])]
                 method, = [arg for arg in step['sources'] if arg['target'] == 'function_name']
-                method['source'] = dict(kind='input', input=name)
+                offer, = prompt['catalog']['tools'][step['tool']]['parameters']['function_name']['supplied']
+                assert offer['input'] == 'pp.scale'
+                method['source'] = dict(kind='input', input=offer['input'])
             return json.dumps(reply)
         assert not task.get('parameter_overrides') and not task.get('requested_parameters')
         assert task.get('requested_implementation') == ('run_scanpy' if source == 'implementation' and not cancel else None)
         assert not task.get('prepared_parameter_values')
         assert request in prompt['user_request'] and amendment in prompt['user_request']
         scale, = [s for s in task['previous_plan']['operations']
-                  if any(arg.get('choice') == 'pp.scale' or arg.get('input_name','').endswith('function_name')
+                  if any(arg.get('choice') == 'pp.scale' or arg.get('input_name') == 'pp.scale'
                          for arg in s['sources'])]
+        if 'inspect_scATAC' not in prompt['products']:
+            return json.dumps(dict(schema_version=4, decision=dict(kind='inspect_capabilities',
+                requests=[dict(tool='inspect_scATAC', function=None)])))
         assert 'n_cells' in prompt['products']['inspect_scATAC']['choices']
-        assert 'input_path' in prompt['catalog']['request_inputs']
+        assert dict(input='input_path') in prompt['catalog']['tools']['inspect_scATAC']['inputs']['dataset']['supplied']
         step = dict(step_id=scale['step_id'] if reuse_id else 'inspect', tool='inspect_scATAC',
                     sources=[dict(target='dataset', source=dict(kind='input', input='input_path'))],
                     control_dependencies=[])
@@ -789,6 +793,9 @@ def test_replan_only_withdraws_selected_requirements(tmp_path, cancel_log):
                       sources=[dataset, dict(target='function_name', source=dict(kind='registered_choice',
                                                                                 choice=method['choice']))]),
                  dict(step_id='inspect', tool='inspect_scATAC', control_dependencies=[], sources=[dataset])]
+        if 'inspect_scATAC' not in prompt['products']:
+            return json.dumps(dict(schema_version=4, decision=dict(kind='inspect_capabilities',
+                requests=[dict(tool='inspect_scATAC', function=None)])))
         assert 'n_cells' in prompt['products']['inspect_scATAC']['choices']
         products = [*task['previous_plan']['products'],
                     dict(step_id='inspect', product='n_cells', name='Cell count', use=[])]

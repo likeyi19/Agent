@@ -63,10 +63,7 @@ def _reference(path, sha, *, neutral=False):
 
 
 def _load(kind, path, sha):
-    with path.open('rb') as stream:
-        raw = stream.read(v2.MAX_BYTES + 1)
-    if len(raw) > v2.MAX_BYTES:
-        raise AuthorityError('Scientific manifest exceeds its resource bound.')
+    raw = path.read_bytes()
     actual = hashlib.sha256(raw).hexdigest()
     if sha is not None and actual != sha:
         raise AuthorityError('Manifest differs from the requested artifact identity.')
@@ -138,10 +135,7 @@ def describe(kind, path, sha, context):
                 raise AuthorityError('Incompatible producer science profile.')
         # Source differences are handled only by the reviewed producer adapter.
         record_path = Path(value['libraries'][0]['provenance']['producer_record']['path'])
-        with record_path.open('rb') as stream:
-            raw_record = stream.read(v2.MAX_BYTES + 1)
-        if len(raw_record) > v2.MAX_BYTES:
-            raise AuthorityError('Producer record exceeds its resource bound.')
+        raw_record = record_path.read_bytes()
         record = json.loads(raw_record, object_pairs_hook=v2._pairs)
         if producer_kind == 'fastq_fragment_production':
             from .scatac_library_context import load_scatac_library_processing_context

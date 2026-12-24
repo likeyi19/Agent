@@ -43,6 +43,11 @@ class CompletionModel(ScriptedModel):
             assert all(t['completion_role'] == 'created_by_this_run' for t in payload['evidence']['targets'])
             assert payload['evidence']['task_context']['researcher_request']['text'] == payload['question']
             self.evidence = payload['evidence']
+            for target in self.evidence['targets']:
+                assert 'accepted_step_sha256' not in target['identity']
+                assert 'evidence_sha256' not in target['execution']
+                assert 'verification_checks' not in target['execution']
+            assert all('handle' not in row for row in self.evidence['delivery'].get('exports', ()))
             if self.failure == 'provider':
                 raise RuntimeError('Private provider failure')
             cells = next(c for c in payload['evidence']['claims'] if c['field'] == 'n_cells')
@@ -240,7 +245,7 @@ def test_optional_figure_descriptions_do_not_displace_selected_scientific_facts(
     monkeypatch.setattr(dialogue_evidence,'figure_inventory',oversized_inventory)
     view=submit(facade,source)
     assert view.response.scientific['availability']=='generated' and 'two cells' in view.response.text
-    assert any('Optional figure or download descriptions were omitted' in value
+    assert not any('Optional figure or download descriptions were omitted' in value
         for value in view.response.scientific['limitations'])
     assert calls==['inspect_scATAC'] and models[0].phases.count('dialogue_schema_version')==1
 
@@ -544,8 +549,6 @@ def test_public_provenance_projects_only_known_source_fields():
 
 @pytest.mark.parametrize('explain,limit', [(False, 8), (True, 8), (False, 1), (True, 1)])
 def test_precise_comparison_completes_with_existing_readers_and_same_figure_facts(tmp_path, monkeypatch, explain, limit):
-    from agent.application import scientific_dialogue as sd
-    monkeypatch.setattr(sd,'PREFERRED_CONTEXT_BYTES',1)
     facade, coords, _, old, calls, models = overlay_service(tmp_path, monkeypatch,
         compare=True, explain=explain, limit=limit)
     original = coords.read_bytes()

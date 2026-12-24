@@ -35,11 +35,9 @@ def test_catalog_retires_agent_implementations_and_retains_native_methods():
     assert {'run_signac', 'run_macs3', 'call_scATAC_peaks', 'run_chromvar', 'compute_motif_accessibility',
             'run_motifmatchr', 'run_cicero', 'run_cicero_cds', 'run_archr', 'run_monalisa', 'run_chromap'} <= set(registry.names())
 
-    from agent.orchestration.semantic_compiler import build_semantic_compiler_contract
-    contract = build_semantic_compiler_contract(registry)
     for consumer in ('annotate_scATAC_cell_types', 'call_scATAC_peaks', 'evaluate_cell_clustering'):
-        assert any(r.producer_tool_name == 'run_snapatac2' and r.consumer_tool_name == consumer
-                   for r in contract.step_output_channels)
+        assert any(p.accepts_output(o) for p in registry.get(consumer).input_ports.values()
+                   for o in registry.get('run_snapatac2').semantic_planning.producer_ports)
 
 
 class Model:
@@ -267,7 +265,7 @@ class DependencyModel:
                     if steps else dict(kind='input', input='input_path'))]
             if parameters:
                 sources.append(dict(target='kwargs', source=dict(kind='input',
-                    input='run_' + package + '__' + function.replace('.', '_') + '__kwargs')))
+                    input=function)))
             steps.append(dict(step_id=step, tool='run_' + package, sources=sources, control_dependencies=[]))
         return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps)))
 

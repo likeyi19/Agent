@@ -37,11 +37,8 @@ def operation_sources(step_id, operations, registry=None, *, lineage=False):
         fields = None
         if lineage:
             semantic = tool.semantic_planning
-            producers = [p for p in semantic.producer_ports
+            producers = [p for p in tool.available_ports(op.arguments)
                          if output_key is None or any(m.field_name == output_key for m in p.members)]
-            catalog = tool.native_functions
-            if catalog is not None and catalog.output_available is not None:
-                producers = [p for p in producers if all(catalog.output_available(op.arguments, m.field_name) for m in p.members)]
             ports = {p.lineage_from_port for p in producers if p.lineage_from_port is not None}
             if not ports and output_key is None:
                 physical = [p for p in semantic.consumer_ports if p.name in tool.source_input_types

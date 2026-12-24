@@ -43,8 +43,8 @@ def metadata(name, command):
         boolean = isinstance(action, (argparse._StoreTrueAction, argparse._StoreFalseAction))
         kind = 'boolean' if boolean else 'list' if action.nargs in ('+', '*') or isinstance(action.nargs, int) else 'integer' if action.type is int else 'number' if action.type is float else 'string'
         parameters.append(dict(name=action.dest, kind=kind, annotation='', parameter_kind='POSITIONAL_OR_KEYWORD',
-            required=action.required, default_known=known, default=default if known else None,
-            default_label=str(default) if known else 'Native default', choices=list(action.choices) if action.choices else [],
+            required=action.required, default_known=known and not action.required, default=default if known and not action.required else None,
+            default_label='Required' if action.required else str(default) if known else 'Native default', choices=list(action.choices) if action.choices else [],
             options=action.option_strings, help=action.help,
             input_kind='file' if action.dest in ('ifile','tfile','cfile','t1','c1','t2','c2','input_file','a','b') else None))
     return dict(name=name, signature=command.format_usage().strip(), parameters=parameters,
@@ -62,7 +62,7 @@ def main():
         exe=sys.argv[2]; selected=(sys.argv[3] or None) if len(sys.argv)>3 else None
         found=subcommands(exe)
         encoded=json.dumps(dict(package='bedtools' if Path(exe).name == 'bedtools' else 'MACS3', version=version(exe),
-            functions=[metadata(k,v) if selected else dict(name=k) for k,v in found.items() if selected is None or k==selected]))
+            functions=[metadata(k,v) if selected else dict(name=k) for k,v in found.items() if selected in (None,'*') or k==selected]))
         if len(sys.argv)>4: Path(sys.argv[4]).write_text(encoded)
         else: print(encoded)
         return

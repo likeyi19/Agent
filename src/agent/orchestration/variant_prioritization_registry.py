@@ -71,7 +71,7 @@ def _tool_spec(owner):
             'genes_sha256': _planning_result('Exact candidate gene membership table checksum.', bindable=True),
         }),
         planning=_tool_planning(PlanningToolRole.OPERATION, description,
-            'Bind accepted scores_path and scores_sha256. For two results, bind the comparison_scores port or '
+            'Select the accepted scores. For two results, bind the comparison_scores port or '
             'set comparison_mode to pair to request a second accepted result. Existing results supply directional LoA and '
             'exact reference populations. Use all recorded populations independently unless the researcher chooses a subset. '
             'No extra mutation model call is needed for accepted scores.',
@@ -79,12 +79,11 @@ def _tool_spec(owner):
              'mutation–cCRE rows as background. Compare candidate memberships separately from mutation-level Fisher tests.'
              if owner.is_enrichment else
              'Select nearest gene assignment for candidate gene analysis. Directional LoA uses the inclusive native 97.5th percentile '
-             'by default. Each publication retains the evaluated variants and model and population controls.'),
-            capability_ids=(owner.KIND,)),
+             'by default. Each publication retains the evaluated variants and model and population controls.')),
         semantic_planning=SemanticToolSpec(consumer_ports=(*ports, *(scalar(key, required=key in required)
             for key in (*required, *options) if key not in operands)),
             producer_ports=(
-                Producer('analysis', owner.CONTRACT, (member('path', 'manifest_path'), member('sha256', 'manifest_sha256'))),
+                Producer('analysis', owner.CONTRACT, (member('path', 'manifest_path'), member('sha256', 'manifest_sha256')), companion='candidate_genes'),
                 Producer('candidate_genes', 'variant_candidate_genes.v1', (member('path', 'genes_path'),),
                          accepted_file_sha256_field='genes_sha256'),
             )),

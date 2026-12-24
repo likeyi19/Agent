@@ -65,7 +65,6 @@ def identity(value):
 
 def validate(value):
     v2.shape(value, FIELDS)
-    if len(canonical(value)) > qc.MAX_MANIFEST: fail('SELECTION_MANIFEST_LIMIT')
     if (value['artifact_type'] != ARTIFACT or type(value['schema_version']) is not int
         or value['schema_version'] != 1 or value['contract_version'] != CONTRACT or value['policy'] != POLICY
         or value['selection_profile'] != PROFILE or value['selection_profile_sha256'] != PROFILE_SHA256
@@ -76,7 +75,7 @@ def validate(value):
     validate_lineage(value['qc_lineage'])
     for key in ('qc_identity_sha256', 'ordered_selected_sha256', 'identity_sha256'): v2.sha(value[key])
     for key in ('row_count', 'selected_count', 'rejected_count', 'cell_call_not_assessed_count'):
-        if type(value[key]) is not int or not 0 <= value[key] <= qc.MAX_BARCODES: fail('SELECTION_SUMMARY_INVALID')
+        if type(value[key]) is not int or value[key] < 0: fail('SELECTION_SUMMARY_INVALID')
     n = value['row_count']; selected = value['selected_count']
     if (n < 1 or selected+value['rejected_count'] != n or value['cell_call_not_assessed_count'] != n
         or value['readiness'] != ('selected_candidates_available' if selected else 'no_selected_cells')):
@@ -86,7 +85,7 @@ def validate(value):
         if type(count) is not int or not 0 <= count <= value['rejected_count']: fail('SELECTION_SUMMARY_INVALID')
     for key, name in (('decisions','decisions.tsv.gz'), ('selected','selected.tsv.gz')):
         resource=value[key];v2.shape(resource, ('path','sha256','size_bytes'));v2.sha(resource['sha256'])
-        if resource['path'] != name or type(resource['size_bytes']) is not int or not 0 < resource['size_bytes'] <= qc.MAX_SIDECAR:
+        if resource['path'] != name or type(resource['size_bytes']) is not int or resource['size_bytes'] <= 0:
             fail('SELECTION_RESOURCE_INVALID')
     if value['identity_sha256'] != identity(value): fail('SELECTION_IDENTITY_MISMATCH')
     return value
@@ -97,7 +96,7 @@ class CellSelectionManifest:
     canonical_bytes: bytes
 
     def __post_init__(self):
-        if type(self.canonical_bytes) is not bytes or len(self.canonical_bytes)>qc.MAX_MANIFEST: fail('SELECTION_MANIFEST_LIMIT')
+        if type(self.canonical_bytes) is not bytes: fail('SELECTION_MANIFEST_INVALID')
         value=json.loads(self.canonical_bytes, object_pairs_hook=v2._pairs, parse_constant=lambda _:fail('SELECTION_MANIFEST_INVALID'))
         if canonical(validate(value)) != self.canonical_bytes: fail('SELECTION_MANIFEST_INVALID')
 
@@ -106,13 +105,13 @@ class CellSelectionManifest:
 
 def load_manifest(path, expected_sha256):
     v2.absolute_path(str(path));v2.sha(expected_sha256)
-    with open(path,'rb') as f: raw=f.read(qc.MAX_MANIFEST+1)
+    with open(path,'rb') as f: raw=f.read()
     if hashlib.sha256(raw).hexdigest()!=expected_sha256: fail('SELECTION_MANIFEST_MISMATCH')
     return CellSelectionManifest(raw)
 
 
 def qc_rows(path, value):
-    rows=qc.gzip_lines(Path(path).parent/value['table']['path'],qc.MAX_BARCODES+1)
+    rows=qc.gzip_lines(Path(path).parent/value['table']['path'],value['row_count']+1)
     if next(rows,None)!=qc.HEADER: fail('SELECTION_QC_ROW_INVALID')
     previous=None;order=hashlib.sha256(qc.ORDER_DOMAIN);n=0
     for n,line in enumerate(rows,1):

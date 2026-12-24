@@ -143,9 +143,8 @@ def test_missing_file_upload_retains_exact_intent_and_selects_one_result_for_bot
     run = case.facade._application.run_store.load(outcome.run_id)
     assert run.request.prompt == OBJECTIVE and not run.steps
     planning_prompt, = (call for call in case.calls if 'semantic_prompt_version' in call)
-    assert 'input_path' in planning_prompt['catalog']['request_inputs']
-    assert any('earlier absence does not override a currently offered input' in instruction
-               for instruction in planning_prompt['instructions'])
+    offers = planning_prompt['catalog']['tools']['run_snapatac2']['inputs']['dataset']['supplied']
+    assert dict(input='input_path') in offers
     assert not any('output_selection_schema_version' in c for c in case.calls)
     assert 'dataset' in planning_prompt['products']['run_snapatac2']['choices']
     assert case.coords.read_bytes() == accepted_bytes and not case.scientific_calls

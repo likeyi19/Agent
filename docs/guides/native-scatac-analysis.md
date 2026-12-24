@@ -144,8 +144,8 @@ source identity and completion; current native readers serve evidence and downlo
 
 ## Bounded ASW clustering parameter selection
 
-After the LLM selects a native method, AI Research automatically evaluates an
-omitted eligible parameter inside the existing isolated native execution:
+AI Research evaluates candidates when ASW is selected. Ordinary omitted
+settings use native defaults. The isolated implementation owns the scan.
 
 | Native functions | Parameter | Candidates |
 | --- | --- | --- |
@@ -176,9 +176,9 @@ No PCA, Spectral, EpiZoo, KNN or UMAP calculation is repeated by the scan.
 
 One cluster, invalid label counts, or unassigned labels in the fixed sample
 yield undefined scores, never invented numbers. Missing evidence and unsupported
-method variants are recorded separately from undefined scores. An implicit
-selection can retain an applicable native default; an explicit ASW request does
-not silently run the default. For epiScanpy kmeans/hc, unavailable ASW with no count/default leaves
+method variants are recorded separately from undefined scores. An explicit
+ASW request cannot silently fall back to the default. For epiScanpy kmeans/hc,
+unavailable ASW with no count or default leaves
 the attempted Run failed and retains its candidate diagnostics. The Interaction
 then asks for function-scoped `kwargs.num_clusters` through the existing parameter
 question. Its explicit answer runs the same prepared task with that count, without

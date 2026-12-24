@@ -4,6 +4,8 @@ No FASTQ parser, barcode algorithm, fragment canonicalizer or scientific replay.
 Source roles and lane grouping are supplied by the user/Planner, never filenames.
 """
 import os
+import re
+from functools import cache
 from pathlib import Path
 import shutil
 import tempfile
@@ -75,6 +77,49 @@ def publication_files(value):
     return ('reference.chromap' if value['arguments']['function_name'] == 'index' else 'fragments.bed', 'metadata.json', 'native-receipt.json')
 
 
+@cache
+def _options(executable):
+    """Read the configured CLI's own descriptions, argument forms and preset notes."""
+    with tempfile.TemporaryDirectory(prefix='agent-chromap-help-') as temp:
+        log = Path(temp) / 'options.txt'
+        if run([executable, '--help'], log, environment=r_environment(), timeout=30):
+            raise NativeInvocationError('Native Chromap --help failed')
+        text = log.read_text()
+    options = {}
+    for block in re.split(r'\n(?=  (?:-\w, |    )--| [A-Z])', text):
+        match = re.search(r'--([\w-]+)(?: (INT\[,INT\]|INT|FLT|STR))?\s+(.*)', block, re.S)
+        if not match:
+            continue
+        key, form, help_text = match.groups()
+        options[key] = dict(description=' '.join(help_text.split()))
+        if key == 'preset':
+            presets = re.findall(r'^\s+(\w+):', help_text, re.M)
+            if presets:
+                options[key]['choices'] = presets
+        if form:
+            options[key]['types'] = {'INT':['int'], 'FLT':['float'], 'STR':['str'], 'INT[,INT]':['int','str']}[form]
+    return options
+
+
+def parameter_metadata(function):
+    executable = os.environ.get('AGENT_CHROMAP_BIN')
+    # The environment can supply a binary even for an offline catalog, where
+    # the operator has not configured a native process budget.
+    options = _options(executable) if executable and os.environ.get('AGENT_NATIVE_MEMORY_BYTES') else {}
+    result = {}
+    for name in FUNCTIONS[function]:
+        info = dict(required=False, nullable=False,
+                    native_default='CLI or selected preset' if function == 'map' else 'CLI')
+        if name in options:
+            info.update(options[name])
+        else:
+            info['signature_unavailable'] = True
+        if name in SWITCHES:
+            info.update(types=['bool'], choices=[True])
+        result[name] = info
+    return result
+
+
 def cli_arguments(kwargs):
     """Represent the native presence-only switches without silently dropping values."""
     command=[]
@@ -101,9 +146,6 @@ verify_publication, verify_result, recover = publication.verify_publication, pub
 def execute(values, execution_identity=None):
     args = arguments(values); kw = native_kwargs(FUNCTIONS, args)
     options=cli_arguments(kw)
-    for key in ('num-threads',):
-        if type(kw.get(key)) in (int, float) and kw[key] > 32:
-            raise ValueError('Chromap threads exceed the execution bound 32')
     # Every external file is a separately captured port, never a CLI expression.
     required = tuple(PORTS[port] for port in ('reference', *scientific_contract(args).parameters.get('required_ports', ())))
     if any(not args.get(key) for key in required):

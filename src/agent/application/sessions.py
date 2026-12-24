@@ -165,7 +165,7 @@ class AnalysisSessions:
         import json
         from .interactive_schemas import PresentedResponse
         from .matrix_delivery import _open_matrix_source
-        from .dialogue_evidence import figure_metadata, MAX_EVIDENCE_BYTES
+        from .dialogue_evidence import figure_metadata
         from agent.report.visualization import (_reject_duplicate_keys, _reject_constant,
             ANALYSIS_VISUALIZATION_ARTIFACT_TYPE, ANALYSIS_VISUALIZATION_MANIFEST_FILENAME)
         state = self.load(session_id)
@@ -183,9 +183,9 @@ class AnalysisSessions:
         bundle = root / 'analysis_visualizations'
         manifest_path = bundle / ANALYSIS_VISUALIZATION_MANIFEST_FILENAME
         with _open_matrix_source(manifest_path, root) as stream:
-            raw = stream.read(MAX_EVIDENCE_BYTES + 1)
+            raw = stream.read()
         manifest_sha256 = hashlib.sha256(raw).hexdigest()
-        if len(raw) > MAX_EVIDENCE_BYTES or any(p['manifest_sha256'] != manifest_sha256 for p in pins):
+        if any(p['manifest_sha256'] != manifest_sha256 for p in pins):
             raise SessionError('Changed presentation manifest.')
         manifest = json.loads(raw, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_constant)
         publisher = dict(kind='interaction', session_id=session_id, turn_id=turn_id)
@@ -212,8 +212,8 @@ class AnalysisSessions:
                 raise SessionError('Invalid presentation figure location.')
             path = bundle / relative
             with _open_matrix_source(path, root) as stream:
-                data = stream.read(16 * 1024 * 1024 + 1)
-            if len(data) > 16 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != pin['png_sha256']:
+                data = stream.read()
+            if hashlib.sha256(data).hexdigest() != pin['png_sha256']:
                 raise SessionError('Changed presentation figure bytes.')
             metadata = figure_metadata(record, manifest_sha256=manifest_sha256, publisher=publisher)
             inventory.append(dict(path=str(path), sha256=pin['png_sha256'], metadata=metadata,

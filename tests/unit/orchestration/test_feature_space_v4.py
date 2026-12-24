@@ -159,21 +159,13 @@ def test_feature_variants_have_exact_v3_plan_only_parity(guarded_registry, extra
 
 
 def test_feature_schema_exposes_only_reviewed_new_targets(guarded_registry):
-    from schema_expansion import expand_schema
     request = AgentRequest("schema", "Validate.", _feature_inputs({
         **COORDINATES, "layer_key": "counts", "semantics_metadata_key": "matrix_semantics"}))
     schema = build_semantic_wire_v4_schema(guarded_registry, request)
-    for step in expand_schema(schema, schema["$defs"]["step"])["anyOf"]:
-        tool = step["properties"]["tool"]["enum"][0]
-        source_items = step["properties"]["sources"]["items"]
-        variants = source_items.get("anyOf", (source_items,))
-        targets = {target for variant in variants
-                   if "target" in variant["properties"]
-                   for target in variant["properties"]["target"]["enum"]}
-        expected = (set(FEATURE_PARAMETERS) if tool == FEATURE_TOOL else
-            {'feature_chrom_key','feature_start_key','feature_end_key','coordinate_system'}
-            if tool == 'prepare_scatac_regulatory_sequences' else set())
-        assert set(FEATURE_PARAMETERS).intersection(targets) == expected
+    from agent.orchestration.semantic_prompt import capability_details
+    detail = capability_details(guarded_registry, {FEATURE_TOOL: None}, request.inputs)['tools'][FEATURE_TOOL]
+    assert all(detail['parameters'][name]['supplied'] for name in FEATURE_PARAMETERS)
+    assert 'anyOf' not in schema['$defs']['step']
 
 
 @pytest.mark.parametrize("name", FEATURE_PARAMETERS)

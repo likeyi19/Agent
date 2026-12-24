@@ -41,3 +41,16 @@ def test_reader_keeps_closed_barcode_and_input_relationships(change):
     value=asdict(historical_context());value['libraries'][0].update(change)
     with pytest.raises((context.LibraryContextError,ValueError)):
         context.validate_scatac_library_processing_context(value)
+
+
+def test_long_barcode_length_still_agrees_with_whitelist():
+    value = historical_context()
+    library, = value.libraries
+    library = replace(library, declared_barcode_length=1024,
+                      whitelist=replace(library.whitelist, barcode_length=1024))
+    value = replace(value, libraries=(library,))
+    value = replace(value, context_identity_sha256=context._context_digest(value))
+    assert context.validate_scatac_library_processing_context(asdict(value)) == value
+    with pytest.raises(context.LibraryContextError):
+        context.validate_scatac_library_processing_context(
+            replace(value, libraries=(replace(library, declared_barcode_length=1023),)))

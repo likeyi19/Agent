@@ -14,7 +14,6 @@ const STORAGE_KEY = "agent.web.presentation.v1";
 const RECENT_SESSIONS_KEY = "agent.web.recent-sessions.v1";
 const RESOURCE_STORAGE_KEY = "agent.web.selected-resource.v1";
 const MULTI_RESOURCE_STORAGE_KEY = "agent.web.selected-resources.v1";
-const MAX_SELECTED_RESOURCES = 8;
 const POLL_INTERVAL_MS = 2000;
 const TERMINAL_STATES = new Set([
   "answered", "clarification", "navigated", "succeeded", "failed", "cancelled",
@@ -61,7 +60,7 @@ function recentSessions() {
   try {
     const rows = JSON.parse(localStorage.getItem(RECENT_SESSIONS_KEY) || "[]");
     return Array.isArray(rows) ? rows.filter((r) => r && typeof r.id === "string"
-      && r.id.length > 0 && r.id.length <= 256 && typeof r.label === "string").slice(0, 30) : [];
+      && r.id.length > 0 && typeof r.label === "string") : [];
   } catch (_) { return []; }
 }
 
@@ -76,7 +75,7 @@ function rememberSession(view, add) {
     writeRecentSessions(rows.filter((r) => r.id !== view.session_id));
   } else if (view.conversation_title && (previous || add)) {
     const row = {id: view.session_id, label: view.conversation_title};
-    if (add) writeRecentSessions([row, ...rows.filter((r) => r.id !== row.id)].slice(0, 30));
+    if (add) writeRecentSessions([row, ...rows.filter((r) => r.id !== row.id)]);
     else if (previous.label !== row.label) writeRecentSessions(rows.map((r) => r === previous ? row : r));
   }
   renderRecentSessions();
@@ -2136,7 +2135,7 @@ async function restoreAttachments(sessionId) {
       return state.session.turns.slice(cursor + 1).some(turn => (turn.submitted_attachment_ids
         ?? turn.attachments?.map(row => row.resource_id) ?? []).includes(file.resource?.resource_id));
     };
-    if (!state.attachments.length) state.attachments = saved.slice(0, 16).filter((a) => a && typeof a.label === "string")
+    if (!state.attachments.length) state.attachments = saved.filter((a) => a && typeof a.label === "string")
       .filter((a) => !capturedSinceSelection(a)).map((a) => {
         const resource = catalog.choices.find((r) => a.resource && r.resource_id === a.resource.resource_id);
         return { label: resource ? resource.label : a.label, size: resource?.size_bytes ?? a.size, selectedAfter: a.selectedAfter, resource, status: resource ? "uploaded" : "failed",
@@ -2145,7 +2144,7 @@ async function restoreAttachments(sessionId) {
     saveAttachments();
   } catch (error) {
     if (state.attachmentSession === sessionId) {
-      if (!state.attachments.length) state.attachments = saved.slice(0, 16).filter((a) => a && typeof a.label === "string").map((a) => ({
+      if (!state.attachments.length) state.attachments = saved.filter((a) => a && typeof a.label === "string").map((a) => ({
         label: a.label, status: "failed", error: chromeMessage("attachment.unconfirmed") }));
       showError(error);
     }
@@ -2271,7 +2270,7 @@ element("choose-uploads").addEventListener("click", async event => {
 });
 element("uploaded-choices").addEventListener("change", () => {
   const count = element("uploaded-choices").querySelectorAll("input:checked:enabled").length;
-  element("add-uploaded").disabled = !count || count + state.attachments.length > 16;
+  element("add-uploaded").disabled = !count;
 });
 element("add-uploaded").addEventListener("click", () => {
   if (element("choose-uploads").disabled || element("add-uploaded").disabled
@@ -2297,9 +2296,6 @@ element("chat-files").addEventListener("change", () => {
     prepareDeclaredUpload(files[0], type);
     return;
   }
-  if (state.attachments.length + files.length > 16) {
-    showError(new Error(chromeMessage("attachment.tooMany"))); return;
-  }
   if (!files.length) return;
   if (files.some(file => !file.size || (state.uploadMaxBytes && file.size > state.uploadMaxBytes))) {
     showError(new Error(chromeMessage(files.some(file => !file.size) ? "error.uploadRequest" : "error.uploadTooLarge")));
@@ -2321,7 +2317,7 @@ function clearFileSelection() {
 }
 async function uploadDraftFiles() {
   const files = Array.from(element("upload-selection").children, item => item.file);
-  if (!files.length || !state.session || element("attach-chat-files").disabled || state.attachments.length + files.length > 16) return;
+  if (!files.length || !state.session || element("attach-chat-files").disabled) return;
   const question = element("attachment-dialog").sourceQuestion;
   const additions = files.map(file => ({file, label: file.name, size: file.size, status: "selected", uploadId: newTurnId(), sessionId: state.session.session_id}));
   state.attachments.push(...additions);
@@ -2399,9 +2395,8 @@ const UI_CATALOG = {
     "attachment.fastqDefault": "Explizit konfigurierten FASTQ-Kontext verwenden",
     "attachment.fastqHelp": "Beschreiben Sie, wie diese FASTQ-Bibliothek verarbeitet werden soll. Die Anforderungen an Referenz und Barcodes hängen von der Analyse ab.",
     "attachment.fastqLibrary": "FASTQ-Bibliothek",
-    "attachment.fileCountLimit": "Bis zu 16 Dateien pro Nachricht",
     "attachment.fileEncoding": "Dateikodierung",
-    "attachment.fileLimits": "Bis zu 16 Dateien pro Nachricht · {size} pro Datei",
+    "attachment.fileLimits": "{size} pro Datei",
     "attachment.fileRegistered": "{name} · {role} · registriert",
     "attachment.fileSelected": "{file} · ausgewählt. Laden Sie diese Datei hoch, bevor Sie Ihre Anfrage senden.",
     "attachment.fileTypeToRegister": "Zu registrierender Dateityp",
@@ -2432,7 +2427,7 @@ const UI_CATALOG = {
     "attachment.noRetained": "In dieser Sitzung sind keine hochgeladenen Dateien verfügbar.",
     "attachment.noStructuredInputs": "Keine strukturierten Eingaben",
     "attachment.noUploadedInputSelected": "Keine hochgeladene Eingabe ausgewählt",
-    "attachment.orderedInputs": "Wählen Sie die Eingaben der Reihe nach und beschreiben Sie ihre Rollen in der Nachricht. Wählen Sie bis zu 8 H5AD-Dateien oder TSV-Dateien mit der genauen Gruppierung. Die Auswahl startet keine Analyse.",
+    "attachment.orderedInputs": "Wählen Sie die Eingaben der Reihe nach und beschreiben Sie ihre Rollen in der Nachricht. Die Auswahl startet keine Analyse.",
     "attachment.pairedTbiIndexOptional": "Zugehöriger TBI-Index (optional)",
     "attachment.parameterScope": "Geben Sie den Wert und die zugehörige Operation an.",
     "attachment.plainFastq": "Unkomprimiertes FASTQ",
@@ -2470,7 +2465,6 @@ const UI_CATALOG = {
     "attachment.sharedReferenceHelp": "Hochgeladene Referenzen bleiben privat. Geben Sie nur Referenzen frei, die andere im Labor für künftige Analysen verwenden dürfen. Experimentelle Datensätze werden der gemeinsamen Bibliothek nie hinzugefügt.",
     "attachment.sourceSelected": "{files} · ausgewählt. Laden Sie diese Quelle hoch, bevor Sie Ihre Anfrage senden.",
     "attachment.title": "Daten anhängen",
-    "attachment.tooMany": "Pro Nachricht sind höchstens 16 Anhänge möglich. Entfernen Sie eine Datei, bevor Sie weitere hinzufügen.",
     "attachment.transferCompleteRegistering": "Übertragung abgeschlossen · Registrierung läuft…",
     "attachment.unavailable": "Anhänge sind auf diesem Server nicht verfügbar.",
     "attachment.unconfirmed": "Dieser Anhang konnte nicht bestätigt werden. Öffnen Sie die Sitzung für einen neuen Versuch oder entfernen Sie den Anhang.",
@@ -2734,7 +2728,6 @@ const UI_CATALOG = {
     "error.ptModelInvalid": "Die PT-Modellressourcen fehlen oder sind inkompatibel. Lass den EpiAgent-Checkpoint für den Menschen (hg38), das cCRE-Vokabular und die Häufigkeitsdatei prüfen.",
     "error.referenceQualification": "Referenzqualifikation fehlgeschlagen. Prüfen Sie FASTA, den optionalen FAI-Index sowie die genauen Contigs und Koordinaten der Merkmale.",
     "error.requestFailed": "Die Anwendung konnte diese Anfrage nicht abschließen.",
-    "error.requestSize": "Die Anfrage ist zu groß.",
     "error.runCancelled": "Der Lauf wurde an einem Prüfpunkt abgebrochen.",
     "error.sameOrigin": "Verwenden Sie die Agent-Anwendung desselben Ursprungs.",
     "error.savedEvidence": "Die für diese Antwort gespeicherten Belege sind nicht verfügbar oder ungültig.",
@@ -3889,9 +3882,8 @@ const UI_CATALOG = {
     "attachment.fastqDefault": "Use explicitly configured FASTQ context",
     "attachment.fastqHelp": "Describe how you want to process this FASTQ library. Reference and barcode requirements depend on the analysis.",
     "attachment.fastqLibrary": "FASTQ library",
-    "attachment.fileCountLimit": "Up to 16 files per message",
     "attachment.fileEncoding": "File encoding",
-    "attachment.fileLimits": "Up to 16 files per message · {size} per file",
+    "attachment.fileLimits": "{size} per file",
     "attachment.fileRegistered": "{name} · {role} · registered",
     "attachment.fileSelected": "{file} · selected. Upload this file before sending your request.",
     "attachment.fileTypeToRegister": "File type to register",
@@ -3922,7 +3914,7 @@ const UI_CATALOG = {
     "attachment.noRetained": "No uploaded files are available in this session.",
     "attachment.noStructuredInputs": "No structured inputs",
     "attachment.noUploadedInputSelected": "No uploaded input selected",
-    "attachment.orderedInputs": "Select inputs in order, then describe their roles in your message. Select up to 8 H5AD or exact grouping TSV files. Selecting inputs does not start an analysis.",
+    "attachment.orderedInputs": "Select inputs in order, then describe their roles in your message. Selecting inputs does not start an analysis.",
     "attachment.pairedTbiIndexOptional": "Paired TBI index (optional)",
     "attachment.parameterScope": "Specify the value and the operation it applies to.",
     "attachment.plainFastq": "Plain FASTQ",
@@ -3960,7 +3952,6 @@ const UI_CATALOG = {
     "attachment.sharedReferenceHelp": "Uploaded references stay private. Share only references you intend others in this laboratory to use for future analyses. Experimental datasets are never added to the shared library.",
     "attachment.sourceSelected": "{files} · selected. Upload this source before sending your request.",
     "attachment.title": "Attach data",
-    "attachment.tooMany": "Attach at most 16 files to one message. Remove a file before adding more.",
     "attachment.transferCompleteRegistering": "Transfer complete · registering…",
     "attachment.unavailable": "Attachments are unavailable on this server.",
     "attachment.unconfirmed": "Cannot confirm this attachment. Reopen the session to retry, or remove it.",
@@ -4224,7 +4215,6 @@ const UI_CATALOG = {
     "error.ptModelInvalid": "The PT model resources are unavailable or incompatible. Ask the operator to verify the human hg38 EpiAgent checkpoint, cCRE vocabulary and frequency file.",
     "error.referenceQualification": "Reference qualification failed. Check the FASTA, optional FAI, and exact feature contigs and coordinates.",
     "error.requestFailed": "The application could not complete this request.",
-    "error.requestSize": "The request is too large.",
     "error.runCancelled": "Run cancellation was observed at a cooperative checkpoint.",
     "error.sameOrigin": "Use the same-origin Agent application.",
     "error.savedEvidence": "The saved evidence required for this answer is unavailable or invalid.",
@@ -5379,9 +5369,8 @@ const UI_CATALOG = {
     "attachment.fastqDefault": "Usar el contexto FASTQ configurado explícitamente",
     "attachment.fastqHelp": "Describa cómo quiere procesar esta biblioteca FASTQ. Los requisitos de referencia y de códigos de barras dependen del análisis.",
     "attachment.fastqLibrary": "Biblioteca FASTQ",
-    "attachment.fileCountLimit": "Hasta 16 archivos por mensaje",
     "attachment.fileEncoding": "Codificación del archivo",
-    "attachment.fileLimits": "Hasta 16 archivos por mensaje · {size} por archivo",
+    "attachment.fileLimits": "{size} por archivo",
     "attachment.fileRegistered": "{name} · {role} · registrado",
     "attachment.fileSelected": "{file} · seleccionado. Cargue el archivo antes de enviar la solicitud.",
     "attachment.fileTypeToRegister": "Tipo de archivo que se va a registrar",
@@ -5412,7 +5401,7 @@ const UI_CATALOG = {
     "attachment.noRetained": "No hay archivos subidos disponibles en esta sesión.",
     "attachment.noStructuredInputs": "Sin entradas estructuradas",
     "attachment.noUploadedInputSelected": "No se ha seleccionado ninguna entrada cargada",
-    "attachment.orderedInputs": "Seleccione las entradas en orden y describa sus funciones en el mensaje. Puede seleccionar hasta 8 archivos H5AD o TSV con los grupos exactos. La selección no inicia el análisis.",
+    "attachment.orderedInputs": "Seleccione las entradas en orden y describa sus funciones en el mensaje. La selección no inicia el análisis.",
     "attachment.pairedTbiIndexOptional": "Índice TBI asociado (opcional)",
     "attachment.parameterScope": "Especifique el valor y la operación a la que se aplica.",
     "attachment.plainFastq": "FASTQ sin comprimir",
@@ -5450,7 +5439,6 @@ const UI_CATALOG = {
     "attachment.sharedReferenceHelp": "Las referencias cargadas son privadas. Comparta solo las que desee poner a disposición de otras personas del laboratorio para análisis futuros. Los datos experimentales nunca se añaden a la biblioteca compartida.",
     "attachment.sourceSelected": "{files} · selección realizada. Cargue esta fuente antes de enviar la solicitud.",
     "attachment.title": "Adjuntar datos",
-    "attachment.tooMany": "Puede adjuntar hasta 16 archivos a un mensaje. Quite un archivo antes de añadir otro.",
     "attachment.transferCompleteRegistering": "Transferencia completa · registrando…",
     "attachment.unavailable": "Este servidor no admite adjuntos.",
     "attachment.unconfirmed": "No se puede confirmar el adjunto. Vuelva a abrir la sesión para reintentarlo o quite el adjunto.",
@@ -5714,7 +5702,6 @@ const UI_CATALOG = {
     "error.ptModelInvalid": "Los recursos del modelo PT no están disponibles o son incompatibles. Solicita que se verifiquen el punto de control de EpiAgent humano (hg38), el vocabulario de cCRE y el archivo de frecuencias.",
     "error.referenceQualification": "La referencia no superó la validación. Revise el FASTA, el FAI opcional y los cóntigs y coordenadas exactos de las características.",
     "error.requestFailed": "La aplicación no pudo completar esta solicitud.",
-    "error.requestSize": "La solicitud es demasiado grande.",
     "error.runCancelled": "La ejecución se canceló en un punto de control.",
     "error.sameOrigin": "Use la aplicación Agent del mismo origen.",
     "error.savedEvidence": "La evidencia guardada que requiere esta respuesta no está disponible o no es válida.",
@@ -6869,9 +6856,8 @@ const UI_CATALOG = {
     "attachment.fastqDefault": "Utiliser le contexte FASTQ explicitement configuré",
     "attachment.fastqHelp": "Indiquez comment traiter cette bibliothèque FASTQ. La référence et les codes-barres requis dépendent de l’analyse.",
     "attachment.fastqLibrary": "Bibliothèque FASTQ",
-    "attachment.fileCountLimit": "Jusqu’à 16 fichiers par message",
     "attachment.fileEncoding": "Encodage du fichier",
-    "attachment.fileLimits": "Jusqu’à 16 fichiers par message · {size} par fichier",
+    "attachment.fileLimits": "{size} par fichier",
     "attachment.fileRegistered": "{name} · {role} · enregistré",
     "attachment.fileSelected": "{file} · sélectionné. Téléversez ce fichier avant d’envoyer votre demande.",
     "attachment.fileTypeToRegister": "Type de fichier à enregistrer",
@@ -6902,7 +6888,7 @@ const UI_CATALOG = {
     "attachment.noRetained": "Aucun fichier importé disponible dans cette session.",
     "attachment.noStructuredInputs": "Aucune entrée structurée",
     "attachment.noUploadedInputSelected": "Aucune entrée téléversée sélectionnée",
-    "attachment.orderedInputs": "Sélectionnez les entrées dans l’ordre, puis précisez leur rôle dans votre message. Choisissez jusqu’à 8 fichiers H5AD ou fichiers TSV de regroupement exact. La sélection ne lance pas d’analyse.",
+    "attachment.orderedInputs": "Sélectionnez les entrées dans l’ordre, puis précisez leur rôle dans votre message. La sélection ne lance pas d’analyse.",
     "attachment.pairedTbiIndexOptional": "Index TBI associé (facultatif)",
     "attachment.parameterScope": "Précisez la valeur et l’opération à laquelle elle s’applique.",
     "attachment.plainFastq": "FASTQ non compressé",
@@ -6940,7 +6926,6 @@ const UI_CATALOG = {
     "attachment.sharedReferenceHelp": "Les références téléversées restent privées. Partagez uniquement celles que vous souhaitez mettre à disposition du laboratoire pour de futures analyses. Les jeux de données expérimentales ne sont jamais ajoutés à la bibliothèque partagée.",
     "attachment.sourceSelected": "{files} · sélection effectuée. Téléversez cette source avant d’envoyer votre demande.",
     "attachment.title": "Joindre des données",
-    "attachment.tooMany": "Vous pouvez joindre au plus 16 fichiers par message. Retirez un fichier avant d’en ajouter un autre.",
     "attachment.transferCompleteRegistering": "Transfert terminé · enregistrement en cours…",
     "attachment.unavailable": "Les pièces jointes ne sont pas disponibles sur ce serveur.",
     "attachment.unconfirmed": "Impossible de confirmer cette pièce jointe. Rouvrez la session pour réessayer ou retirez la pièce jointe.",
@@ -7204,7 +7189,6 @@ const UI_CATALOG = {
     "error.ptModelInvalid": "Les ressources du modèle PT sont indisponibles ou incompatibles. Faites vérifier le point de contrôle EpiAgent humain (hg38), le vocabulaire cCRE et le fichier de fréquences.",
     "error.referenceQualification": "Échec de la qualification de la référence. Vérifiez le fichier FASTA, l’index FAI facultatif, ainsi que les contigs et les coordonnées exactes des éléments.",
     "error.requestFailed": "L’application n’a pas pu traiter cette demande.",
-    "error.requestSize": "La demande est trop volumineuse.",
     "error.runCancelled": "L’exécution a été annulée à un point de contrôle.",
     "error.sameOrigin": "Utilisez l’application Agent de la même origine.",
     "error.savedEvidence": "Les éléments probants enregistrés nécessaires à cette réponse sont indisponibles ou invalides.",
@@ -8359,9 +8343,8 @@ const UI_CATALOG = {
     "attachment.fastqDefault": "明示的に設定された FASTQ コンテキストを使用",
     "attachment.fastqHelp": "この FASTQ ライブラリの処理方法を記述してください。必要な参照データとバーコードは解析によって異なります。",
     "attachment.fastqLibrary": "FASTQ ライブラリ",
-    "attachment.fileCountLimit": "メッセージごとに最大16ファイル",
     "attachment.fileEncoding": "ファイルのエンコーディング",
-    "attachment.fileLimits": "メッセージごとに最大16ファイル · 1ファイルあたり {size}",
+    "attachment.fileLimits": "1ファイルあたり {size}",
     "attachment.fileRegistered": "{name} · {role} · 登録済み",
     "attachment.fileSelected": "{file} · 選択済み。要求を送信する前に、このファイルをアップロードしてください。",
     "attachment.fileTypeToRegister": "登録するファイルの種類",
@@ -8392,7 +8375,7 @@ const UI_CATALOG = {
     "attachment.noRetained": "このセッションで利用できるアップロード済みファイルはありません。",
     "attachment.noStructuredInputs": "構造化入力なし",
     "attachment.noUploadedInputSelected": "アップロード済みの入力が未選択です",
-    "attachment.orderedInputs": "順番に入力を選択し、メッセージに各入力の役割を記述してください。H5AD または正確なグループ対応表の TSV を最大8ファイル選択できます。入力を選択しても解析は開始されません。",
+    "attachment.orderedInputs": "順番に入力を選択し、メッセージに各入力の役割を記述してください。入力を選択しても解析は開始されません。",
     "attachment.pairedTbiIndexOptional": "対応する TBI インデックス（任意）",
     "attachment.parameterScope": "値と、その値を適用する操作を指定してください。",
     "attachment.plainFastq": "非圧縮 FASTQ",
@@ -8430,7 +8413,6 @@ const UI_CATALOG = {
     "attachment.sharedReferenceHelp": "アップロードした参照データは非公開です。研究室の他の利用者に今後の解析で使ってもらいたい参照データのみ共有してください。実験データセットが共有ライブラリに追加されることはありません。",
     "attachment.sourceSelected": "{files} · 選択済み。要求を送信する前にこのソースをアップロードしてください。",
     "attachment.title": "データを添付",
-    "attachment.tooMany": "1件のメッセージには最大16ファイルを添付できます。追加する前にファイルを削除してください。",
     "attachment.transferCompleteRegistering": "転送完了 · 登録中…",
     "attachment.unavailable": "このサーバーでは添付ファイルを利用できません。",
     "attachment.unconfirmed": "この添付ファイルを確認できません。セッションを開き直して再試行するか、添付ファイルを削除してください。",
@@ -8694,7 +8676,6 @@ const UI_CATALOG = {
     "error.ptModelInvalid": "PT モデルのリソースが利用できないか互換性がありません。管理者にヒト hg38 EpiAgent のチェックポイント、cCRE 語彙、頻度ファイルの確認を依頼してください。",
     "error.referenceQualification": "参照データの適格性を確認できませんでした。FASTA、任意の FAI、各特徴量の正確なコンティグと座標を確認してください。",
     "error.requestFailed": "アプリケーションがこの要求を完了できませんでした。",
-    "error.requestSize": "要求のサイズが大きすぎます。",
     "error.runCancelled": "実行はチェックポイントでキャンセルされました。",
     "error.sameOrigin": "同一オリジンの Agent アプリケーションを使用してください。",
     "error.savedEvidence": "この回答に必要な保存済みの根拠を利用できないか、根拠が無効です。",
@@ -9849,9 +9830,8 @@ const UI_CATALOG = {
     "attachment.fastqDefault": "명시적으로 설정된 FASTQ 컨텍스트 사용",
     "attachment.fastqHelp": "이 FASTQ 라이브러리를 어떻게 처리할지 설명하세요. 필요한 참조 데이터와 바코드는 분석에 따라 달라집니다.",
     "attachment.fastqLibrary": "FASTQ 라이브러리",
-    "attachment.fileCountLimit": "메시지당 최대 16개 파일",
     "attachment.fileEncoding": "파일 인코딩",
-    "attachment.fileLimits": "메시지당 최대 16개 파일 · 파일당 {size}",
+    "attachment.fileLimits": "파일당 {size}",
     "attachment.fileRegistered": "{name} · {role} · 등록됨",
     "attachment.fileSelected": "{file} · 선택됨. 요청을 보내기 전에 이 파일을 업로드하세요.",
     "attachment.fileTypeToRegister": "등록할 파일 형식",
@@ -9882,7 +9862,7 @@ const UI_CATALOG = {
     "attachment.noRetained": "이 세션에 사용할 수 있는 업로드 파일이 없습니다.",
     "attachment.noStructuredInputs": "구조화된 입력 없음",
     "attachment.noUploadedInputSelected": "선택된 업로드 입력 없음",
-    "attachment.orderedInputs": "입력을 순서대로 선택하고 메시지에 각 입력의 역할을 설명하세요. H5AD 또는 정확한 그룹 대응표 TSV 파일을 최대 8개 선택할 수 있습니다. 입력을 선택해도 분석이 시작되지 않습니다.",
+    "attachment.orderedInputs": "입력을 순서대로 선택하고 메시지에 각 입력의 역할을 설명하세요. 입력을 선택해도 분석이 시작되지 않습니다.",
     "attachment.pairedTbiIndexOptional": "대응하는 TBI 인덱스(선택 사항)",
     "attachment.parameterScope": "값과 그 값을 적용할 작업을 지정하세요.",
     "attachment.plainFastq": "비압축 FASTQ",
@@ -9920,7 +9900,6 @@ const UI_CATALOG = {
     "attachment.sharedReferenceHelp": "업로드한 참조 데이터는 비공개입니다. 향후 분석에서 연구실 동료가 사용해도 되는 참조 데이터만 공유하세요. 실험 데이터 세트는 공유 라이브러리에 추가되지 않습니다.",
     "attachment.sourceSelected": "{files} · 선택됨. 요청을 보내기 전에 이 소스를 업로드하세요.",
     "attachment.title": "데이터 첨부",
-    "attachment.tooMany": "메시지 하나에 최대 16개 파일을 첨부할 수 있습니다. 더 추가하려면 파일을 제거하세요.",
     "attachment.transferCompleteRegistering": "전송 완료 · 등록 중…",
     "attachment.unavailable": "이 서버에서는 첨부 파일을 사용할 수 없습니다.",
     "attachment.unconfirmed": "이 첨부 파일을 확인할 수 없습니다. 세션을 다시 열어 다시 시도하거나 첨부 파일을 제거하세요.",
@@ -10184,7 +10163,6 @@ const UI_CATALOG = {
     "error.ptModelInvalid": "PT 모델 리소스를 사용할 수 없거나 호환되지 않습니다. 관리자에게 사람 hg38 EpiAgent 체크포인트, cCRE 어휘 및 빈도 파일 확인을 요청하세요.",
     "error.referenceQualification": "참조 데이터 적격성 확인에 실패했습니다. FASTA, 선택 사항인 FAI, 각 특성의 정확한 콘티그와 좌표를 확인하세요.",
     "error.requestFailed": "애플리케이션이 이 요청을 완료하지 못했습니다.",
-    "error.requestSize": "요청 크기가 너무 큽니다.",
     "error.runCancelled": "체크포인트에서 실행이 취소되었습니다.",
     "error.sameOrigin": "동일 출처의 Agent 애플리케이션을 사용하세요.",
     "error.savedEvidence": "이 답변에 필요한 저장된 근거를 사용할 수 없거나 근거가 유효하지 않습니다.",
@@ -11339,9 +11317,8 @@ const UI_CATALOG = {
     "attachment.fastqDefault": "使用明确配置的 FASTQ 背景信息",
     "attachment.fastqHelp": "请说明如何处理此 FASTQ 文库。所需的参考资源和条形码信息取决于分析任务。",
     "attachment.fastqLibrary": "FASTQ 文库",
-    "attachment.fileCountLimit": "每条消息最多可附加 16 个文件",
     "attachment.fileEncoding": "文件编码",
-    "attachment.fileLimits": "每条消息最多可附加 16 个文件 · 每个文件不超过 {size}",
+    "attachment.fileLimits": "每个文件不超过 {size}",
     "attachment.fileRegistered": "{name} · {role} · 已登记",
     "attachment.fileSelected": "{file} · 已选中。发送请求前请上传此文件。",
     "attachment.fileTypeToRegister": "要登记的文件类型",
@@ -11372,7 +11349,7 @@ const UI_CATALOG = {
     "attachment.noRetained": "此会话中没有可用的已上传文件。",
     "attachment.noStructuredInputs": "无结构化输入",
     "attachment.noUploadedInputSelected": "未选择已上传的输入",
-    "attachment.orderedInputs": "请依次选择输入，再在消息中说明各自的用途。最多可选择 8 个 H5AD 或符合格式的分组 TSV 文件。选择输入不会启动分析。",
+    "attachment.orderedInputs": "请依次选择输入，再在消息中说明各自的用途。选择输入不会启动分析。",
     "attachment.pairedTbiIndexOptional": "配对的 TBI 索引（可选）",
     "attachment.parameterScope": "请说明参数值及其适用的操作。",
     "attachment.plainFastq": "未压缩的 FASTQ",
@@ -11410,7 +11387,6 @@ const UI_CATALOG = {
     "attachment.sharedReferenceHelp": "上传的参考资源保持私有。仅共享你希望本实验室其他成员在后续分析中使用的参考资源。实验数据集不会加入共享库。",
     "attachment.sourceSelected": "{files} · 已选中。发送请求前请上传此数据。",
     "attachment.title": "添加数据",
-    "attachment.tooMany": "每条消息最多附加 16 个文件。请先移除文件再继续添加。",
     "attachment.transferCompleteRegistering": "传输完成 · 正在登记…",
     "attachment.unavailable": "此服务暂不支持附件。",
     "attachment.unconfirmed": "无法确认此附件。请重新打开会话重试，或移除附件。",
@@ -11674,7 +11650,6 @@ const UI_CATALOG = {
     "error.ptModelInvalid": "PT 模型资源不可用或不兼容。请联系管理员核对人类 hg38 EpiAgent 预训练权重、cCRE 词表和频率文件。",
     "error.referenceQualification": "参考文件验证失败。请检查 FASTA、可选的 FAI，以及特征所在的 contig 和确切坐标。",
     "error.requestFailed": "应用未能完成此次请求。",
-    "error.requestSize": "请求过大。",
     "error.runCancelled": "运行已在检查点取消。",
     "error.sameOrigin": "请使用同源的 Agent 应用。",
     "error.savedEvidence": "回复所需的已保存证据不可用或无效。",
@@ -12829,9 +12804,8 @@ const UI_CATALOG = {
     "attachment.fastqDefault": "使用明確設定的 FASTQ 脈絡",
     "attachment.fastqHelp": "請說明要如何處理這個 FASTQ 文庫。所需參考資料和條碼資訊取決於分析方式。",
     "attachment.fastqLibrary": "FASTQ 文庫",
-    "attachment.fileCountLimit": "每則訊息最多可附加 16 個檔案",
     "attachment.fileEncoding": "檔案編碼",
-    "attachment.fileLimits": "每則訊息最多 16 個檔案 · 每個檔案上限 {size}",
+    "attachment.fileLimits": "每個檔案上限 {size}",
     "attachment.fileRegistered": "{name} · {role} · 已登錄",
     "attachment.fileSelected": "{file} · 已選取。請先上傳檔案，再送出要求。",
     "attachment.fileTypeToRegister": "要登錄的檔案類型",
@@ -12862,7 +12836,7 @@ const UI_CATALOG = {
     "attachment.noRetained": "此工作階段沒有可用的已上傳檔案。",
     "attachment.noStructuredInputs": "沒有結構化輸入",
     "attachment.noUploadedInputSelected": "尚未選取已上傳的輸入",
-    "attachment.orderedInputs": "請依序選取輸入，並在訊息中說明各輸入的用途。最多可選取 8 個 H5AD 或具有確切分組的 TSV 檔案。選取輸入不會啟動分析。",
+    "attachment.orderedInputs": "請依序選取輸入，並在訊息中說明各輸入的用途。選取輸入不會啟動分析。",
     "attachment.pairedTbiIndexOptional": "配對的 TBI 索引（選用）",
     "attachment.parameterScope": "請指定數值及其適用的操作。",
     "attachment.plainFastq": "未壓縮的 FASTQ",
@@ -12900,7 +12874,6 @@ const UI_CATALOG = {
     "attachment.sharedReferenceHelp": "上傳的參考資料預設為私人。請只分享您希望實驗室其他成員日後用於分析的參考資料。實驗資料集不會加入共用資料庫。",
     "attachment.sourceSelected": "{files} · 已選取。請先上傳此來源，再送出要求。",
     "attachment.title": "附加資料",
-    "attachment.tooMany": "每則訊息最多可附加 16 個檔案。請先移除檔案再新增。",
     "attachment.transferCompleteRegistering": "傳輸完成 · 正在登錄…",
     "attachment.unavailable": "此伺服器無法使用附件。",
     "attachment.unconfirmed": "無法確認此附件。請重新開啟工作階段再試一次，或移除附件。",
@@ -13164,7 +13137,6 @@ const UI_CATALOG = {
     "error.ptModelInvalid": "PT 模型資源無法使用或不相容。請聯絡管理員核對人類 hg38 EpiAgent 預訓練權重、cCRE 詞彙表和頻率檔案。",
     "error.referenceQualification": "參考資料未通過資格檢查。請確認 FASTA、選用的 FAI，以及各特徵的確切重疊群和座標。",
     "error.requestFailed": "應用程式無法完成此要求。",
-    "error.requestSize": "要求內容過大。",
     "error.runCancelled": "執行已在檢查點取消。",
     "error.sameOrigin": "請使用同源的 Agent 應用程式。",
     "error.savedEvidence": "此回答所需的已儲存證據無法使用或無效。",
@@ -14269,7 +14241,7 @@ const UI_CATALOG = {
     "workspace.writeARequest": "撰寫要求"
   }
 };
-const PUBLIC_ERROR_IDS = {"PT_GO_MISSING": ["error.ptGoMissing"], "PT_GO_INVALID": ["error.ptGoInvalid"], "PT_MODEL_INVALID": ["error.ptModelInvalid"], "HGNC_RESOURCE_MISSING": ["error.hgncMissing"], "HGNC_RESOURCE_AMBIGUOUS": ["error.hgncAmbiguous"], "HGNC_RESOURCE_INVALID": ["error.hgncInvalid"], "MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_FAILED": ["error.filePreparationFailed"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "PREPARATION_QUESTION_STALE": ["preparation.questionStale"], "PREPARATION_CONTEXT_CHANGED": ["preparation.contextChanged"], "PREPARATION_INTERRUPTED": ["preparation.interrupted"], "PREPARATION_RESUME_UNAVAILABLE": ["preparation.resumeUnavailable"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.requestSize", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE": ["error.nativeScientificRuntime"], "NATIVE_EXECUTION_UNAVAILABLE": ["error.nativeExecutionUnavailable"], "NATIVE_EXECUTION_BUSY": ["error.nativeExecutionBusy"], "NATIVE_EXECUTION_FAILED": ["error.nativeExecutionFailed"], "NATIVE_EXECUTION_TIMEOUT": ["error.nativeExecutionTimeout"], "EXACT_OT_FAILED": ["error.exactOtFailed"], "NATIVE_MEMORY_EXHAUSTED": ["error.nativeMemoryExhausted"], "PLANNING_PROVIDER_ERROR": ["error.providerFailure"], "PROVIDER_AUTHENTICATION_FAILED": ["error.providerAccess"], "PROVIDER_REQUEST_TOO_LARGE": ["error.providerSize"], "PROVIDER_RATE_LIMITED": ["error.providerRate"], "PROVIDER_TIMEOUT": ["error.providerTimeout"], "PLANNER_OUTPUT_INVALID": ["error.plannerOutput"], "PLANNED_FIGURE_UNAVAILABLE": ["error.plannedFigure"], "PROVIDER_CONNECTION_FAILED": ["error.providerConnection"], "PROVIDER_UNAVAILABLE": ["error.providerUnavailable"], "PROVIDER_QUOTA_EXCEEDED": ["error.providerQuota"], "PROVIDER_INVALID_REQUEST": ["error.providerRequest"], "PROVIDER_SCHEMA_INVALID": ["error.providerSchema"], "PROVIDER_COMPLETION_INCOMPLETE": ["error.providerIncomplete"], "PROVIDER_OUTPUT_MISSING": ["error.providerMissing"], "PROVIDER_REFUSED": ["error.providerRefused"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
+const PUBLIC_ERROR_IDS = {"PT_GO_MISSING": ["error.ptGoMissing"], "PT_GO_INVALID": ["error.ptGoInvalid"], "PT_MODEL_INVALID": ["error.ptModelInvalid"], "HGNC_RESOURCE_MISSING": ["error.hgncMissing"], "HGNC_RESOURCE_AMBIGUOUS": ["error.hgncAmbiguous"], "HGNC_RESOURCE_INVALID": ["error.hgncInvalid"], "MULTI_INPUT_ROLE_INVALID": ["error.multiInputRoleInvalid"], "MULTI_INPUT_SOURCE_MISMATCH": ["error.multiInputSourceMismatch"], "LOCAL_RESOURCE_UNAVAILABLE": ["error.localResourceUnavailable"], "LOCAL_RESOURCE_ACCESS_INVALID": ["error.localResourceAccessInvalid"], "LOCAL_RESOURCE_INTEGRITY_INVALID": ["error.localResourceIntegrityInvalid"], "LOCAL_RESOURCE_TYPE_UNSUPPORTED": ["error.localResourceTypeUnsupported"], "LOCAL_RESOURCE_RECORD_INVALID": ["error.localResourceRecordInvalid"], "LOCAL_RESOURCE_CONFLICT": ["error.localResourceConflict"], "LOCAL_RESOURCE_BINDING_INVALID": ["error.localResourceBindingInvalid"], "LOCAL_RESOURCE_CONSUMPTION_MISMATCH": ["error.localResourceConsumptionMismatch"], "LOCAL_RESOURCE_OPERATION_UNSUPPORTED": ["error.localResourceOperationUnsupported"], "LOCAL_RESOURCE_DECLARATION_REQUIRED": ["error.localResourceDeclarationRequired"], "LOCAL_RESOURCE_DISCOVERY_LIMIT": ["error.localResourceDiscoveryLimit"], "FRAGMENTS_SOURCE_REQUIRED": ["error.fragmentsSourceRequired"], "FRAGMENTS_RESOURCE_REQUIRED": ["error.fragmentsResourceRequired"], "FRAGMENTS_RESOURCE_AMBIGUOUS": ["error.fragmentsResourceAmbiguous"], "FRAGMENTS_REFERENCE_REQUIRED": ["error.fragmentsReferenceRequired"], "FRAGMENTS_PROFILE_REQUIRED": ["error.fragmentsProfileRequired"], "FRAGMENTS_NAMESPACE_REQUIRED": ["error.fragmentsNamespaceRequired"], "FRAGMENTS_SOURCE_MISMATCH": ["error.fragmentsSourceMismatch"], "BAM_SOURCE_REQUIRED": ["error.bamSourceRequired"], "BAM_RESOURCE_AMBIGUOUS": ["error.bamResourceAmbiguous"], "BAM_LIBRARY_CONTEXT_REQUIRED": ["error.bamLibraryContextRequired"], "BAM_REFERENCE_REQUIRED": ["error.bamReferenceRequired"], "BAM_PROFILE_REQUIRED": ["error.bamProfileRequired"], "BAM_SOURCE_MISMATCH": ["error.bamSourceMismatch"], "FASTQ_SOURCE_REQUIRED": ["error.fastqSourceRequired"], "FASTQ_COLLECTION_REQUIRED": ["error.fastqCollectionRequired"], "FASTQ_COLLECTION_INVALID": ["error.fastqCollectionInvalid"], "FASTQ_COLLECTION_INCOMPLETE": ["error.fastqCollectionIncomplete"], "FASTQ_RESOURCE_AMBIGUOUS": ["error.fastqResourceAmbiguous"], "FASTQ_LIBRARY_CONTEXT_REQUIRED": ["error.fastqLibraryContextRequired"], "FASTQ_REFERENCE_REQUIRED": ["error.fastqReferenceRequired"], "FASTQ_SOURCE_MISMATCH": ["error.fastqSourceMismatch"], "H5AD_SPECIES_REQUIRED": ["error.h5adSpeciesRequired"], "H5AD_SOURCE_MISMATCH": ["error.h5adSourceMismatch"], "EPIZOO_RESOURCE_REQUIRED": ["error.epizooResourceRequired"], "EPIZOO_RESOURCE_CONSUMPTION_MISMATCH": ["error.epizooResourceConsumptionMismatch"], "MATRIX_DOWNLOAD_UNAVAILABLE": ["error.matrixUnavailable"], "MATRIX_DOWNLOAD_LIMIT": ["error.matrixLimit"], "MATRIX_DOWNLOAD_BUSY": ["error.downloadBusy"], "SCIENTIFIC_DOWNLOAD_FAILED": ["error.filePreparationFailed"], "SCIENTIFIC_DOWNLOAD_UNAVAILABLE": ["error.fileUnavailable"], "SCIENTIFIC_DOWNLOAD_LIMIT": ["error.fileLimit"], "MODEL_DOWNLOAD_LIMIT": ["error.modelLimit"], "SCIENTIFIC_DOWNLOAD_BUSY": ["error.downloadBusy"], "UPLOAD_REQUEST_INVALID": ["error.uploadRequestInvalid"], "UPLOAD_TOO_LARGE": ["error.uploadTooLarge"], "UPLOAD_INTERRUPTED": ["error.uploadInterrupted"], "UPLOAD_CONFLICT": ["error.uploadConflict"], "UPLOAD_BUSY": ["error.uploadBusy"], "UPLOAD_STORAGE_INVALID": ["error.uploadStorageInvalid"], "UPLOAD_STORAGE_EXHAUSTED": ["error.uploadStorageExhausted"], "UPLOAD_STORAGE_LIMIT": ["error.uploadStorageLimit"], "INTERACTIVE_INPUT_INVALID": ["error.invalidInput"], "INTERACTIVE_SESSION_INVALID": ["error.invalidSession"], "INTERACTIVE_SESSION_NOT_FOUND": ["error.missingSession"], "INTERACTIVE_GENERATION_CONFLICT": ["error.changedSession"], "INTERACTIVE_TURN_CONFLICT": ["error.turnConflict"], "INTERACTIVE_REFERENCE_INVALID": ["error.missingReference", "error.savedEvidence"], "INTERACTIVE_MODEL_UNAVAILABLE": ["error.modelUnavailable"], "INTERACTIVE_OPERATION_ACTIVE": ["error.processing"], "INTERACTIVE_PROCESSING_INTERRUPTED": ["error.processingInterrupted"], "INTERACTIVE_APPLICATION_FAILED": ["error.applicationFailed", "error.requestFailed"], "INTERACTIVE_PRESENTATION_UNAVAILABLE": ["error.missingPresentation"], "INTERACTIVE_ARTIFACT_UNAVAILABLE": ["error.missingArtifact"], "INTERACTIVE_SCIENTIFIC_ARTIFACT_UNAVAILABLE": ["error.missingScientificFile"], "PREPARATION_QUESTION_STALE": ["preparation.questionStale"], "PREPARATION_CONTEXT_CHANGED": ["preparation.contextChanged"], "PREPARATION_INTERRUPTED": ["preparation.interrupted"], "PREPARATION_RESUME_UNAVAILABLE": ["preparation.resumeUnavailable"], "RESPONSE_UNAVAILABLE": ["error.unreadable"], "CONNECTION_UNAVAILABLE": ["error.unreachable"], "WEB_WORKERS_BUSY": ["error.workersBusy"], "WEB_REQUEST_INVALID": ["error.invalidHttp", "error.sendJson", "error.httpOperation"], "INTERACTIVE_INTENT_BINDING_INVALID": ["error.intentBinding"], "WEB_ORIGIN_INVALID": ["error.sameOrigin"], "WEB_UPLOAD_UNAVAILABLE": ["error.attachmentsDisabled"], "WEB_UPLOAD_REQUEST_INVALID": ["error.uploadRequest", "error.binaryStream", "error.incompleteIndex"], "INVALID_ARGUMENT": ["error.scientificArgumentsInvalid"], "RUN_CANCELLED": ["error.runCancelled"], "EXECUTION_CANCELLED": ["error.stepCancelled"], "NATIVE_SCIENTIFIC_RUNTIME_UNAVAILABLE": ["error.nativeScientificRuntime"], "NATIVE_EXECUTION_UNAVAILABLE": ["error.nativeExecutionUnavailable"], "NATIVE_EXECUTION_BUSY": ["error.nativeExecutionBusy"], "NATIVE_EXECUTION_FAILED": ["error.nativeExecutionFailed"], "NATIVE_EXECUTION_TIMEOUT": ["error.nativeExecutionTimeout"], "EXACT_OT_FAILED": ["error.exactOtFailed"], "NATIVE_MEMORY_EXHAUSTED": ["error.nativeMemoryExhausted"], "PLANNING_PROVIDER_ERROR": ["error.providerFailure"], "PROVIDER_AUTHENTICATION_FAILED": ["error.providerAccess"], "PROVIDER_REQUEST_TOO_LARGE": ["error.providerSize"], "PROVIDER_RATE_LIMITED": ["error.providerRate"], "PROVIDER_TIMEOUT": ["error.providerTimeout"], "PLANNER_OUTPUT_INVALID": ["error.plannerOutput"], "PLANNED_FIGURE_UNAVAILABLE": ["error.plannedFigure"], "PROVIDER_CONNECTION_FAILED": ["error.providerConnection"], "PROVIDER_UNAVAILABLE": ["error.providerUnavailable"], "PROVIDER_QUOTA_EXCEEDED": ["error.providerQuota"], "PROVIDER_INVALID_REQUEST": ["error.providerRequest"], "PROVIDER_SCHEMA_INVALID": ["error.providerSchema"], "PROVIDER_COMPLETION_INCOMPLETE": ["error.providerIncomplete"], "PROVIDER_OUTPUT_MISSING": ["error.providerMissing"], "PROVIDER_REFUSED": ["error.providerRefused"], "PLANNING_INTERRUPTED_BEFORE_PLAN_AVAILABLE": ["error.planningInterrupted"], "REFERENCE_ARTIFACT_UNAVAILABLE": ["error.referenceQualification"], "REFERENCE_BED_INVALID": ["error.referenceQualification"], "REFERENCE_CONTRACT_INVALID": ["error.referenceQualification"], "REFERENCE_DIGEST_MISMATCH": ["error.referenceQualification"], "REFERENCE_EXPECTATION_MISMATCH": ["error.referenceQualification"], "REFERENCE_FAI_INVALID": ["error.referenceQualification"], "REFERENCE_JSON_INVALID": ["error.referenceQualification"], "REFERENCE_OUTPUT_CONFLICT": ["error.referenceQualification"], "REFERENCE_PUBLICATION_FAILED": ["error.referenceQualification"], "REFERENCE_SOURCE_CHANGED": ["error.referenceQualification"], "REFERENCE_SOURCE_INVALID": ["error.referenceQualification"], "REFERENCE_SOURCE_UNAVAILABLE": ["error.referenceQualification"]};
 const UI_ALIASES = {"zh-CN": "zh(?:-Hans(?:-[a-z]{2}|-[0-9]{3})?|-CN|-SG)?", "zh-TW": "zh(?:-Hant(?:-[a-z]{2}|-[0-9]{3})?|-TW|-HK|-MO)"};
 const UI_LOCALE_TAG = new RegExp("^([a-z]{2,8}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?)((?:-(?:[a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*)((?:-[0-9a-wy-z](?:-[a-z0-9]{2,8})+)*)(?:-x(?:-[a-z0-9]{1,8})+)?$", "i");
 const UI_RULES = {"de": {"terms": [["^Accepted\\ artifact$", "Akzeptiertes Artefakt"], ["^Accepted\\ result$", "Akzeptiertes Ergebnis"], ["^Analysis\\ requirements$", "Analysevoraussetzungen"], ["^Automatic$", "Automatisch"], ["^Clarification\\ needed$", "Rückfrage"], ["^Conversation$", "Gespräch"], ["^Downloads$", "Downloads"], ["^Explicit\\ null$", "Explizites null"], ["^Figures$", "Abbildungen"], ["^Function$", "Funktion"], ["^GO\\ annotation$", "GO-Annotation"], ["^GO\\ ontology$", "GO-Ontologie"], ["^Gene\\ Activity\\ function$", "Gene-Activity-Funktion"], ["^Gene\\ Activity\\ use_x$", "Gene Activity: use_x"], ["^Guidance\\ scope$", "Geltungsbereich der Vorschläge"], ["^Language$", "Sprache"], ["^Marker\\ activity\\ heatmap$", "Heatmap der Markeraktivität"], ["^Omitted$", "Ausgelassen"], ["^Parameters$", "Parameter"], ["^Registered\\ inputs$", "Registrierte Eingaben"], ["^Revision$", "Revision"], ["^Run$", "Ausführung"], ["^Saved\\ outputs$", "Gespeicherte Ausgaben"], ["^Session$", "Sitzung"], ["^Show\\ evidence$", "Belege anzeigen"], ["^Supplied$", "Angegeben"], ["^Technical\\ report$", "Technischer Bericht"], ["^Turn$", "Gesprächsschritt"], ["^Turn\\ details$", "Details zum Gesprächsschritt"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "es": {"terms": [["^Accepted\\ result$", "Resultado aceptado"], ["^Analysis\\ requirements$", "Requisitos del análisis"], ["^Automatic$", "Automático"], ["^Clarification\\ needed$", "Se necesita una aclaración"], ["^Conversation$", "Conversación"], ["^Downloads$", "Descargas"], ["^Explicit\\ null$", "null explícito"], ["^Figures$", "Figuras"], ["^Function$", "Función"], ["^GO\\ ontology$", "Ontología GO"], ["^Guidance\\ scope$", "Ámbito de las sugerencias"], ["^Language$", "Idioma"], ["^Methods\\ \\&\\ parameters$", "Métodos y parámetros"], ["^Omitted$", "Omitido"], ["^Registered\\ inputs$", "Entradas registradas"], ["^Revision$", "Revisión"], ["^Run$", "Ejecución"], ["^Saved\\ outputs$", "Salidas guardadas"], ["^Session$", "Sesión"], ["^Turn$", "Turno"], ["^UMAP\\ coordinates$", "Coordenadas UMAP"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}, "fr": {"terms": [["^Accepted\\ artifact$", "Artefact accepté"], ["^Accepted\\ result$", "Résultat accepté"], ["^Analysis\\ requirements$", "Prérequis de l’analyse"], ["^Automatic$", "Automatique"], ["^Clarification\\ needed$", "Précision nécessaire"], ["^Conversation$", "Conversation"], ["^Downloads$", "Téléchargements"], ["^Explicit\\ null$", "Valeur null explicite"], ["^Figures$", "Figures"], ["^Function$", "Fonction"], ["^GO\\ annotation$", "Annotation GO"], ["^GO\\ ontology$", "Ontologie GO"], ["^Gene\\ Activity\\ function$", "Fonction Gene Activity"], ["^Gene\\ Activity\\ use_x$", "Option use_x de Gene Activity"], ["^Guidance\\ scope$", "Portée des suggestions"], ["^Language$", "Langue"], ["^Marker\\ activity\\ heatmap$", "Carte thermique de l’activité des marqueurs"], ["^Omitted$", "Omis"], ["^Parameters$", "Paramètres"], ["^Registered\\ inputs$", "Entrées enregistrées"], ["^Revision$", "Révision"], ["^Run$", "Exécution"], ["^Saved\\ outputs$", "Sorties enregistrées"], ["^Session$", "Session"], ["^Show\\ evidence$", "Afficher les éléments probants"], ["^Supplied$", "Fourni"], ["^Technical\\ report$", "Rapport technique"], ["^Turn$", "Tour de conversation"], ["^Turn\\ details$", "Détails du tour de conversation"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|liftOver|EpiAgent_MSE|EpiZooDI|upload_max_bytes|barcode_tag|gene_info|namespaces|propagate_counts|alpha)(?![A-Za-z0-9_])"}, "ja": {"terms": [["^Conversation$", "会話"], ["^Turn$", "ターン"], ["^Revision$", "リビジョン"], ["^Session$", "セッション"], ["^Run$", "実行"], ["^Guidance scope$", "提案の範囲"], ["^Function$", "関数"], ["^Saved outputs$", "保存された出力"], ["^Accepted result$", "受理された結果"], ["^Registered inputs?$", "登録済みの入力"], ["^Supplied\\b", "指定済み"], ["^Omitted$", "省略"], ["explicit null", "明示的な null"], ["^Parameters$", "パラメーター"], ["^Figures$", "図"], ["^Downloads$", "ダウンロード"], ["^Analysis requirements$", "解析の要件"], ["^Clarification needed$", "追加の確認が必要です"], ["^Reference genome$", "参照ゲノム"], ["^Scientific Results$", "科学的結果"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "ko": {"terms": [["^Conversation$", "대화"], ["^Turn$", "턴"], ["^Revision$", "리비전"], ["^Session$", "세션"], ["^Run$", "실행"], ["^Guidance scope$", "제안 범위"], ["^Function$", "함수"], ["^Saved outputs$", "저장된 출력"], ["^Accepted result$", "승인된 결과"], ["^Registered inputs?$", "등록된 입력"], ["^Supplied\\b", "지정됨"], ["^Omitted$", "생략됨"], ["explicit null", "명시적 null"], ["^Parameters$", "매개변수"], ["^Figures$", "그림"], ["^Downloads$", "다운로드"], ["^Analysis requirements$", "분석 요건"], ["^Clarification needed$", "추가 확인 필요"], ["^Reference genome$", "참조 유전체"], ["^Scientific Results$", "과학적 결과"], ["^Native Functions$", "Native Functions"], ["^AI Research$", "AI Research"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|Leiden|TF\\-IDF|Gene\\ Ontology|barcode_tag|gene_info|upload_max_bytes|EpiAgent_MSE|EpiZooDI|propagate_counts)(?![A-Za-z0-9_])"}, "zh-CN": {"terms": [["\\bsessions?\\b", "会话"], ["\\brevision\\b", "版本"], ["\\bregistered inputs?\\b", "已登记"], ["\\baccepted results?\\b", "已验收"], ["^Guidance scope$", "建议"], ["^Supplied\\b", "已提供"], ["^Omitted$", "未提供"], ["\\bexplicit null\\b", "显式 null"], ["\\bempty string\\b", "空字符串"], ["^Conversation$", "对话"], ["^Function$", "函数"], ["^Analysis requirements$", "分析所需条件"], ["^Clarification needed$", "需要补充信息"], ["^Scientific Results$", "科学结果"], ["^Native Functions$", "Native Functions"], ["^Saved outputs$", "已保存的输出"], ["\\bparameters?\\b", "参数"], ["\\bconversations?\\b", "对话"], ["\\bevidence\\b", "证据"], ["\\bGuidance\\b", "建议"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl)(?![A-Za-z0-9_])"}, "zh-TW": {"terms": [["^Accepted\\ result$", "已接納的結果"], ["^Analysis\\ requirements$", "分析需求"], ["^Automatic$", "自動"], ["^Clarification\\ needed$", "需要補充說明"], ["^Conversation$", "對話"], ["^Downloads$", "下載"], ["^Explicit\\ null$", "明確指定 null"], ["^Figures$", "圖表"], ["^Function$", "函式"], ["^GO\\ ontology$", "GO 本體"], ["^Guidance\\ scope$", "建議範圍"], ["^Language$", "語言"], ["^Methods\\ \\&\\ parameters$", "方法與參數"], ["^Omitted$", "已省略"], ["^Registered\\ inputs$", "已登錄的輸入"], ["^Revision$", "版本"], ["^Run$", "執行"], ["^Saved\\ outputs$", "已儲存的輸出"], ["^Session$", "工作階段"], ["^Turn$", "回合"], ["^UMAP\\ coordinates$", "UMAP 座標"]], "protected": "(?<![A-Za-z0-9_])(?:PNG|ID|NCBI|FASTA|FASTQ|BAM|H5AD|TSV|CSV|GO|MACS3|GTF|GFF|TBI|OBO|DNA|RNA|UMAP|Tomtom|R1|R2|R3|I1|I2|cCRE|cell_type_final|annotation_status|use_x|log1p|sha256|SHA\\-256|DNABERT2|GOEnrichmentStudyNS|NumPy|DataFrame|AnnData|SEAM|DataLoader|EpiZoo|cell_id|gene2go|gzip|null|Agent|EpiAgent|AI\\ Research|Native\\ Functions|Ctrl|FAI|liftOver|RG|EpiAgent_MSE|EpiZooDI|upload_max_bytes|propagate_counts|namespaces|alpha|gene_info|barcode_tag|hg38|mm10|scATAC\\-seq|ASW|Louvain|JSON)(?![A-Za-z0-9_])"}};
@@ -14754,7 +14726,6 @@ function renderHistory({presentationOnly = false} = {}) {
     if (question) options = currentQuestion ? options.filter((option) => question.items
       ? question.items.some(item => item.requirement_id === option.requirement_id)
       : option.requirement_id === question.requirement_id) : [];
-    else if (options.length && ["input_role", "parameter"].includes(options[0].action)) options = options.slice(0, 1);
     const savedText = turn.response?.text?.trim() ? turn.response.text : "";
     const savedLanguage = turn.response?.language === "other" ? "" : turn.response?.language || "";
     const error = turn.error || turn.response?.error;
@@ -16256,7 +16227,7 @@ function selectedResourceIds() {
 
 function canAddScientificInput() {
   const ids = selectedResourceIds();
-  return Boolean(element("resource-choice").value) && ids.length < MAX_SELECTED_RESOURCES
+  return Boolean(element("resource-choice").value)
     && ids.every((id) => state.resources.some((resource) => resource.resource_id === id && ["h5ad", "groups"].includes(resource.input_type)));
 }
 
@@ -16349,7 +16320,7 @@ async function loadResources() {
   try { selectedId = sessionStorage.getItem(RESOURCE_STORAGE_KEY) || ""; } catch (_) {}
   try {
     const saved = JSON.parse(sessionStorage.getItem(MULTI_RESOURCE_STORAGE_KEY) || "[]");
-    if (Array.isArray(saved) && saved.length <= MAX_SELECTED_RESOURCES
+    if (Array.isArray(saved)
         && new Set(saved).size === saved.length && saved.every((id) => typeof id === "string")) savedIds = saved;
   } catch (_) {}
   try {
@@ -16358,9 +16329,10 @@ async function loadResources() {
     state.uploadConcurrency = Number.isSafeInteger(catalog.upload_max_concurrent) && catalog.upload_max_concurrent > 0
       ? catalog.upload_max_concurrent : 1;
     state.uploadMaxBytes = Number.isSafeInteger(catalog.upload_max_bytes) && catalog.upload_max_bytes > 0 ? catalog.upload_max_bytes : null;
-    bindMessage(element("upload-limit"), !state.resourcesEnabled ? "attachment.serverUploadsDisabled"
-      : state.uploadMaxBytes ? "attachment.fileLimits" : "attachment.fileCountLimit", state.session?.language,
-      {size: formatBytes(state.uploadMaxBytes)});
+    const notice = element("upload-limit");
+    notice.hidden = state.resourcesEnabled && !state.uploadMaxBytes;
+    if (!notice.hidden) bindMessage(notice, !state.resourcesEnabled ? "attachment.serverUploadsDisabled"
+      : "attachment.fileLimits", state.session?.language, {size: formatBytes(state.uploadMaxBytes)});
     state.resources = state.resourcesEnabled ? catalog.choices : [];
     state.fastqMembers = state.resourcesEnabled && Array.isArray(catalog.fastq_members) ? catalog.fastq_members : [];
     savedIds = savedIds.filter((id) => state.resources.some((choice) => choice.resource_id === id));
@@ -17311,7 +17283,7 @@ function renderTurnRecords() {
     metadataLabel.dataset.actionKey = "turn-details";
     const answers = clarificationAnswerText(turn.preparation_answers || [], language);
     const instruction = turn.utterance || answers || (turn.preparation_action ? wording(preparationActionMessage(turn.preparation_action)) : "") || turn.response?.text || turn.turn_id;
-    metadataLabel.textContent = instruction.slice(0, 160);
+    metadataLabel.textContent = instruction;
     metadata.append(metadataLabel);
     const checkpoint = document.createElement("div");
     checkpoint.className = "turn-checkpoint";
@@ -17686,7 +17658,6 @@ function clusterRefinementControl(turn) {
       if (live) {
         const name = node("input", "cluster-group-name");
         name.type = "text";
-        name.maxLength = 80;
         name.value = group.name;
         name.dataset.actionKey = `cluster-name:${group.id}`;
         name.addEventListener("input", () => { group.name = name.value; update(); });
@@ -17900,7 +17871,7 @@ function indexedSelection(form, spec, wording, submit, endpoint, language = docu
   results.className = "indexed-results";
   const note = document.createElement("p");
   note.textContent = spec.label;
-  input.type = "search"; bindPlaceholder(input, "selection.searchTraits", language); input.maxLength = 200;
+  input.type = "search"; bindPlaceholder(input, "selection.searchTraits", language);
   bindMessageLabel(input, "selection.searchTraits", language); input.value = spec.initial_query;
   search.type = more.type = "button";
   search.className = more.className = "secondary";
@@ -18564,6 +18535,8 @@ function showParameters(editor, trigger) {
         const messages = targetField ? [] : [parameterDescription(spec, step, language)];
         if (!targetField && !spec.recorded) {
           if (Object.hasOwn(spec, "default_when_omitted")) messages.push(uiMessage(language, "editor.recordedDefault", {value: JSON.stringify(spec.default_when_omitted)}));
+          else if (spec.signature_unavailable) messages.push(uiMessage(language, "native.callDetailsUnavailable"));
+          else if (spec.native_default) messages.push(uiMessage(language, "editor.recordedDefault", {value: spec.native_default}));
           else if (editor.question) messages.push(uiMessage(language, "editor.resolveQuestion"));
           else if (!spec.required) messages.push(uiMessage(language, "editor.preserveOmission"));
         }
@@ -19092,7 +19065,7 @@ element("utterance").addEventListener("input", () => {
 async function initialize() {
   const conveniences = readConveniences();
   let resources;
-  if (typeof conveniences.draft === "string") setComposerDraft(conveniences.draft.slice(0, 4096));
+  if (typeof conveniences.draft === "string") setComposerDraft(conveniences.draft);
   try {
     const [, models, inputs] = await Promise.all([api("/health"), api("/models"), api("/input-sets")]);
     state.models = models.choices;
@@ -19117,13 +19090,13 @@ async function initialize() {
     if (typeof conveniences.sessionId === "string" && conveniences.sessionId) {
       await openSession(conveniences.sessionId, typeof conveniences.polledTurnId === "string" ? conveniences.polledTurnId : "",
         typeof conveniences.viewedRevisionId === "string" ? conveniences.viewedRevisionId : null);
-      if (typeof conveniences.draft === "string") setComposerDraft(conveniences.draft.slice(0, 4096));
+      if (typeof conveniences.draft === "string") setComposerDraft(conveniences.draft);
       if (state.session?.session_id === conveniences.sessionId && conveniences.workspacePanel === "results") {
         showWorkspacePanel("results");
       }
     } else {
       await createSession();
-      if (typeof conveniences.draft === "string") setComposerDraft(conveniences.draft.slice(0, 4096));
+      if (typeof conveniences.draft === "string") setComposerDraft(conveniences.draft);
     }
   } catch (error) {
     showError(error);
@@ -19359,7 +19332,7 @@ function nativeField(spec) {
   const fallback = nativeText('p', '', 'native-default');
   if (!spec.required) bindLocaleText(fallback, nativeLanguage(), locale => spec.default_known
     ? uiMessage(locale, 'native.default') + ' · ' + JSON.stringify(spec.default)
-    : uiMessage(locale, 'native.nativeDefault'));
+    : [uiMessage(locale, 'native.nativeDefault'), spec.native_default].filter(Boolean).join(' · '));
   const error = nativeText('p', '', 'native-field-error'); error.hidden = true; error.setAttribute('role', 'alert');
   error.id = 'native-field-error-' + spec.name;
   const editorGroup = nativeText('div', ''); editorGroup.append(fallback, controls, supply, error);

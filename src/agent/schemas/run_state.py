@@ -996,6 +996,9 @@ def _decode_plan_step(value: object) -> PlanStep:
     arguments = _mapping(mapping["arguments"], "plan step arguments")
     decoded_arguments: dict[str, object] = {}
     for key, argument in arguments.items():
+        if isinstance(argument, (tuple, list)):
+            decoded_arguments[key] = tuple(_decode_reference(item) or item for item in argument)
+            continue
         reference = _decode_reference(argument)
         decoded_arguments[key] = (
             reference

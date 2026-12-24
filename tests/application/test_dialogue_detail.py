@@ -66,7 +66,7 @@ def test_annotation_exact_detail_and_no_work(app, monkeypatch):
     assert files(app) == before
 
 
-@pytest.mark.parametrize('attack', ['missing','corrupt','manifest','subject','candidate','section','symlink','oversize'])
+@pytest.mark.parametrize('attack', ['missing','corrupt','manifest','subject','candidate','section','symlink'])
 def test_detail_fails_closed(app, monkeypatch, attack):
     rid, root = publication(app)
     request = DetailRequest('annotation_rationale','3')
@@ -79,16 +79,24 @@ def test_detail_fails_closed(app, monkeypatch, attack):
     if attack == 'section': request = replace(request, section='arbitrary/path')
     if attack == 'symlink':
         target = root/'other.json'; path.rename(target); path.symlink_to(target)
-    if attack == 'oversize': monkeypatch.setattr(de,'MAX_DETAIL_BYTES',20)
     result = forbid_work(app,monkeypatch).sessions.evidence('session',rid,'output0',detail=request)
     assert result.status in ('unavailable','unsupported') and not result.detail and not result.facts
 
 
-def test_oversized_record_is_explicitly_omitted(app):
+def test_large_requested_record_is_intact(app, monkeypatch):
+    from agent.tools.analysis.hierarchical_annotation import publication as owner
+    # The fixture contains only the two detail files. Stub the full publication
+    # owner but verify the manifest pin here and both sidecar pins in _detail.
+    def load(self, path, sha):
+        payload = path.read_bytes()
+        assert hashlib.sha256(payload).hexdigest() == sha
+        return json.loads(payload), None
+    monkeypatch.setattr(type(owner), 'load', load)
     rid, _ = publication(app, huge=True)
     view = app.sessions.evidence('session',rid,'output0',detail=DetailRequest('annotation_rationale','3'))
     assert view.status == 'available'
-    assert all(f.status=='omitted' and f.reason=='field_size_limit' for f in view.detail if f.field.startswith('candidate.') and not f.field.startswith('candidate.records_omitted'))
+    fact = next(f for f in view.detail if f.field == 'candidate.0')
+    assert fact.status == 'available' and fact.value['matched_genes'] == ('X'*20000,)
 
 
 def test_non_annotation_histogram_shape(app, monkeypatch):
@@ -142,7 +150,8 @@ def test_other_cross_result_comparison_requires_reviewed_scope(app):
 
 
 def test_invalid_detail_bound(app):
-    for limit in (0,33,True):
+    assert DetailRequest('length_histogram',limit=513).limit == 513
+    for limit in (0,-1,True):
         with pytest.raises(ValueError): DetailRequest('length_histogram',limit=limit)
 
 
@@ -236,3 +245,49 @@ def test_column_marker_detail_uses_actual_table_row_pointer(app, monkeypatch):
     facts={f.field:f for f in detail}
     assert facts['marker.0'].value['feature']=='MS4A1'
     assert facts['marker.0'].source_pointer=='/rounds/initial/clusters/0/markers/rows/0'
+
+
+@pytest.mark.parametrize('limit', [2, 1001, 2000])
+def test_historical_histogram_coverage(tmp_path, limit):
+    from types import SimpleNamespace
+    from agent.tools.data._barcode_qc_contract import CONTRACT, ARTIFACT
+    from agent.tools.data.scatac_qc_profile import PROFILE_SHA256
+    path = tmp_path / 'lengths.tsv.gz'
+    raw = gzip.compress(''.join(f'{i}\t{i*2}\n' for i in range(1,1002)).encode())
+    path.write_bytes(raw)
+    manifest = tmp_path / 'manifest.json'
+    manifest.write_text(json.dumps(dict(contract_version=CONTRACT, artifact_type=ARTIFACT, schema_version=1,
+        science_profile_sha256=PROFILE_SHA256, histogram=dict(path=path.name,
+        sha256=hashlib.sha256(raw).hexdigest(), size_bytes=len(raw)))))
+    step = SimpleNamespace(tool_name='compute_scATAC_qc', verification=SimpleNamespace(artifact_authority=None),
+        result=dict(manifest_path=str(manifest), manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                    contract_version=CONTRACT, artifact_type=ARTIFACT, artifact_schema_version=1))
+    request = DetailRequest('length_histogram', limit=limit)
+    facts = de._detail(None, step, request)
+    assert len(facts) == min(1001, limit) + 1
+    assert facts[-1].value == 1001 - (len(facts) - 1)
+    assert facts[-2].value['fragment_records'] == (len(facts)-1)*2
+    path.write_bytes(raw[:-1])
+    with pytest.raises(de._Unavailable):
+        de._detail(None, step, request)
+
+
+def test_cluster_review_preserves_full_overview_and_all_pair_evidence():
+    from agent.application.cluster_refinement import _generate
+    from itertools import combinations
+    labels = list(map(str, range(17)))
+    pairs = [dict(id=str(i), groups=list(pair), normalized_graph_weight=1, centroid_distance=i)
+             for i, pair in enumerate(combinations(labels, 2))]
+    evidence = dict(groups=[dict(cluster=l) for l in labels], pairs=pairs, grouping_field='cluster', source='private')
+    overview = 'Scientific review. ' * 80
+
+    class Reviewer:
+        def complete(self, *, prompt, response_schema):
+            offered = json.loads(prompt)['evidence']
+            assert offered['pairs'] == pairs and 'source' not in offered
+            return json.dumps(dict(language='en', overview=overview.strip(), merges=[
+                dict(name='Combined', groups=pairs[-1]['groups'], reason='Connected', evidence=[pairs[-1]['id']])]))
+
+    response = _generate(Reviewer(), 'Review groups', evidence, 'en')
+    assert response['overview'] == overview.strip()
+    assert response['reasons'][0]['evidence'] == [pairs[-1]]

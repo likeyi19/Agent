@@ -90,8 +90,7 @@ def tool_specs():
             result_contract=ResultContract(tool, owner.RESULT_FIELDS, planning_fields={key: _planning_result(
                 DESCRIPTIONS[tool], artifact=TYPES[tool] if key == 'manifest_path' else None, bindable=True)
                 for key in ('manifest_path', 'manifest_sha256')}),
-            planning=_tool_planning(PlanningToolRole.OPERATION, DESCRIPTIONS[tool], INSTRUCTIONS[tool],
-                capability_ids=('embedding_analysis',)),
+            planning=_tool_planning(PlanningToolRole.OPERATION, DESCRIPTIONS[tool], INSTRUCTIONS[tool]),
             semantic_planning=SemanticToolSpec(consumer_ports=tuple(consumers), producer_ports=(producer,)),
             scientific_delivery=delivery_spec(owner, 'scientific_native_result', figures=owner.FIGURES,
                 h5ad_roles=tuple(name for name in owner.DELIVERY_FILES if name.endswith('.h5ad'))),

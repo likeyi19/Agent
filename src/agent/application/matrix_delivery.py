@@ -84,17 +84,15 @@ def _strings(dataset):
 def _safe_objects(file, *, maximum_depth=2):
     """Visit closed shallow objects without following indirect links."""
     seen = {h5py.h5o.get_info(file.id).addr}
-    count = 0
     logical_bytes = 0
     from .delivery_policy import current
     policy = current()
 
     def visit(group, depth):
-        nonlocal count, logical_bytes
+        nonlocal logical_bytes
         _reject(depth > maximum_depth)
         for name in group:
-            count += 1
-            _reject(count > 64 or not isinstance(group.get(name, getlink=True), h5py.HardLink))
+            _reject(not isinstance(group.get(name, getlink=True), h5py.HardLink))
             item = group[name]
             address = h5py.h5o.get_info(item.id).addr
             _reject(address in seen)
@@ -218,8 +216,6 @@ def validate_matrix_h5ad(stream_or_path, contract, manifest=None):
         raise MatrixPrivacyError() from exc
 
 
-MAX_MATRIX_BYTES = 1024 * 1024 * 1024
-MAX_MATRIX_TRANSFERS = 2
 MATRIX_CHUNK_BYTES = 1024 * 1024
 _DISK_MARGIN_BYTES = 64 * 1024 * 1024
 
@@ -339,12 +335,11 @@ def accepted_matrix(service, session_id, revision, origin, output, *, step_id=No
     if (manifest_path.name != 'manifest.json' or manifest_path.parent.name != 'artifact'
             or manifest_path.parent.parent.parent != output_dir):
         raise ValueError('Matrix publication differs from the managed output directory.')
-    # Inventory reads only the bounded pinned manifest. No matrix open,
+    # Inventory reads only the pinned manifest. No matrix open,
     # payload hash, authority-DAG reconstruction, or scientific IO occurs.
     with _open_matrix_source(manifest_path, root) as stream:
-        raw = stream.read(contract.MAX_MANIFEST_BYTES + 1)
-    if (len(raw) > contract.MAX_MANIFEST_BYTES
-            or hashlib.sha256(raw).hexdigest() != result['manifest_sha256']):
+        raw = stream.read()
+    if (hashlib.sha256(raw).hexdigest() != result['manifest_sha256']):
         raise ValueError('Changed matrix manifest.')
     manifest = contract.load_manifest_bytes(raw)
     if (record['publication_path'] != str(manifest_path)
@@ -551,18 +546,54 @@ class VerifiedMatrixSnapshot:
             self.close()
 
 
-class _ReservedProjectionWriter(io.RawIOBase):
-    def __init__(self, stream, admit):
-        self._stream = stream
-        self._admit = admit
+class _TemporaryFile:
+    """Account for live file extents, including random HDF5 writes and truncation."""
 
-    def writable(self):
-        return True
+    def __init__(self, owner, limit=None):
+        self.owner = owner
+        self.limit = limit
+        self.size = 0
+        self.stream = tempfile.TemporaryFile(mode='w+b', buffering=0)
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+    def _resize(self, end, operation, value):
+        if self.limit is not None and end > self.limit:
+            raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_LIMIT')
+        # Only a single extent change is atomic. The unbuffered write updates
+        # filesystem free space before another transfer checks its own growth.
+        with self.owner._lock:
+            growth = end - self.size
+            if growth > 0 and growth > self.owner._available():
+                raise MatrixDeliveryError('MATRIX_DOWNLOAD_BUSY')
+            result = operation(value)
+            self.owner._reserved_bytes += growth
+            self.size = end
+            return result
 
     def write(self, data):
-        size = memoryview(data).nbytes
-        self._admit(size)
-        return self._stream.write(data)
+        count = memoryview(data).nbytes
+        end = self.stream.tell() + count
+        if end > self.size:
+            written = self._resize(end, self.stream.write, data)
+        else:
+            written = self.stream.write(data)
+        if written != count:
+            raise OSError('Incomplete scientific snapshot write.')
+        return written
+
+    def truncate(self, size=None):
+        size = self.stream.tell() if size is None else size
+        return self._resize(size, self.stream.truncate, size)
+
+    def close(self):
+        try:
+            self.stream.close()
+        finally:
+            with self.owner._lock:
+                self.owner._reserved_bytes -= self.size
+                self.size = 0
 
 
 class MatrixDownloadPreparer:
@@ -575,7 +606,7 @@ class MatrixDownloadPreparer:
     def __init__(self, policy=None, *, registry=None):
         self.registry = registry
         from .delivery_policy import DeliveryPolicy
-        self.policy = policy or DeliveryPolicy.configured(source_default=MAX_MATRIX_BYTES)
+        self.policy = policy or DeliveryPolicy.configured()
         self._lock = Lock()
         self._active = 0
         self._reserved_bytes = 0
@@ -585,27 +616,19 @@ class MatrixDownloadPreparer:
         with self._lock:
             return self._active
 
+    def _available(self):
+        free = shutil.disk_usage(tempfile.gettempdir()).free - _DISK_MARGIN_BYTES
+        return min(free, self.policy.temporary_bytes - self._reserved_bytes)
+
     def _reserve(self, size):
         with self._lock:
-            if (self._active >= self.policy.transfers or size + self._reserved_bytes > self.policy.temporary_bytes
-                    or shutil.disk_usage(tempfile.gettempdir()).free
-                    < size + self._reserved_bytes + _DISK_MARGIN_BYTES):
+            if self._active >= self.policy.transfers or size > self._available():
                 raise MatrixDeliveryError('MATRIX_DOWNLOAD_BUSY')
             self._active += 1
-            self._reserved_bytes += size
 
-    def _release(self, size):
+    def _release(self):
         with self._lock:
             self._active -= 1
-            self._reserved_bytes -= size
-
-    def _reserve_growth(self, size):
-        """Admit extra temporary bytes under an existing transfer slot."""
-        with self._lock:
-            if (size + self._reserved_bytes > self.policy.temporary_bytes
-                    or shutil.disk_usage(tempfile.gettempdir()).free < size + self._reserved_bytes + _DISK_MARGIN_BYTES):
-                raise MatrixDeliveryError('MATRIX_DOWNLOAD_BUSY')
-            self._reserved_bytes += size
 
     def prepare(self, artifact):
         from .delivery_policy import scope
@@ -673,96 +696,74 @@ class MatrixDownloadPreparer:
             checkpoint = any(item.get('encoding') in ('model_state', 'epizoo_seq_model') and item.get('file') == model_role
                              for item in (preview['return_value'], *preview['modified_inputs'].values()))
         limit = self.policy.checkpoint_bytes if checkpoint else self.policy.source_bytes
-        if size > limit:
+        if limit is not None and size > limit:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_LIMIT')
-        if not checkpoint and not export and not h5ad and not sequence_projection and not native_projection and size > self.policy.delivered_bytes:
+        destination = self.policy.delivered_bytes or self.policy.temporary_bytes
+        if not checkpoint and not export and not h5ad and not sequence_projection and not native_projection and size > destination:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_LIMIT')
         if type(artifact.sha256) is not str or re.fullmatch('[0-9a-f]{64}', artifact.sha256) is None:
             raise MatrixDeliveryError(prefix + '_DOWNLOAD_UNAVAILABLE')
-        delivered_limit = min(size + h5ad_delivery.DESTINATION_OVERHEAD_BYTES, self.policy.delivered_bytes)
-        if native_text:
-            delivered_limit = self.policy.delivered_bytes
         original = artifact.manifest['original_source'] if integrated else None
         original_size = 0 if original is None else original['size_bytes']
         if integrated:
             if type(original_size) is not int or original_size < 1:
                 raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_UNAVAILABLE')
-            if original_size > self.policy.source_bytes:
+            if self.policy.source_bytes is not None and original_size > self.policy.source_bytes:
                 raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_LIMIT')
         extra_sources = artifact.manifest['sources'] if composed else ()
-        if (composed and (not 1 <= len(extra_sources) <= 32 or any(
-                type(s['size_bytes']) is not int or not 0 < s['size_bytes'] <= self.policy.source_bytes
+        if (composed and (not extra_sources or any(
+                type(s['size_bytes']) is not int or s['size_bytes'] < 1
+                or (self.policy.source_bytes is not None and s['size_bytes'] > self.policy.source_bytes)
                 or type(s['sha256']) is not str or re.fullmatch('[0-9a-f]{64}', s['sha256']) is None
                 for s in extra_sources))):
             raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_LIMIT')
         extra_size = sum(s['size_bytes'] for s in extra_sources)
-        if integrated or composed:
-            # Compression and heap allocation can change in a logical copy.
-            delivered_limit = min(self.policy.delivered_bytes,
-                                  self.policy.temporary_bytes - size - original_size - extra_size)
-            if delivered_limit <= 0:
-                raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_BUSY')
-        # A derivative temporarily owns both source and destination snapshots.
-        # Reserve both under the same transfer slot and disk admission policy.
-        reservation = size + delivered_limit if export else size
-        reservation += original_size + extra_size + (size if sequence else 0)
         reserved, snapshot, derivative, original_snapshot = False, None, None, None
         extra_snapshots = []
         try:
-            self._reserve(reservation)
+            self._reserve(size + original_size + extra_size)
             reserved = True
             # TemporaryFile is 0600 and anonymous/unlinked on this Linux host.
             # Retaining this descriptor avoids reopening either source or temp.
-            snapshot = tempfile.TemporaryFile(mode='w+b')
+            snapshot = _TemporaryFile(self)
             _snapshot_source(artifact.path, artifact.managed_root, size, artifact.sha256, snapshot)
             if h5ad:
                 with h5py.File(snapshot, 'r') as source:
                     omitted = _redactions(source)
                     if omitted:
-                        delivered_limit = min(self.policy.delivered_bytes, self.policy.temporary_bytes - size)
-                        if delivered_limit <= 0:
-                            raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_BUSY')
-                        self._reserve_growth(delivered_limit)
-                        reservation += delivered_limit
-                        derivative = tempfile.TemporaryFile(mode='w+b')
-                        with h5ad_delivery.export_destination(derivative, delivered_limit) as target:
+                        derivative = _TemporaryFile(self)
+                        with h5ad_delivery.export_destination(derivative, destination) as target:
                             _copy(source, target, omitted)
-                    elif size > self.policy.delivered_bytes:
+                    elif size > destination:
                         raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_LIMIT')
             elif matrix:
                 validate_matrix_h5ad(snapshot, artifact.contract, artifact.manifest)
             elif export or native_text:
-                derivative = tempfile.TemporaryFile(mode='w+b')
+                derivative = _TemporaryFile(self, destination if native_text else None)
                 if native_text:
-                    def admit(projected_bytes):
-                        nonlocal reservation
-                        if reservation - size + projected_bytes > delivered_limit:
-                            raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_LIMIT')
-                        self._reserve_growth(projected_bytes)
-                        reservation += projected_bytes
-
-                    with io.BufferedWriter(_ReservedProjectionWriter(derivative, admit), MATRIX_CHUNK_BYTES) as target:
-                        native.prepare(snapshot, artifact.role, destination=target)
+                    target = io.BufferedWriter(derivative, MATRIX_CHUNK_BYTES)
+                    native.prepare(snapshot, artifact.role, destination=target)
+                    target.detach()
                 elif composed:
                     for source in extra_sources:
-                        stream = tempfile.TemporaryFile(mode='w+b')
+                        stream = _TemporaryFile(self)
                         extra_snapshots.append(stream)
                         _snapshot_source(source['path'], source['managed_root'], source['size_bytes'], source['sha256'], stream)
                     analysis_delivery.create_composed_export(snapshot, extra_snapshots, derivative,
-                        artifact.manifest, max_bytes=delivered_limit)
+                        artifact.manifest, max_bytes=destination)
                     for stream in extra_snapshots:
                         stream.close()
                     extra_snapshots.clear()
                 elif integrated:
-                    original_snapshot = tempfile.TemporaryFile(mode='w+b')
+                    original_snapshot = _TemporaryFile(self)
                     source_path = Path(original['path'])
                     _snapshot_source(source_path, source_path.parent, original_size, original['sha256'], original_snapshot)
                     analysis_delivery.create_integrated_export(snapshot, original_snapshot, derivative,
-                        artifact.manifest, source_sha256=artifact.sha256, max_bytes=delivered_limit)
+                        artifact.manifest, source_sha256=artifact.sha256, max_bytes=destination)
                     original_snapshot.close(); original_snapshot = None
                 else:
                     analysis_delivery.create_analysis_export(snapshot, derivative, artifact.manifest,
-                        source_sha256=artifact.sha256, max_bytes=delivered_limit)
+                        source_sha256=artifact.sha256, max_bytes=destination)
             delivered_size, delivered_sha = size, artifact.sha256
             if derivative is not None:
                 delivered_size = derivative.seek(0, 2)
@@ -772,16 +773,8 @@ class MatrixDownloadPreparer:
                 snapshot, derivative = derivative, None
             elif sequence_projection or native_projection:
                 data = (native if native is not None else sequence_delivery).prepare(snapshot, artifact.role)
-                if len(data) > self.policy.delivered_bytes:
+                if len(data) > destination:
                     raise MatrixDeliveryError('SCIENTIFIC_DOWNLOAD_LIMIT')
-                if native_projection:
-                    # The source snapshot is overwritten, not duplicated. Admit
-                    # only actual growth before writing, including short-label
-                    # redaction and row-dependent CSV expansion. Keep its slot.
-                    growth = max(0, len(data) - size)
-                    if growth:
-                        self._reserve_growth(growth)
-                        reservation += growth
                 snapshot.seek(0); snapshot.truncate(); snapshot.write(data); snapshot.flush()
                 delivered_size, delivered_sha = len(data), hashlib.sha256(data).hexdigest()
             elif not (matrix or statistical or sequence or native):
@@ -790,7 +783,7 @@ class MatrixDownloadPreparer:
             snapshot.seek(0)
             resource = VerifiedMatrixSnapshot(snapshot,
                 size_bytes=delivered_size, sha256=delivered_sha,
-                source_sha256=artifact.sha256, release=lambda: self._release(reservation),
+                source_sha256=artifact.sha256, release=self._release,
                 filename=filename, content_type=content_type)
             snapshot, reserved = None, False
             return resource
@@ -818,4 +811,4 @@ class MatrixDownloadPreparer:
                         stream.close()
             finally:
                 if reserved:
-                    self._release(reservation)
+                    self._release()

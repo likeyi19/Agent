@@ -21,12 +21,9 @@ from agent.schemas import AgentPlan, AgentRequest, PlanStep, StepOutputRef
 from agent.schemas.prior_output import PriorOutputBinding
 
 from .registry import (
-    ArgumentSpec,
     SemanticLineage,
-    SemanticProducerPortSpec,
     ToolRegistry,
     UnknownToolError,
-    _semantic_result_fits_argument as _result_types_fit_argument,
 )
 
 
@@ -101,6 +98,13 @@ class SemanticRegisteredChoiceSource:
 
 
 @dataclass(frozen=True)
+class SemanticValue:
+    """An ordinary data value, restricted to arguments registered for this purpose."""
+    target_port: str
+    value: str | float | int | bool | None
+
+
+@dataclass(frozen=True)
 class SemanticQuotedParameter:
     """A Planner-scoped declaration grounded in the researcher's own text."""
 
@@ -111,8 +115,7 @@ class SemanticQuotedParameter:
     def __post_init__(self):
         _nonempty(self.target_port, 'target_port')
         for name in ('literal', 'evidence'):
-            if len(_nonempty(getattr(self, name), name)) > 4096:
-                raise ValueError('Scientific parameter quote exceeds the utterance limit.')
+            _nonempty(getattr(self, name), name)
 
 
 @dataclass(frozen=True)
@@ -131,7 +134,7 @@ class SemanticContextSource:
 
 SemanticSourceSelection: TypeAlias = (
     SemanticRequestInputSource | SemanticStepOutputSource | SemanticContextSource | SemanticRegisteredChoiceSource
-    | SemanticQuotedParameter
+    | SemanticQuotedParameter | SemanticValue
 )
 
 
@@ -151,7 +154,7 @@ class SemanticPlanStep:
             isinstance(
                 source,
                 (SemanticRequestInputSource, SemanticStepOutputSource, SemanticContextSource,
-                 SemanticRegisteredChoiceSource, SemanticQuotedParameter),
+                 SemanticRegisteredChoiceSource, SemanticQuotedParameter, SemanticValue),
             )
             for source in self.sources
         ):
@@ -211,8 +214,6 @@ class SemanticPlanCandidate:
             raise ValueError('Product has no producer in this plan.')
         titles = tuple(p.name for p in self.products) + self.retain
         _unique_strings(titles, 'result names')
-        if len(titles) > 32:
-            raise ValueError('Too many selections for one Revision.')
 
 
 class AnalysisDisposition(str, Enum):
@@ -300,7 +301,7 @@ def candidate_from_record(record):
     if any(set(row) != {'step_id','tool_name','sources','control_dependencies'} for row in record['steps']):
         raise ValueError('Invalid canonical candidate step.')
     kinds = {kind.__name__: kind for kind in (SemanticRequestInputSource,
-        SemanticStepOutputSource, SemanticContextSource, SemanticRegisteredChoiceSource, SemanticQuotedParameter)}
+        SemanticStepOutputSource, SemanticContextSource, SemanticRegisteredChoiceSource, SemanticQuotedParameter, SemanticValue)}
     def read_source(source):
         fields = {k: v for k, v in source.items() if k != 'kind'}
         if source['kind'] == 'SemanticContextSource' and 'binding' in fields:
@@ -319,248 +320,25 @@ def candidate_identity(candidate):
 
 
 @dataclass(frozen=True)
-class RequestInputBindingRule:
-    """Authorize one exact request input for one consumer semantic port."""
-
-    tool_name: str
-    target_port: str
-    argument_name: str
-    input_name: str
-    lineage: SemanticLineage | None = None
-    source_name: str | None = None
-    required_lineage: SemanticLineage | None = None
-
-    def __post_init__(self) -> None:
-        _nonempty(self.tool_name, "tool_name")
-        _nonempty(self.target_port, "target_port")
-        _nonempty(self.argument_name, "argument_name")
-        _nonempty(self.input_name, "input_name")
-        if self.source_name is not None:
-            _nonempty(self.source_name, "source_name")
-        if self.lineage is not None and not isinstance(
-            self.lineage, SemanticLineage
-        ):
-            raise TypeError("`lineage` must be a SemanticLineage or None.")
-        if self.required_lineage is not None and not isinstance(
-            self.required_lineage, SemanticLineage
-        ):
-            raise TypeError(
-                "`required_lineage` must be a SemanticLineage or None."
-            )
-
-    @property
-    def selector(self) -> str:
-        return self.input_name if self.source_name is None else self.source_name
-
-
-@dataclass(frozen=True)
 class ChannelMember:
-    """One mechanical result-field to argument mapping inside a channel."""
-
     output_key: str
     argument_name: str
 
-    def __post_init__(self) -> None:
-        _nonempty(self.output_key, "output_key")
-        _nonempty(self.argument_name, "argument_name")
-
 
 @dataclass(frozen=True)
-class StepOutputChannelRule:
-    """Authorize one semantic producer port for one consumer target port."""
-
-    producer_tool_name: str
+class OutputBinding:
     source_port: str
-    consumer_tool_name: str
     target_port: str
     members: tuple[ChannelMember, ...]
-    producer_lineage_port: str | None = None
-    required_lineage: SemanticLineage | None = None
+    producer_lineage_port: str | None
+    required_lineage: SemanticLineage | None
 
     @classmethod
-    def from_ports(cls, producer_tool, producer, consumer_tool, consumer):
-        """Map the same registered members for planned and accepted publications."""
-        fields = {m.name: m.field_name for m in producer.members}
-        names = {local: upstream for kind, local, upstream in consumer.upstream_member_names
-                 if kind == producer.semantic_type}
-        return cls(producer_tool, producer.name, consumer_tool, consumer.name,
-                   tuple(ChannelMember(fields[names.get(m.name, m.name)], m.field_name)
-                         for m in consumer.members),
-                   producer.lineage_from_port, consumer.required_lineage)
-
-    def __post_init__(self) -> None:
-        _nonempty(self.producer_tool_name, "producer_tool_name")
-        _nonempty(self.source_port, "source_port")
-        _nonempty(self.consumer_tool_name, "consumer_tool_name")
-        _nonempty(self.target_port, "target_port")
-        if not isinstance(self.members, tuple) or not self.members or not all(
-            isinstance(member, ChannelMember) for member in self.members
-        ):
-            raise TypeError("`members` must contain ChannelMember values.")
-        output_keys = tuple(member.output_key for member in self.members)
-        argument_names = tuple(member.argument_name for member in self.members)
-        if len(set(output_keys)) != len(output_keys):
-            raise ValueError("A grouped channel cannot repeat a result field.")
-        if len(set(argument_names)) != len(argument_names):
-            raise ValueError("A grouped channel cannot repeat a consumer argument.")
-        if self.producer_lineage_port is not None:
-            _nonempty(self.producer_lineage_port, "producer_lineage_port")
-        if self.required_lineage is not None and not isinstance(
-            self.required_lineage, SemanticLineage
-        ):
-            raise TypeError(
-                "`required_lineage` must be a SemanticLineage or None."
-            )
-        if (
-            self.required_lineage is not None
-            and self.producer_lineage_port is None
-        ):
-            raise ValueError(
-                "A lineage-constrained channel must name its producer lineage port."
-            )
-
-
-@dataclass(frozen=True)
-class PlanningCompilerContract:
-    """Explicit binding authority used only by semantic compilation."""
-
-    request_bindings: tuple[RequestInputBindingRule, ...] = ()
-    step_output_channels: tuple[StepOutputChannelRule, ...] = ()
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.request_bindings, tuple) or not all(
-            isinstance(rule, RequestInputBindingRule)
-            for rule in self.request_bindings
-        ):
-            raise TypeError(
-                "`request_bindings` must contain RequestInputBindingRule values."
-            )
-        if not isinstance(self.step_output_channels, tuple) or not all(
-            isinstance(rule, StepOutputChannelRule)
-            for rule in self.step_output_channels
-        ):
-            raise TypeError(
-                "`step_output_channels` must contain StepOutputChannelRule values."
-            )
-        if len(set(self.request_bindings)) != len(self.request_bindings):
-            raise ValueError("Compiler request-binding rules must be unique.")
-        if len(set(self.step_output_channels)) != len(
-            self.step_output_channels
-        ):
-            raise ValueError("Compiler step-output channels must be unique.")
-
-
-def _argument_spec(
-    registry: ToolRegistry, tool_name: str, argument_name: str
-) -> ArgumentSpec:
-    try:
-        tool = registry.get(tool_name)
-    except UnknownToolError as exc:
-        raise ValueError(
-            f"Compiler contract names unknown tool {tool_name!r}."
-        ) from exc
-    argument = tool.required_arguments.get(
-        argument_name, tool.optional_arguments.get(argument_name)
-    )
-    if argument is None:
-        raise ValueError(
-            f"Compiler contract names unknown argument "
-            f"{tool_name}.{argument_name}."
-        )
-    return argument
-
-
-def _validate_contract(
-    registry: ToolRegistry, contract: PlanningCompilerContract
-) -> None:
-    target_shapes: dict[tuple[str, str], set[str]] = {}
-    request_groups: dict[
-        tuple[str, str, str], list[RequestInputBindingRule]
-    ] = defaultdict(list)
-    for rule in contract.request_bindings:
-        _argument_spec(registry, rule.tool_name, rule.argument_name)
-        request_groups[
-            (rule.tool_name, rule.target_port, rule.selector)
-        ].append(rule)
-
-    for (tool_name, target_port, selector), rules in request_groups.items():
-        argument_names = [rule.argument_name for rule in rules]
-        input_names = [rule.input_name for rule in rules]
-        if len(set(argument_names)) != len(argument_names):
-            raise ValueError("A request-source group overlaps consumer arguments.")
-        if len(set(input_names)) != len(input_names):
-            raise ValueError("A request-source group repeats a request input.")
-        if selector not in input_names:
-            raise ValueError(
-                "A request-source selector must name one grouped request input."
-            )
-        lineages = {rule.lineage for rule in rules}
-        required_lineages = {rule.required_lineage for rule in rules}
-        if len(lineages) != 1 or len(required_lineages) != 1:
-            raise ValueError("A request-source group has conflicting lineage.")
-        lineage = rules[0].lineage
-        required_lineage = rules[0].required_lineage
-        if required_lineage is not None and lineage is not required_lineage:
-            raise ValueError("A request-source group has invalid required lineage.")
-        key = (tool_name, target_port)
-        shape = set(argument_names)
-        existing = target_shapes.setdefault(key, shape)
-        if existing != shape:
-            raise SemanticPlanCompileError(
-                "MISSING_REQUIRED_BINDING",
-                "Request alternatives for a semantic port must bind the same "
-                "consumer arguments."
-            )
-
-    for rule in contract.step_output_channels:
-        try:
-            producer = registry.get(rule.producer_tool_name)
-        except UnknownToolError as exc:
-            raise ValueError(
-                f"Compiler contract names unknown producer tool "
-                f"{rule.producer_tool_name!r}."
-            ) from exc
-        for member in rule.members:
-            consumer = _argument_spec(
-                registry, rule.consumer_tool_name, member.argument_name
-            )
-            if not consumer.allow_step_output_ref:
-                raise ValueError(
-                    f"Compiler channel targets non-reference argument "
-                    f"{rule.consumer_tool_name}.{member.argument_name}."
-                )
-            result_types = producer.result_contract.required_fields.get(
-                member.output_key
-            )
-            if result_types is None:
-                raise ValueError(
-                    f"Compiler contract names unknown result field "
-                    f"{rule.producer_tool_name}.{member.output_key}."
-                )
-            if not _result_types_fit_argument(
-                result_types, consumer.accepted_types
-            ):
-                raise ValueError(
-                    "Compiler channel result types are incompatible with its "
-                    "consumer argument."
-                )
-        key = (rule.consumer_tool_name, rule.target_port)
-        shape = {member.argument_name for member in rule.members}
-        existing = target_shapes.setdefault(key, shape)
-        if existing != shape:
-            raise SemanticPlanCompileError(
-                "MISSING_REQUIRED_BINDING",
-                "Alternatives for a semantic target port must bind the same "
-                "consumer arguments."
-            )
-    for rule in contract.step_output_channels:
-        if rule.producer_lineage_port is None:
-            continue
-        if (rule.producer_tool_name, rule.producer_lineage_port) not in target_shapes:
-            raise ValueError(
-                "Compiler channel names an unknown producer lineage port "
-                f"{rule.producer_tool_name}.{rule.producer_lineage_port}."
-            )
+    def resolve(cls, output, operand):
+        fields = operand.output_fields(output)
+        return cls(output.name, operand.name,
+                   tuple(ChannelMember(key, arg) for arg, key in fields.items()),
+                   output.lineage_from_port, operand.required_lineage)
 
 
 def _plan_id(
@@ -599,189 +377,65 @@ class _StepCompilation:
     request_inputs: set[str] = field(default_factory=set)
     dependencies: list[str] = field(default_factory=list)
     lineages: dict[str, SemanticLineage] = field(default_factory=dict)
-    channel_sources: list[tuple[str, StepOutputChannelRule]] = field(
+    channel_sources: list[tuple[str, OutputBinding]] = field(
         default_factory=list
     )
 
 
-def _bind_request_group(
-    *,
-    request: AgentRequest,
-    registry: ToolRegistry,
-    step: SemanticPlanStep,
-    state: _StepCompilation,
-    rules: tuple[RequestInputBindingRule, ...],
-) -> None:
-    missing = sorted(
-        rule.input_name for rule in rules if rule.input_name not in request.inputs
-    )
-    if missing:
-        _raise_compile(
-            "MISSING_REQUEST_SOURCE_MEMBER",
-            f"Semantic request source is missing companion inputs {missing}.",
-            diagnostic_fields={
-                "step_id": step.step_id,
-                "tool_name": step.tool_name,
-                "target_port": rules[0].target_port,
-                "input_name": rules[0].selector,
-            },
-        )
-    for rule in rules:
-        if rule.argument_name in state.arguments:
-            _raise_compile(
-                "OVERLAPPING_SOURCE_MEMBERS",
-                f"Multiple semantic sources target {step.tool_name}."
-                f"{rule.argument_name}.",
-                diagnostic_fields={
-                    "step_id": step.step_id,
-                    "tool_name": step.tool_name,
-                    "target_port": rule.target_port,
-                },
-            )
-        argument = _argument_spec(registry, step.tool_name, rule.argument_name)
-        value = request.inputs[rule.input_name]
-        try:
-            argument.validate(rule.argument_name, value)
-        except ValueError as exc:
-            raise SemanticPlanCompileError(
-                "INVALID_REQUEST_BINDING",
-                f"Authorized request input {rule.input_name!r} is invalid for "
-                f"{step.tool_name}.{rule.argument_name}.",
-                diagnostic_fields={
-                    "step_id": step.step_id,
-                    "tool_name": step.tool_name,
-                    "target_port": rule.target_port,
-                    "input_name": rule.selector,
-                },
-            ) from exc
-    first = rules[0]
-    for rule in rules:
-        state.arguments[rule.argument_name] = request.inputs[rule.input_name]
-        state.request_inputs.add(rule.input_name)
-    state.target_ports.add(first.target_port)
-    if (
-        first.required_lineage is not None
-        and first.lineage is not first.required_lineage
-    ):
-        _raise_compile(
-            "BROKEN_BRANCH_LINEAGE",
-            f"Request source for {step.tool_name}.{first.target_port} does not "
-            f"carry required {first.required_lineage.value!r} lineage.",
-            diagnostic_fields={
-                "step_id": step.step_id,
-                "tool_name": step.tool_name,
-                "target_port": first.target_port,
-                "input_name": first.selector,
-            },
-        )
-    if first.lineage is not None:
-        state.lineages[first.target_port] = first.lineage
+def _bind_request_group(inputs, step, state, port, selector):
+    source = next((s for s in port.request_sources if s.selector == selector), None)
+    diagnostic = dict(step_id=step.step_id, tool_name=step.tool_name,
+                      target_port=port.name, input_name=selector)
+    if source is None:
+        _raise_compile("UNAUTHORIZED_REQUEST_INPUT", "Unknown input for this operand.", diagnostic_fields=diagnostic)
+    if port.required_lineage and source.lineage != port.required_lineage:
+        _raise_compile("BROKEN_BRANCH_LINEAGE", "Input belongs to a different branch.", diagnostic_fields=diagnostic)
+    fields = {m.name: m.field_name for m in port.members}
+    for member in source.members:
+        if member.input_name not in inputs:
+            _raise_compile("MISSING_REQUEST_SOURCE_MEMBER", "Missing companion input.", diagnostic_fields=diagnostic)
+        state.arguments[fields[member.name]] = inputs[member.input_name]
+        state.request_inputs.add(member.input_name)
+    state.target_ports.add(port.name)
+    if source.lineage:
+        state.lineages[port.name] = source.lineage
 
 
-def _known_target_ports(
-    contract: PlanningCompilerContract, tool_name: str
-) -> set[str]:
-    return {
-        rule.target_port
-        for rule in contract.request_bindings
-        if rule.tool_name == tool_name
-    }.union(
-        rule.target_port
-        for rule in contract.step_output_channels
-        if rule.consumer_tool_name == tool_name
-    )
+def _bind_output(producer, port, source, step):
+    diagnostic = dict(step_id=step.step_id, tool_name=step.tool_name,
+                      target_port=port.name, producer_step_id=source.step_id, source_port=source.source_port)
+    outputs = [out for out in producer.semantic_planning.producer_ports
+               if port.accepts_output(out) and source.source_port in (None, out.name)]
+    if not outputs:
+        _raise_compile("WRONG_SOURCE_PORT" if source.source_port else "ZERO_VALID_CHANNELS",
+                       "The selected output does not supply this operand.", diagnostic_fields=diagnostic)
+    if len(outputs) > 1:
+        _raise_compile("AMBIGUOUS_SOURCE_PORT", "Name the output to use.", diagnostic_fields=diagnostic)
+    try:
+        return OutputBinding.resolve(outputs[0], port)
+    except ValueError as exc:
+        raise SemanticPlanCompileError("WRONG_SOURCE_PORT", str(exc), diagnostic_fields=diagnostic) from exc
 
 
-def _select_channel(
-    *,
-    contract: PlanningCompilerContract,
-    producer_tool_name: str,
-    consumer_tool_name: str,
-    consumer_step_id: str,
-    source: SemanticStepOutputSource,
-) -> StepOutputChannelRule:
-    diagnostic_fields = {
-        "step_id": consumer_step_id,
-        "tool_name": consumer_tool_name,
-        "target_port": source.target_port,
-        "producer_step_id": source.step_id,
-        "source_port": source.source_port,
-    }
-    candidates = [
-        rule
-        for rule in contract.step_output_channels
-        if rule.producer_tool_name == producer_tool_name
-        and rule.consumer_tool_name == consumer_tool_name
-        and rule.target_port == source.target_port
-    ]
-    if source.source_port is not None:
-        selected = [
-            rule for rule in candidates if rule.source_port == source.source_port
-        ]
-        if not selected:
-            _raise_compile(
-                "WRONG_SOURCE_PORT",
-                f"Producer {producer_tool_name!r} does not expose authorized "
-                f"source port {source.source_port!r} for target "
-                f"{consumer_tool_name}.{source.target_port}.",
-                diagnostic_fields=diagnostic_fields,
-            )
-    else:
-        selected = candidates
-        source_ports = {rule.source_port for rule in selected}
-        if len(source_ports) > 1:
-            _raise_compile(
-                "AMBIGUOUS_SOURCE_PORT",
-                f"Target {consumer_tool_name}.{source.target_port} accepts "
-                "multiple producer semantic ports; source_port is required.",
-                diagnostic_fields=diagnostic_fields,
-            )
-    if not selected:
-        _raise_compile(
-            "ZERO_VALID_CHANNELS",
-            f"No authorized channel connects {producer_tool_name!r} to "
-            f"{consumer_tool_name}.{source.target_port}.",
-            diagnostic_fields=diagnostic_fields,
-        )
-    if len(selected) > 1:
-        _raise_compile(
-            "MULTIPLE_VALID_CHANNELS",
-            f"Channel selection for {consumer_tool_name}."
-            f"{source.target_port} is not unique.",
-            diagnostic_fields=diagnostic_fields,
-        )
-    return selected[0]
+def _dependency_order(steps, dependencies):
+    """Topological order with request order preserved among simultaneously ready calls."""
+    from graphlib import CycleError, TopologicalSorter
+    graph = TopologicalSorter()
+    positions = {key: i for i, key in enumerate(steps)}
+    for name in steps:
+        graph.add(name, *dependencies(name))
+    try:
+        graph.prepare()
+        while graph.is_active():
+            ready = sorted(graph.get_ready(), key=positions.__getitem__)
+            for name in ready:
+                yield steps[name]
+            graph.done(*ready)
+    except CycleError:
+        _raise_compile('INVALID_SEMANTIC_GRAPH', 'The operation dependencies contain a cycle.')
 
 
-def _semantic_order(
-    candidate: SemanticPlanCandidate,
-) -> tuple[SemanticPlanStep, ...]:
-    emitted: set[str] = set()
-    ordered: list[SemanticPlanStep] = []
-    while len(ordered) < len(candidate.steps):
-        ready = []
-        for step in candidate.steps:
-            if step.step_id in emitted:
-                continue
-            dependencies = {
-                source.step_id
-                for source in step.sources
-                if isinstance(source, SemanticStepOutputSource)
-            }.union(step.control_dependencies)
-            if dependencies <= emitted:
-                ready.append(step)
-        if not ready:
-            _raise_compile(
-                "INVALID_SEMANTIC_GRAPH",
-                "The semantic source graph contains a cycle.",
-            )
-        for step in ready:
-            emitted.add(step.step_id)
-            ordered.append(step)
-    return tuple(ordered)
-
-
-def _selected_operands(tool, scientific, arguments, context):
+def _selected_operands(tool, scientific, arguments, context, registry):
     """Only an unambiguous role on this operation can constrain a historical proposal."""
     from .prior_outputs import historical_ports
     if context is None or context.task.get('tool', tool.name) != tool.name:
@@ -792,7 +446,7 @@ def _selected_operands(tool, scientific, arguments, context):
     selected = defaultdict(list)
     for item in context.items:
         if item.selected:
-            roles = historical_ports(tool, item.binding, scientific) & active
+            roles = historical_ports(tool, item.binding, scientific, registry) & active
             if len(roles) == 1:
                 selected[roles.pop()].append(item.binding)
     return selected
@@ -802,7 +456,6 @@ def _analyze_candidate(
     request: AgentRequest,
     candidate: SemanticPlanCandidate,
     registry: ToolRegistry,
-    contract: PlanningCompilerContract,
     *,
     planner_name: str = "semantic-compiler-contract",
     bindings: Mapping[str, Mapping[str, object]] | None = None,
@@ -818,11 +471,6 @@ def _analyze_candidate(
         raise TypeError("`candidate` must be a SemanticPlanCandidate.")
     if not isinstance(registry, ToolRegistry):
         raise TypeError("`registry` must be a ToolRegistry.")
-    if not isinstance(contract, PlanningCompilerContract):
-        raise TypeError("`contract` must be a PlanningCompilerContract.")
-    _nonempty(planner_name, "planner_name")
-    _validate_contract(registry, contract)
-
     from .active_context import current_context
     from .prior_outputs import channel_for, historical_ports, validate_binding
     context = current_context()
@@ -832,7 +480,10 @@ def _analyze_candidate(
         # Normalize proposals before capturing the candidate. Repeated operations
         # and previously captured bindings do not have a unique replacement.
         def current_source(step, source):
-            if isinstance(source, SemanticContextSource) and source.handle is not None:
+            if not isinstance(source, SemanticContextSource) or source.handle is None or not registry.contains(step.tool_name):
+                return source
+            port = registry.get(step.tool_name).input_ports.get(source.target_port)
+            if port and not port.minimum_items:
                 assigned = [r['input'] for r in roles if r['tool'] == step.tool_name and r['port'] == source.target_port]
                 if len(assigned) == 1 and sum(s.tool_name == step.tool_name for s in candidate.steps) == 1:
                     return SemanticRequestInputSource(source.target_port, assigned[0])
@@ -863,7 +514,7 @@ def _analyze_candidate(
                 f"Semantic step selects unknown tool {step.tool_name!r}.",
             ) from exc
         state = states[step.step_id]
-        known_ports = _known_target_ports(contract, step.tool_name)
+        known_ports = tool.input_ports
         for source in step.sources:
             if source.target_port not in known_ports:
                 _raise_compile(
@@ -876,7 +527,9 @@ def _analyze_candidate(
                         "target_port": source.target_port,
                     },
                 )
-            if source.target_port in state.target_ports:
+            port = tool.input_ports[source.target_port]
+            ordered_input = port.minimum_items
+            if source.target_port in state.target_ports and not ordered_input:
                 _raise_compile(
                     "DUPLICATE_TARGET_SOURCE",
                     f"Step {step.step_id!r} selects target port "
@@ -887,10 +540,18 @@ def _analyze_candidate(
                         "target_port": source.target_port,
                     },
                 )
+            if isinstance(source, SemanticValue):
+                field = port.members[0].field_name
+                if len(port.members) != 1 or not tool.accepts_value(field):
+                    _raise_compile('INVALID_REQUEST_BINDING', 'This input requires an authorized source.')
+                if any(m.input_name in original_inputs for offer in port.request_sources for m in offer.members):
+                    _raise_compile('EXPLICIT_PARAMETER_CONFLICT', 'Use the supplied parameter.')
+                state.arguments[field] = source.value
+                state.target_ports.add(port.name)
+                continue
             if isinstance(source, SemanticQuotedParameter):
                 continue  # Ground after the selected function and request sources are known.
             if isinstance(source, SemanticRegisteredChoiceSource):
-                port = next(p for p in tool.semantic_planning.consumer_ports if p.name == source.target_port)
                 argument = (dict(tool.required_arguments) | dict(tool.optional_arguments)).get(port.members[0].field_name)
                 if (len(port.members) != 1 or argument is None or argument.planning is None
                         or not argument.planning.planner_choice or source.choice not in argument.choices):
@@ -924,12 +585,12 @@ def _analyze_candidate(
                     if request.inputs.get('trained_model_sha256') != binding.manifest_sha256:
                         raise SemanticPlanCompileError('PRIOR_OUTPUT_INVALID',
                             'Historical model differs from the explicitly selected checkpoint.')
-                    rules = tuple(rule for rule in contract.request_bindings
-                                  if rule.tool_name == step.tool_name and rule.target_port == 'model'
-                                  and rule.selector == 'trained_model_path')
-                    _bind_request_group(request=request, registry=registry, step=step, state=state, rules=rules)
+                    _bind_request_group(request.inputs, step, state, port, 'trained_model_path')
                     continue
                 for member in channel.members:
+                    if ordered_input:
+                        state.arguments.setdefault(member.argument_name, []).append(PriorOutputRef(binding, member.output_key))
+                        continue
                     if member.argument_name in state.arguments:
                         raise SemanticPlanCompileError('OVERLAPPING_SOURCE_MEMBERS', 'Overlapping historical source.')
                     state.arguments[member.argument_name] = PriorOutputRef(binding, member.output_key)
@@ -938,6 +599,15 @@ def _analyze_candidate(
                     state.lineages[source.target_port] = channel.required_lineage
                 continue
             if isinstance(source, SemanticRequestInputSource):
+                if ordered_input:
+                    field = port.members[0].field_name
+                    value = port.ordered_value(request.inputs, source.input_name)
+                    if value is None:
+                        raise SemanticPlanCompileError('UNAUTHORIZED_REQUEST_INPUT', 'Unknown ordered source.')
+                    state.arguments.setdefault(field, []).append(value)
+                    state.request_inputs.add(field)
+                    state.target_ports.add(port.name)
+                    continue
                 if source.input_name not in request.inputs:
                     _raise_compile(
                         "UNKNOWN_REQUEST_INPUT",
@@ -950,39 +620,8 @@ def _analyze_candidate(
                             "input_name": source.input_name,
                         },
                     )
-                rules = [
-                    rule
-                    for rule in contract.request_bindings
-                    if rule.tool_name == step.tool_name
-                    and rule.target_port == source.target_port
-                    and rule.selector == source.input_name
-                ]
-                if not rules:
-                    _raise_compile(
-                        "UNAUTHORIZED_REQUEST_INPUT",
-                        f"Request input {source.input_name!r} is not authorized "
-                        f"for {step.tool_name}.{source.target_port}.",
-                        diagnostic_fields={
-                            "step_id": step.step_id,
-                            "tool_name": step.tool_name,
-                            "target_port": source.target_port,
-                            "input_name": source.input_name,
-                        },
-                    )
-                _bind_request_group(
-                    request=request,
-                    registry=registry,
-                    step=step,
-                    state=state,
-                    rules=tuple(rules),
-                )
-                if all(rule.argument_name in tool.optional_arguments or (
-                        tool.required_arguments[rule.argument_name].planning is not None
-                        and tool.required_arguments[rule.argument_name].planning.scientific_parameter)
-                        for rule in rules):
-                    # Explicitly scoped required scientific declarations (e.g.
-                    # EpiZoo species) also disambiguate optional consumers.
-                    explicit_optional_inputs.add(source.input_name)
+                _bind_request_group(request.inputs, step, state, port, source.input_name)
+                explicit_optional_inputs.add(source.input_name)
                 continue
 
             producer = semantic_steps.get(source.step_id)
@@ -999,14 +638,13 @@ def _analyze_candidate(
                         "source_port": source.source_port,
                     },
                 )
-            channel = _select_channel(
-                contract=contract,
-                producer_tool_name=producer.tool_name,
-                consumer_tool_name=step.tool_name,
-                consumer_step_id=step.step_id,
-                source=source,
-            )
+            if not registry.contains(producer.tool_name) or registry.get(producer.tool_name).semantic_planning is None:
+                _raise_compile('UNKNOWN_TOOL', 'Unknown producer.')
+            channel = _bind_output(registry.get(producer.tool_name), port, source, step)
             for member in channel.members:
+                if ordered_input:
+                    state.arguments.setdefault(member.argument_name, []).append(StepOutputRef(source.step_id, member.output_key))
+                    continue
                 if member.argument_name in state.arguments:
                     _raise_compile(
                         "OVERLAPPING_SOURCE_MEMBERS",
@@ -1040,134 +678,42 @@ def _analyze_candidate(
                     },
                 )
 
-    request_rules_by_target: dict[
-        tuple[str, str], dict[str, list[RequestInputBindingRule]]
-    ] = defaultdict(lambda: defaultdict(list))
-    for rule in contract.request_bindings:
-        request_rules_by_target[(rule.tool_name, rule.target_port)][
-            rule.selector
-        ].append(rule)
-
-    optional_occurrences: dict[str, int] = defaultdict(int)
-    for step in candidate.steps:
-        tool = registry.get(step.tool_name)
-        for (tool_name, _target_port), grouped in request_rules_by_target.items():
-            if tool_name != step.tool_name:
-                continue
-            available = [
-                (selector, rules)
-                for selector, rules in grouped.items()
-                if all(rule.input_name in request.inputs for rule in rules)
-                and request_source_applies(tool, selector, states[step.step_id].arguments.get('function_name'))
-            ]
-            if len(available) != 1:
-                continue
-            selector, rules = available[0]
-            if all(rule.argument_name in tool.optional_arguments for rule in rules):
-                optional_occurrences[selector] += 1
-
-    ordered = _semantic_order(candidate)
-    ancestors = {}
+    ordered = tuple(_dependency_order(semantic_steps,
+        lambda name: (*states[name].dependencies, *semantic_steps[name].control_dependencies)))
+    # A supplied value with no explicit target can fill one unambiguous slot.
+    # Never infer an edge from the other tools that happen to be present.
+    available = []
+    optional_occurrences = defaultdict(int)
     for step in ordered:
-        dependencies = {*states[step.step_id].dependencies, *step.control_dependencies}
-        ancestors[step.step_id] = dependencies.union(*(ancestors[parent] for parent in dependencies))
-
-    def possible_producer(step, target_port):
-        return any(
-            producer.step_id != step.step_id
-            and step.step_id not in ancestors[producer.step_id]
-            and channel.producer_tool_name == producer.tool_name
-            and channel.consumer_tool_name == step.tool_name
-            and channel.target_port == target_port
-            for producer in candidate.steps
-            for channel in contract.step_output_channels
-        )
-
-    for step in candidate.steps:
         tool = registry.get(step.tool_name)
         state = states[step.step_id]
-        for (tool_name, target_port), grouped in request_rules_by_target.items():
-            if tool_name != step.tool_name or target_port in state.target_ports:
+        function = state.arguments.get('function_name')
+        for port in tool.input_ports.values():
+            if port.minimum_items or port.name in state.target_ports:
                 continue
-            partial = [
-                (selector, rules)
-                for selector, rules in grouped.items()
-                if selector in request.inputs
-                and not all(rule.input_name in request.inputs for rule in rules)
-                and request_source_applies(tool, selector, state.arguments.get('function_name'))
-            ]
-            if partial:
-                missing = sorted(
-                    rule.input_name
-                    for _selector, rules in partial
-                    for rule in rules
-                    if rule.input_name not in request.inputs
-                )
-                _raise_compile(
-                    "MISSING_REQUEST_SOURCE_MEMBER",
-                    f"Semantic request source is missing companion inputs {missing}.",
-                    diagnostic_fields={
-                        "step_id": step.step_id,
-                        "tool_name": step.tool_name,
-                        "target_port": target_port,
-                        "input_name": partial[0][0],
-                    },
-                )
-            available = [
-                (selector, rules)
-                for selector, rules in grouped.items()
-                if all(rule.input_name in request.inputs for rule in rules)
-                and request_source_applies(tool, selector, state.arguments.get('function_name'))
-            ]
-            if len(available) > 1:
-                _raise_compile(
-                    "AMBIGUOUS_REQUEST_INPUT",
-                    f"Target {step.tool_name}.{target_port} accepts multiple "
-                    "available request inputs; explicit selection is required.",
-                    diagnostic_fields={
-                        "step_id": step.step_id,
-                        "tool_name": step.tool_name,
-                        "target_port": target_port,
-                    },
-                )
-            if not available:
-                continue
-            selector, rules = available[0]
-            if possible_producer(step, target_port):
-                _raise_compile(
-                    "AMBIGUOUS_SOURCE_SELECTION",
-                    f"Target {step.tool_name}.{target_port} can use either a "
-                    "request input or a selected producer; source selection "
-                    "must be explicit.",
-                    diagnostic_fields={
-                        "step_id": step.step_id,
-                        "tool_name": step.tool_name,
-                        "target_port": target_port,
-                    },
-                )
-            if all(rule.argument_name in tool.optional_arguments for rule in rules):
-                if optional_occurrences[selector] > 1:
-                    if selector not in explicit_optional_inputs:
-                        _raise_compile(
-                            "AMBIGUOUS_OPTIONAL_INPUT_SCOPE",
-                            f"Optional request input {selector!r} can apply "
-                            "to multiple selected steps; scope must be explicit.",
-                            diagnostic_fields={
-                                "step_id": step.step_id,
-                                "tool_name": step.tool_name,
-                                "target_port": target_port,
-                                "input_name": selector,
-                            },
-                        )
-                    continue
-            _bind_request_group(
-                request=request,
-                registry=registry,
-                step=step,
-                state=state,
-                rules=tuple(rules),
-            )
+            selectors = [s.selector for s in port.request_sources if s.selector in request.inputs
+                         and request_source_applies(tool, s.selector, function)]
+            if len(selectors) > 1:
+                _raise_compile("AMBIGUOUS_REQUEST_INPUT", "Choose one supplied input for this operand.",
+                               diagnostic_fields=dict(step_id=step.step_id, tool_name=tool.name, target_port=port.name))
+            if selectors:
+                available.append((step, port, selectors[0]))
+                if not port.required:
+                    optional_occurrences[selectors[0]] += 1
 
+    for step, port, selector in available:
+        if not port.required:
+            if selector in explicit_optional_inputs:
+                continue
+            if optional_occurrences[selector] > 1:
+                _raise_compile("AMBIGUOUS_OPTIONAL_INPUT_SCOPE", "Choose the operation for this setting.",
+                               diagnostic_fields=dict(step_id=step.step_id, tool_name=step.tool_name,
+                                                      target_port=port.name, input_name=selector))
+        _bind_request_group(request.inputs, step, states[step.step_id], port, selector)
+
+    for step in ordered:
+        state = states[step.step_id]
+        tool = registry.get(step.tool_name)
         for name in state.request_inputs:
             if not request_source_applies(tool, name, state.arguments.get('function_name')):
                 _raise_compile('UNAUTHORIZED_REQUEST_INPUT',
@@ -1249,7 +795,7 @@ def _analyze_candidate(
         if tool.semantic_planning is None or not historical and resolve_ports is None:
             continue
         scientific = tool.selected_scientific_contract(arguments)
-        exact = _selected_operands(tool, scientific, arguments, context)
+        exact = _selected_operands(tool, scientific, arguments, context, registry)
         required = scientific.parameters.get('required_ports', ())
         # A supplied reference is an operand in its own right. Only displace
         # a proposal that conflicts with its role or a researcher selection.
@@ -1261,7 +807,7 @@ def _analyze_candidate(
             options = exact.get(port.name, ())
             proposal = source.handle is not None and resolve_ports is not None
             conflicting = options and (current.binding not in options or proposal and len(options) > 1)
-            if not conflicting and port.name in historical_ports(tool, current.binding, scientific):
+            if not conflicting and port.name in historical_ports(tool, current.binding, scientific, registry):
                 continue
             if not proposal:
                 _raise_compile('EXPLICIT_INPUT_CONFLICT', 'Historical source conflicts with its scientific role.',
@@ -1276,8 +822,6 @@ def _analyze_candidate(
             if any(m.field_name in arguments for m in port.members):
                 continue
             if not (port.request_sources and port.name in tool.source_input_types or port.accepted_upstream_types):
-                continue
-            if possible_producer(step, port.name):
                 continue
             additions = resolve_ports(tool, port, arguments, step_id=step.step_id,
                 required=port.required or port.name in required)
@@ -1298,7 +842,7 @@ def _analyze_candidate(
                 except (ValueError, OSError) as exc:
                     raise SemanticPlanCompileError('PRIOR_OUTPUT_INVALID',
                         'The accepted scientific input could not be verified.') from exc
-                if (port.name not in historical_ports(tool, binding, scientific)
+                if (port.name not in historical_ports(tool, binding, scientific, registry)
                         or port.name in exact and binding not in exact[port.name]):
                     _raise_compile('EXPLICIT_INPUT_CONFLICT', 'Resolver substituted a selected historical operand.')
                 lineage = channel.required_lineage
@@ -1385,11 +929,10 @@ def _analyze_candidate(
     for step in candidate.steps:
         tool = registry.get(step.tool_name)
         function = states[step.step_id].arguments.get('function_name')
-        for rule in contract.request_bindings:
-            if (rule.tool_name == tool.name and rule.target_port in tool.source_input_types
-                    and request_source_applies(tool, rule.selector, function)
-                    and rule.selector in request.inputs):
-                selected_argument_names.add(rule.input_name)
+        for name in tool.source_input_types:
+            for source in tool.input_ports[name].request_sources:
+                if source.selector in request.inputs and request_source_applies(tool, source.selector, function):
+                    selected_argument_names.update(m.input_name for m in source.members)
     bound_request_inputs = {
         input_name
         for state in states.values()
@@ -1417,39 +960,17 @@ def _analyze_candidate(
         try:
             registry.validate_arguments(step.tool_name, states[step.step_id].arguments, require_complete=False)
         except ValueError as exc:
-            raise SemanticPlanCompileError('INVALID_COMPILED_ARGUMENTS', 'Invalid supplied arguments.',
+            raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Invalid supplied arguments.',
                 diagnostic_fields=dict(step_id=step.step_id, tool_name=step.tool_name)) from exc
-        tool = registry.get(step.tool_name)
-        arguments = states[step.step_id].arguments
-        if tool.native_functions is not None and arguments.get('function_name') is not None:
-            functions = dict(tool.native_functions.functions)
-            function = arguments['function_name']
-            kwargs = arguments.get('kwargs', {})
-            if function not in functions or not isinstance(kwargs, Mapping) or set(kwargs) - set(functions[function]):
-                raise SemanticPlanCompileError('INVALID_COMPILED_ARGUMENTS', 'Unregistered native function or keyword.',
-                    diagnostic_fields=dict(step_id=step.step_id, tool_name=step.tool_name))
         for producer_id, channel in states[step.step_id].channel_sources:
             producer = semantic_steps[producer_id]
-            catalog = registry.get(producer.tool_name).native_functions
+            owner = registry.get(producer.tool_name)
             arguments = states[producer_id].arguments
-            if catalog and catalog.output_available and arguments.get('function_name') is not None:
-                if any(not catalog.output_available(arguments, member.output_key) for member in channel.members):
+            if arguments.get('function_name') is not None:
+                if not owner.publishes(arguments, (member.output_key for member in channel.members)):
                     raise SemanticPlanCompileError('WRONG_SOURCE_PORT', 'The selected native function cannot publish this source.',
                         diagnostic_fields=dict(step_id=step.step_id, tool_name=step.tool_name,
                             producer_step_id=producer_id, source_port=channel.source_port, target_port=channel.target_port))
-    # Semantic types identify objects; scientific owners describe their contents.
-    # This pass is pure even for future outputs and precedes all materialization.
-    from .scientific_inputs import OperationPreparationContext, ScientificDiagnostic, validate_input_properties
-    sources = {step.step_id: (step.tool_name, MappingProxyType(states[step.step_id].arguments))
-               for step in candidate.steps}
-    selected = MappingProxyType(sources)
-    for step in candidate.steps:
-        tool=registry.get(step.tool_name)
-        scientific_context=OperationPreparationContext(tool,step.step_id,registry,selected,{}, {},[],None,None,{},observe_existing=False)
-        try:
-            validate_input_properties(states[step.step_id].arguments,scientific_context)
-        except ScientificDiagnostic as exc:
-            raise SemanticPlanCompileError(exc.code,str(exc),diagnostic_fields=dict(step_id=step.step_id,tool_name=tool.name)) from exc
     for step in ordered:
         tool = registry.get(step.tool_name)
         state = states[step.step_id]
@@ -1497,17 +1018,17 @@ def _analyze_candidate(
         operations, tuple(requirements), blocked_lineages=tuple(blocked_lineages))
 
 
-def prepare_analysis(analysis, registry, prepare_inputs=None, contract=None):
+def prepare_analysis(analysis, registry, prepare_inputs=None):
     """Finish already resolved operations in dependency order, without rebinding the DAG."""
     if analysis.error:
         return analysis
     try:
-        return _prepare_operations(analysis, registry, prepare_inputs, contract)
+        return _prepare_operations(analysis, registry, prepare_inputs)
     except SemanticPlanCompileError as exc:
         return CandidateAnalysis(analysis.candidate, AnalysisDisposition.INVALID, error=exc)
 
 
-def _prepare_operations(analysis, registry, prepare_inputs, contract):
+def _prepare_operations(analysis, registry, prepare_inputs):
     from .native_parameters import missing_clustering_parameters, required_thresholds
     from .scientific_inputs import ScientificDiagnostic, missing_contract_ports
     from agent.schemas import PriorOutputRef
@@ -1517,12 +1038,13 @@ def _prepare_operations(analysis, registry, prepare_inputs, contract):
     if any(r.kind == 'scope' for r in requirements):
         prepare_inputs = None
     operations = {op.step_id: op for op in analysis.operations}
+    new_dependencies = False
     sources = {key: (op.tool_name, op.arguments) for key, op in operations.items()}
     selected = MappingProxyType(sources)
     for step in analysis.operations:
         tool = registry.get(step.tool_name)
         application_inputs = tool.application_inputs
-        arguments = {k: v if isinstance(v, (StepOutputRef, PriorOutputRef)) else _serialize(v)
+        arguments = {k: v if k in tool.ordered_arguments or isinstance(v, (StepOutputRef, PriorOutputRef)) else _serialize(v)
                      for k, v in step.arguments.items()}
         if prepare_inputs is not None:
             # An owner may fill absent settings from a selected, verified parent.
@@ -1544,21 +1066,18 @@ def _prepare_operations(analysis, registry, prepare_inputs, contract):
                 if not isinstance(value, StepOutputRef):
                     continue
                 producer = operations.get(value.step_id)
-                if contract is None:
-                    contract = build_semantic_compiler_contract(registry)
-                channels = [ch for ch in contract.step_output_channels if producer is not None
-                    and ch.producer_tool_name == producer.tool_name and ch.consumer_tool_name == step.tool_name
-                    and any(m.argument_name == name and m.output_key == value.output_key for m in ch.members)]
-                if not channels:
-                    raise SemanticPlanCompileError('WRONG_SOURCE_PORT', 'Materialized dependency has no authoritative source channel.')
-                catalog = registry.get(producer.tool_name).native_functions
+                if producer is None:
+                    raise SemanticPlanCompileError('UNKNOWN_DEPENDENCY', 'Unknown prepared dependency.')
+                owner = registry.get(producer.tool_name)
                 producer_args = operations[producer.step_id].arguments
-                if catalog and catalog.output_available and producer_args.get('function_name') is not None:
-                    if not catalog.output_available(producer_args, value.output_key):
+                if producer_args.get('function_name') is not None:
+                    if not owner.publishes(producer_args, (value.output_key,)):
                         raise SemanticPlanCompileError('WRONG_SOURCE_PORT', 'Materialized dependency cannot be published by this function.')
             arguments = prepared
             sources[step.step_id] = (step.tool_name, MappingProxyType(prepared))
-            extra = (v.step_id for v in prepared.values() if isinstance(v, StepOutputRef))
+            extra = [v.step_id for v in prepared.values()
+                     if isinstance(v, StepOutputRef) and v.step_id not in step.dependencies]
+            new_dependencies |= bool(extra)
             operations[step.step_id] = replace(step, arguments=prepared,
                 dependencies=tuple(dict.fromkeys((*step.dependencies, *extra))))
             if changed:
@@ -1590,10 +1109,8 @@ def _prepare_operations(analysis, registry, prepare_inputs, contract):
         for name in missing_thresholds:
             requirements.append(ScientificRequirement(candidate_id, step.step_id, step.tool_name,
                 arguments.get('function_name'), name, name, 'scalar'))
-    operations = tuple(operations.values())
-    if prepare_inputs is not None:
-        _semantic_order(SemanticPlanCandidate(tuple(SemanticPlanStep(op.step_id, op.tool_name,
-            control_dependencies=op.dependencies) for op in operations)))
+    operations = (tuple(_dependency_order(operations, lambda name: operations[name].dependencies))
+                  if new_dependencies else tuple(operations.values()))
     unique = {}
     for requirement in requirements:
         unique.setdefault(requirement.requirement_id, requirement)
@@ -1612,19 +1129,18 @@ def _prepare_operations(analysis, registry, prepare_inputs, contract):
         operations, requirements, tuple(blocked_checks))
 
 
-def resolve_candidate(request, candidate, registry, contract=None, *, bindings=None, resolve_ports=None):
+def resolve_candidate(request, candidate, registry, *, bindings=None, resolve_ports=None):
     """Resolve the proposed graph, leaving owner preparation to the caller."""
     try:
-        return _analyze_candidate(request, candidate, registry,
-            contract or build_semantic_compiler_contract(registry), bindings=bindings, resolve_ports=resolve_ports)
+        return _analyze_candidate(request, candidate, registry, bindings=bindings, resolve_ports=resolve_ports)
     except SemanticPlanCompileError as exc:
         return CandidateAnalysis(candidate, AnalysisDisposition.INVALID, error=exc)
 
 
-def analyze_candidate(request, candidate, registry, contract=None, *, bindings=None, prepare_inputs=None, resolve_ports=None):
+def analyze_candidate(request, candidate, registry, *, bindings=None, prepare_inputs=None, resolve_ports=None):
     """Analyze a candidate without ever constructing an executable AgentPlan."""
-    analysis = resolve_candidate(request, candidate, registry, contract, bindings=bindings, resolve_ports=resolve_ports)
-    result = prepare_analysis(analysis, registry, prepare_inputs, contract)
+    analysis = resolve_candidate(request, candidate, registry, bindings=bindings, resolve_ports=resolve_ports)
+    result = prepare_analysis(analysis, registry, prepare_inputs)
     if not result.requirements:
         return result
     from .preparation_dependencies import requirement_sources
@@ -1632,13 +1148,13 @@ def analyze_candidate(request, candidate, registry, contract=None, *, bindings=N
     return replace(result, requirements=tuple(replace(r, **scopes[r.step_id]) for r in result.requirements))
 
 
-def compile_semantic_plan(request, candidate, registry, contract, *,
+def compile_semantic_plan(request, candidate, registry, *,
                           planner_name='semantic-compiler-contract', bindings=None, prepare_inputs=None):
     """Strict materialization uses exactly the same analysis as preparation."""
     if prepare_inputs is None:
         from .active_context import prepare_selected_inputs
         prepare_inputs = prepare_selected_inputs
-    analysis = analyze_candidate(request, candidate, registry, contract,
+    analysis = analyze_candidate(request, candidate, registry,
                                  bindings=bindings, prepare_inputs=prepare_inputs)
     return compile_analysis(request, analysis, registry, planner_name=planner_name)
 
@@ -1655,8 +1171,6 @@ def compile_analysis(request, analysis, registry, *, planner_name='semantic-comp
             f'Semantic step {first.step_id!r} has unresolved required arguments {missing}.',
             diagnostic_fields=dict(step_id=first.step_id, tool_name=first.tool_name,
                                    target_port=first.port, argument_names=missing))
-    for operation in analysis.operations:
-        registry.validate_arguments(operation.tool_name, operation.arguments)
     compiled_steps = isolate_output_directories(tuple(PlanStep(
         step_id=op.step_id, tool_name=op.tool_name, arguments=op.arguments,
         depends_on=op.dependencies) for op in analysis.operations))
@@ -1692,76 +1206,3 @@ def isolate_output_directories(steps: tuple[PlanStep, ...]) -> tuple[PlanStep, .
         hashlib.sha256(step.step_id.encode('utf-8')).hexdigest())))
         if isinstance(step.arguments.get('output_dir'), (str, Path))
         and Path(step.arguments['output_dir']) in shared else step for step in steps)
-
-
-def build_semantic_compiler_contract(
-    registry: ToolRegistry,
-) -> PlanningCompilerContract:
-    """Derive compiler authority exclusively from registered semantic metadata."""
-
-    if not isinstance(registry, ToolRegistry):
-        raise TypeError("`registry` must be a ToolRegistry.")
-
-    request_bindings: list[RequestInputBindingRule] = []
-    channels: list[StepOutputChannelRule] = []
-    producers: dict[
-        str, list[tuple[str, SemanticProducerPortSpec]]
-    ] = defaultdict(list)
-
-    for tool_name in registry.names():
-        tool = registry.get(tool_name)
-        semantic = tool.semantic_planning
-        if semantic is None:
-            continue
-        for producer in semantic.producer_ports:
-            producers[producer.semantic_type].append((tool_name, producer))
-        for consumer in semantic.consumer_ports:
-            arguments = {
-                member.name: member.field_name for member in consumer.members
-            }
-            for source in consumer.request_sources:
-                for member in source.members:
-                    request_bindings.append(
-                        RequestInputBindingRule(
-                            tool_name=tool_name,
-                            target_port=consumer.name,
-                            argument_name=arguments[member.name],
-                            input_name=member.input_name,
-                            lineage=source.lineage,
-                            source_name=source.selector,
-                            required_lineage=consumer.required_lineage,
-                        )
-                    )
-
-    for consumer_tool_name in registry.names():
-        tool = registry.get(consumer_tool_name)
-        semantic = tool.semantic_planning
-        if semantic is None:
-            continue
-        for consumer in semantic.consumer_ports:
-            for semantic_type in consumer.accepted_upstream_types:
-                for producer_tool_name, producer in producers[semantic_type]:
-                    if consumer.accepts_output(producer_tool_name, producer):
-                        channels.append(StepOutputChannelRule.from_ports(
-                            producer_tool_name, producer, consumer_tool_name, consumer))
-
-    contract = PlanningCompilerContract(tuple(request_bindings), tuple(channels))
-    _validate_contract(registry, contract)
-    return contract
-
-
-__all__ = [
-    "ChannelMember",
-    "PlanningCompilerContract",
-    "RequestInputBindingRule",
-    "SemanticLineage",
-    "SemanticPlanCandidate",
-    "SemanticPlanCompileError",
-    "SemanticPlanStep",
-    "SemanticRequestInputSource",
-    "SemanticSourceSelection",
-    "SemanticStepOutputSource",
-    "StepOutputChannelRule",
-    "build_semantic_compiler_contract",
-    "compile_semantic_plan",
-]

@@ -17,12 +17,13 @@ class Integration(Model):
         if 'turn_schema_version' in data:
             decision = dict(kind='execute_plan', target=owner.RDI_TRAIN, context='new',
                             arguments=[dict(tool=owner.RDI_TRAIN, argument='method', literal='EpiAgent', value='epiagent', evidence='EpiAgent')],
-                            roles=[dict(tool='concat_cells', port=f'dataset_{i+1}', source=f'source.{i}') for i in range(2)])
+                            roles=[dict(tool='concat_cells', port='datasets', source=f'source.{i}') for i in range(2)])
             if self.explicit:
                 decision['missing_parameters'] = ['steps','batch_size','learning_rate','warmup_steps']
             return json.dumps(dict(turn_schema_version=1, decision=decision, language='zh'))
         if 'semantic_prompt_version' in data:
-            sources = [dict(target=f'dataset_{i}', source=dict(kind='input', input=f'input_{i}_path')) for i in (1, 2)]
+            sources = [dict(target='datasets', source=dict(kind='input', input=row['input']))
+                       for row in data['research_context']['task']['input_roles']]
             sources.append(dict(target='source_label', source=dict(kind='registered_choice', choice='dataset')))
             steps = [dict(step_id='combine', tool='concat_cells', sources=sources, control_dependencies=[]),
                      dict(step_id='train', tool=owner.RDI_TRAIN, control_dependencies=[], sources=[
@@ -160,7 +161,7 @@ def test_future_matrix(tmp_path, monkeypatch, signals, declared, expected):
             data.obs['dataset'] = 'keep'
             data.obs['source_file'] = 'keep'
         data.write_h5ad(path)
-        combined[f'input_{i}_path'] = str(path)
+        combined.setdefault('input_paths', []).append(str(path))
     args = dict(input_path=StepOutputRef('combine', 'matrix_path'))
     if declared:
         args['matrix_semantics'] = declared
@@ -216,7 +217,7 @@ def test_reselection_after_failed_integration(tmp_path, monkeypatch):
                 task = data['research_context']['task']
                 if not self.history:
                     roles = task['input_roles']
-                    assert [r['input'] for r in roles] == ['input_1_path','input_2_path']
+                    assert all(r['input'] == r['source'] for r in roles)
                     assert [r['source'] for r in roles] == (['source.1','source.0'] if self.reverse else ['source.0','source.1'])
                     assert str(tmp_path) not in prompt
                 if self.history or self.propose_history:
@@ -300,7 +301,7 @@ def test_reselection_after_failed_integration(tmp_path, monkeypatch):
                 with pytest.raises(InteractiveBoundaryError):
                     app.prepare_turn_scientific_artifact('other', result.turn_id, handle)
                 assert not app._application.sessions.load('session').revisions
-            assert [combine.resolved_arguments[f'input_{j}_path'] for j in (1,2)] == [paths[j] for j in order]
+            assert list(combine.resolved_arguments['input_paths']) == [paths[j] for j in order]
             output = combine.result['matrix_path']
             assert consumed[-1]['input_path'] == output and output not in outputs
             outputs.append(output)
@@ -353,7 +354,7 @@ def test_overlapping_batch_annotations_require_a_decision(tmp_path):
         data.obs['dataset'] = ['a', 'b']
         data.obs['study'] = str(i)
         data.write_h5ad(path)
-        inputs[f'input_{i}_path'] = str(path)
+        inputs.setdefault('input_paths', []).append(str(path))
     args = dict(input_path=StepOutputRef('combine', 'matrix_path'))
     selected = dict(combine=('concat_cells', inputs), train=(owner.RDI_TRAIN, args))
     context = OperationPreparationContext(registry.get('concat_cells'), 'combine', registry,
@@ -374,23 +375,20 @@ def test_overlapping_batch_annotations_require_a_decision(tmp_path):
         prepare_operation(dict(inputs, label='study'), context)
 
 
-def test_current_role_replaces_a_proposed_history_port():
+def test_ordered_assignment_cannot_silently_replace_unavailable_history():
     from agent.orchestration import (AgentRequest, SemanticPlanCandidate, SemanticPlanStep,
                                      SemanticRequestInputSource, build_default_tool_registry)
     from agent.orchestration.active_context import ActivePlanningContext, planning_context
     from agent.orchestration.semantic_compiler import SemanticContextSource, analyze_candidate
 
-    roles = [dict(tool='concat_cells', port='dataset_1', source='source.0', input='input_1_path')]
-    request = AgentRequest('request', 'Combine the selected files.',
-                           dict(input_1_path='first.h5ad', input_2_path='second.h5ad'))
+    roles = [dict(tool='concat_cells', port='datasets', source='source.0', input='source.0')]
+    request = AgentRequest('request', 'Combine the selected files.', dict(input_paths={'source.0':'first.h5ad'}))
     candidate = SemanticPlanCandidate((SemanticPlanStep('combine', 'concat_cells', (
-        SemanticContextSource('dataset_1', 'ctx.0'),
-        SemanticRequestInputSource('dataset_2', 'input_2_path'))),))
+        SemanticContextSource('datasets', 'ctx.0'),
+        SemanticRequestInputSource('datasets', 'source.0'))),))
     with planning_context(ActivePlanningContext('session', None, 0, (), task=dict(input_roles=roles))):
         analysis = analyze_candidate(request, candidate, build_default_tool_registry())
-    assert not analysis.error, analysis.error
-    assert analysis.candidate.steps[0].sources[0] == SemanticRequestInputSource('dataset_1', 'input_1_path')
-    assert analysis.operations[0].arguments['input_1_path'] == 'first.h5ad'
+    assert analysis.error.code == 'PRIOR_OUTPUT_INVALID'
 
 
 def test_automatic_warmup_keeps_omission_after_editing_steps():

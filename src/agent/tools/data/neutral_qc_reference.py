@@ -20,7 +20,6 @@ from .scatac_fragments_v2_verifier import take_snapshots, check_snapshots
 CONTRACT = 'scatac-qc-reference.neutral.v1'
 NORMALIZATION = 'qualified-protein-coding-transcript-tss-bed4.v1'
 NORMALIZATION_SHA256 = hashlib.sha256(NORMALIZATION.encode()).hexdigest()
-MAX_BYTES = scope.MAX_BYTES
 
 
 @dataclass(frozen=True)
@@ -60,8 +59,7 @@ def validate(value):
     if set(d) != {f.name for f in fields(NeutralQCReference)}:
         fail('QC_CONTRACT_INVALID')
     if (d['contract_version'] != CONTRACT or d['scientific_profile_sha256'] != PROFILE_SHA256
-            or d['construction_profile'] != legacy.CONSTRUCTION_PROFILE
-            or len(canonical(d)) > MAX_BYTES):
+            or d['construction_profile'] != legacy.CONSTRUCTION_PROFILE):
         fail('QC_CONTRACT_INVALID')
     if identity(d) != d['resource_identity_sha256']:
         fail('QC_IDENTITY_MISMATCH')
@@ -78,9 +76,9 @@ def validate(value):
             or a['qualification'] not in ('synthetic_only', 'source_declared_not_production_qualified')):
         fail('QC_ANNOTATION_PARSER_UNQUALIFIED')
     legacy._text(a['source']); legacy._text(a['release'])
-    a['resource'] = legacy._resource(a['resource'], max_bytes=legacy.MAX_ANNOTATION_BYTES)
+    a['resource'] = legacy._resource(a['resource'])
     d['annotation'] = legacy.QCAnnotationSource(**a)
-    if type(d['contigs']) is not list or not 1 <= len(d['contigs']) <= 100_000:
+    if type(d['contigs']) is not list or not d['contigs']:
         fail('QC_CONTIG_INVALID')
     cs = tuple(legacy.QCContig(**legacy._shape(c, legacy.QCContig)) for c in d['contigs'])
     for c in cs:
@@ -92,10 +90,10 @@ def validate(value):
     if hashlib.sha256(''.join(f'{c.name}\t{c.length}\n' for c in cs).encode()).hexdigest() != d['ordered_contig_sha256']:
         fail('QC_CONTIG_INVALID')
     d['contigs'] = cs
-    legacy._integer(d['tss_rows'], 1, legacy.MAX_TSS_ROWS)
+    legacy._integer(d['tss_rows'], 1)
     if type(d['dependencies']) is not list or not 1 <= len(d['dependencies']) <= 16:
         fail('QC_RESOURCE_INVALID')
-    d['dependencies'] = tuple(legacy._resource(r, max_bytes=64 * 1024**3) for r in d['dependencies'])
+    d['dependencies'] = tuple(legacy._resource(r) for r in d['dependencies'])
     return NeutralQCReference(**d)
 
 
@@ -154,7 +152,6 @@ def verify_normalized(bundle):
             previous = None
             try:
                 for n, raw in enumerate(legacy._lines(bundle.lineage.path), 1):
-                    if n > legacy.MAX_TRANSCRIPTS: fail('QC_RESOURCE_LIMIT')
                     row = raw.decode('utf-8').removesuffix('\n').split('\t')
                     if len(row) != 5: fail('QC_ROW_INVALID')
                     chrom, p, strand, gene, tx = row
@@ -206,8 +203,7 @@ def qualify_reference(*, reference_path, reference_sha256, primary_scope_path,
     ordered = hashlib.sha256(legacy.TSS_DOMAIN); n = 0
     for raw in legacy._lines(tss_resource.path):
         ordered.update(raw); n += 1
-        if n > legacy.MAX_TSS_ROWS: fail('QC_RESOURCE_LIMIT')
-    annotation = legacy.QCAnnotationSource(legacy._file(annotation_path, max_bytes=legacy.MAX_ANNOTATION_BYTES),
+    annotation = legacy.QCAnnotationSource(legacy._file(annotation_path),
         'externally_qualified_annotation', annotation_source, annotation_release,
         'synthetic_only' if synthetic else 'source_declared_not_production_qualified', NORMALIZATION, NORMALIZATION_SHA256)
     bundle = NeutralQCReference(parent.species, parent.target_assembly, legacy._file(reference_path),

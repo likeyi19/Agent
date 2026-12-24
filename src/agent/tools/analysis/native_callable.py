@@ -80,8 +80,8 @@ def executable(package):
     return owner.python_executable()
 
 
-@lru_cache(maxsize=128)
-def _discover(exe, package, name):
+@lru_cache(maxsize=None)
+def _discover(exe, package):
     # No data are loaded and no provider is imported. The shared process owner
     # applies the same resource boundary as execution.
     with tempfile.TemporaryDirectory(prefix='agent-native-metadata-') as temp:
@@ -94,7 +94,7 @@ def _discover(exe, package, name):
             runner = str(Path(exe).parent / 'python') if package == 'MACS3' else sys.executable
             command = [runner, '-I', str(Path(__file__).with_name('native_cli_worker.py')), '--discover', exe]
         metadata_path = Path(temp) / 'result.json'
-        command.extend([name or '', str(metadata_path)])
+        command.extend(['*', str(metadata_path)])
         code = run(command, log, environment=r_environment())
         if code: raise ValueError('Installed native metadata discovery failed: ' + log.read_text()[-2000:])
         return json.loads(metadata_path.read_text())
@@ -106,7 +106,60 @@ def discover(package, function=None):
     if package == meme_suite.PACKAGE:
         executable(package)
         return meme_suite.discover(function)
-    return _discover(str(executable(package)), package, function)
+    # The isolated worker imports a package once. Keep the installed definitions
+    # local and return only names or the selected function to the caller.
+    result = _discover(str(executable(package)), package)
+    return dict(result, functions=[row if function else dict(name=row['name'])
+        for row in result['functions'] if function is None or row['name'] == function])
+
+
+def parameter_metadata(package, function):
+    """Project the same installed signature exposed by Native Functions."""
+    from agent.tools._native_process import NativeExecutionError
+    if package not in packages():
+        return {}
+    try:
+        definitions = discover(package, function)['functions']
+    except NativeExecutionError as error:
+        from agent.application.shared_resources import current_scientific_library
+        import os
+        if (error.code != 'NATIVE_EXECUTION_UNAVAILABLE' or current_scientific_library() is not None
+                or os.environ.get('AGENT_SCIENTIFIC_RESOURCE_ROOT')):
+            raise
+        # Discovery without a configured operator library is supported. The
+        # registry marks these fields explicitly unknown, never optional.
+        return {}
+    if not definitions or definitions[0].get('limitation'):
+        return {}
+    result = dict(definitions[0].get('forwarded_parameters', {}))
+    for param in definitions[0]['parameters']:
+        if param['parameter_kind'].startswith('VAR_'):
+            continue
+        row = dict(required=param['required'])
+        if param.get('help'):
+            row['description'] = param['help']
+        for k in ('types', 'annotation', 'choices', 'nullable', 'editor_types'):
+            if param.get(k) and not (k == 'editor_types' and param[k] == param.get('types')):
+                row[k] = param[k]
+        if package in ('MACS3','bedtools'):
+            row['types'] = [dict(integer='int', number='float', string='str', boolean='bool',
+                                 list='list')[param['kind']]]
+            row['nullable'] = False
+        if not param['required']:
+            if param['default_known']:
+                row['default_when_omitted'] = param['default']
+                if param['default'] is None and package not in ('MACS3','bedtools'):
+                    row['nullable'] = True
+            else:
+                row['native_default'] = param['default_label']
+        if package == 'MACS3':
+            # The AI adapter supplies literal CLI flags, not argparse destinations.
+            for option in param['options']:
+                if option.startswith('--'):
+                    result[option[2:]] = row
+        else:
+            result[param['name']] = row
+    return result
 
 
 def invoke(package, function_name, inputs, parameters, output_dir, outputs=None, save_inputs=()):

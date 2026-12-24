@@ -6,17 +6,18 @@ import anndata as ad
 import pytest
 
 from agent.orchestration.registry import build_default_tool_registry
-from agent.orchestration.semantic_compiler import build_semantic_compiler_contract
 from agent.tools.analysis import macs3
 
 
 def test_peak_matrix_keeps_direct_bed_requests_and_accepts_native_caller_regions():
-    registry=build_default_tool_registry();contract=build_semantic_compiler_contract(registry)
-    channels=contract.step_output_channels
-    forward=next(c for c in channels if c.producer_tool_name=='run_snapatac2'
-        and c.consumer_tool_name=='call_scATAC_peaks' and c.target_port=='dataset')
-    back=next(c for c in channels if c.producer_tool_name=='call_scATAC_peaks'
-        and c.consumer_tool_name=='run_snapatac2' and c.target_port=='peaks')
+    registry=build_default_tool_registry()
+    from agent.orchestration.semantic_compiler import OutputBinding
+    def bind(producer, consumer, target):
+        port = registry.get(consumer).input_ports[target]
+        output = next(o for o in registry.get(producer).semantic_planning.producer_ports if port.accepts_output(o))
+        return OutputBinding.resolve(output, port)
+    forward = bind('run_snapatac2', 'call_scATAC_peaks', 'dataset')
+    back = bind('call_scATAC_peaks', 'run_snapatac2', 'peaks')
     assert [(m.output_key,m.argument_name) for m in forward.members]==[('matrix_path','input_path')]
     assert [(m.output_key,m.argument_name) for m in back.members]==[('peaks_path','peaks_path'),('peaks_sha256','peaks_sha256')]
     # Library components and uploaded BEDs already use these same request rules.

@@ -49,8 +49,6 @@ from ._ordered_identity import ORDERED_IDENTITY_ALGORITHM, ordered_identity_sha2
 REFERENCE_ARTIFACT_TYPE = "agent.scatac-reference-bundle"
 REFERENCE_SCHEMA_VERSION = 1
 REFERENCE_CONTRACT_VERSION = "scatac-reference-bundle.v1"
-MAX_MANIFEST_BYTES = 64 * 1024
-MAX_LINE_BYTES = 64 * 1024
 COORDINATE_CONVENTION = "zero-based-half-open"
 FEATURE_NAME_CONVENTION = "chrom:start-end.v1"
 
@@ -137,7 +135,7 @@ def _json_bytes(value) -> bytes:
 
 def _text(value):
     if (type(value) is not str or not value or value != value.strip()
-            or len(value) > 4096 or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+            or any(ord(c) < 32 or ord(c) == 127 for c in value)):
         _fail("Invalid reference text.")
     value.encode("utf-8")
 
@@ -208,8 +206,6 @@ def validate_scatac_reference_bundle(value: object) -> ScATACReferenceBundle:
     try:
         raw = value.to_dict() if type(value) is ScATACReferenceBundle else value
         d = dict(_shape(raw, ScATACReferenceBundle))
-        if len(_json_bytes(d)) > MAX_MANIFEST_BYTES:
-            _fail("Reference manifest byte limit exceeded.")
         if (type(d["schema_version"]) is not int or d["schema_version"] != 1
                 or d["artifact_type"] != REFERENCE_ARTIFACT_TYPE
                 or d["contract_version"] != REFERENCE_CONTRACT_VERSION
@@ -289,8 +285,8 @@ def _file_hash(path: Path, *, fasta=False):
 
 def _lines(path: Path, digest):
     with path.open("rb") as handle:
-        while line := handle.readline(MAX_LINE_BYTES + 1):
-            if len(line) > MAX_LINE_BYTES or b"\r" in line or b"\0" in line:
+        for line in handle:
+            if b"\r" in line or b"\0" in line:
                 _fail("Invalid reference text record.", "REFERENCE_SOURCE_INVALID")
             digest.update(line)
             yield line.removesuffix(b"\n").decode("utf-8").split("\t")
@@ -428,15 +424,13 @@ def _reject_constant(value):
 
 def load_scatac_reference_bundle(path: str | Path, *, expected_sha256: str | None = None
                                 ) -> tuple[Path, ScATACReferenceBundle, str]:
-    """Read only bounded manifest bytes; never stat/open declared resources."""
+    """Read only the manifest without opening declared resources."""
     try:
         if expected_sha256 is not None:
             _sha(expected_sha256)
         resolved = _source_path(path)
         with resolved.open("rb") as handle:
-            payload = handle.read(MAX_MANIFEST_BYTES + 1)
-        if len(payload) > MAX_MANIFEST_BYTES:
-            _fail("Manifest byte limit exceeded.", "REFERENCE_JSON_INVALID")
+            payload = handle.read()
         digest = hashlib.sha256(payload).hexdigest()
         if expected_sha256 is not None and digest != expected_sha256:
             _fail("Manifest SHA-256 mismatch.", "REFERENCE_DIGEST_MISMATCH")

@@ -2,46 +2,29 @@
 from dataclasses import asdict
 from collections.abc import Mapping
 from pathlib import Path
-import re
 from agent.schemas.orchestration import _serialize, freeze_json_mapping
 from .session_state import OutputLocator
 from .turn_decisions import IntentError
 
 
 
-def supplied_input_context(inputs, registry):
-    """Describe supplied Registry inputs without exposing values or arbitrary keys.
+def _json_type(value):
+    if value is None:
+        return 'null'
+    if isinstance(value, Mapping):
+        return 'object'
+    if isinstance(value, tuple):
+        return 'array'
+    return {str: 'string', int: 'integer', float: 'number', bool: 'boolean'}[type(value)]
 
-    Consumer descriptions are registered expectations, not observed scientific
-    formats, validated resources, or execution readiness.
-    """
-    from agent.orchestration.semantic_prompt import _json_type
+
+def supplied_input_context(inputs, registry):
+    """Project registered names and data types only. Resolve bundles at the selected call."""
     values = freeze_json_mapping({} if inputs is None else inputs, 'execution_inputs')
-    consumers = {}
-    for tool_name in registry.names():
-        tool = registry.get(tool_name)
-        if tool.semantic_planning is None:
-            continue
-        for port in tool.semantic_planning.consumer_ports:
-            fields = {m.name: m.field_name for m in port.members}
-            for source in port.request_sources:
-                for member in source.members:
-                    name = member.input_name
-                    if name not in values or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}', name) is None:
-                        continue
-                    field = fields[member.name]
-                    argument = tool.required_arguments.get(field, tool.optional_arguments.get(field))
-                    planning = argument.planning
-                    descriptor = dict(tool=tool_name, port=port.name, member=member.name,
-                        lineage=None if source.lineage is None else source.lineage.value,
-                        description='' if planning is None else planning.description,
-                        expected_artifact_kinds=[] if planning is None else [k.value for k in planning.accepted_artifact_kinds],
-                        scientific_parameter=False if planning is None else planning.scientific_parameter,
-                        source_complete=all(m.input_name in values for m in source.members))
-                    if descriptor not in consumers.setdefault(name, []):
-                        consumers[name].append(descriptor)
-    return dict(present=bool(values), fields=[dict(name=name, json_type=_json_type(values[name]),
-        consumers=consumers[name]) for name in sorted(consumers)], omitted_count=len(values)-len(consumers))
+    names = values.keys() & registry.request_names if values else ()
+    return dict(present=bool(values),
+                fields=[dict(name=k, json_type=_json_type(values[k])) for k in sorted(names)],
+                omitted_count=len(values) - len(names))
 
 
 def stored_step(sessions, locator):
@@ -87,14 +70,14 @@ def result_reference(sessions, state, identity):
         field = next(iter(fields)) if len(fields) == 1 else locator.output_key
         value = step.result.get(field) if field.endswith('_path') else None
         filename = Path(value).name if isinstance(value, str) else ''
-        if 0 < len(filename) <= 255 and filename.isprintable() and '\\' not in filename:
+        if 0 < len(filename) and filename.isprintable() and '\\' not in filename:
             label = filename
             if any(other.run_id == locator.run_id and other.step_id != locator.step_id
                    and other.output_key == locator.output_key for other in revision.outputs):
                 run = sessions._application.run_store.load(locator.run_id)
                 if any(s.step_id != locator.step_id and isinstance((s.result or {}).get(field), str)
                        and Path(s.result[field]).name == filename for s in run.steps):
-                    label = f'{locator.name} · {filename}'[:256]
+                    label = f'{locator.name} · {filename}'
     except (RuntimeError, ValueError, LookupError, OSError):
         pass
     return dict(revision_id=revision_id, revision_number=number, output_name=locator.name, label=label,
@@ -220,7 +203,7 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None, accep
         lineage = [(state.run_id, source, op) for source, op, state in paths[1]]
         observed = [row for row in observation_choices(sessions._application.run_store,
             sessions._application.registry, locator.run_id, locator.step_id, lineage=lineage)
-            if not _unsafe_fact_value(row['field'])][:16]
+            if not _unsafe_fact_value(row['field'])]
         result_parameters = step.result.get('parameters', {})
         graphs = [{key: graph[key] for key in ('function', 'neighbors_key', 'representation', 'dimensions', 'metric', 'n_neighbors', 'method', 'random_state')
                    if key in graph and (key != 'dimensions' or graph[key] is None)}
@@ -258,7 +241,7 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None, accep
                         inspect(handle, require_matrix=False, observation_fields=())
                         columns = fields(handle, include_numeric=True)
                         retained = [slot for slot in retained_candidates
-                                    if metadata_item(handle, slot.replace('.', '/', 1)) is not None][:32]
+                                    if metadata_item(handle, slot.replace('.', '/', 1)) is not None]
                         if step.tool_name in EVALUATIONS and capability:
                             from agent.tools.analysis.categorical import layout_slots
                             slots = [slot for slot in layout_slots(handle) if not _unsafe_fact_value(slot)]
@@ -268,7 +251,7 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None, accep
                         capabilities.update(reference_slots(handle))
                         if capabilities and (key := reference_batch(handle)) in columns and not _unsafe_fact_value(key):
                             capabilities['batch_label'] = key
-                observed_fields = [name for name in columns if not _unsafe_fact_value(name)][:32]
+                observed_fields = [name for name in columns if not _unsafe_fact_value(name)]
                 if observed_fields:
                     capabilities['obs_fields'] = observed_fields
             except (ValueError, OSError, KeyError):
@@ -366,8 +349,7 @@ def fragment_declaration_quote(state, run_id, *, source_sha256=None):
     pins = origin.preparation.get('source_pins', ())
     if len(pins) != 1 or source_sha256 is not None and pins[0]['source_sha256'] != source_sha256:
         return None
-    if (origin.admitted['fragments'].get('tissue_context') is not None or not origin.utterance
-            or len(origin.utterance) > 4096):
+    if (origin.admitted['fragments'].get('tissue_context') is not None or not origin.utterance):
         return None
     return origin.utterance
 
@@ -400,7 +382,4 @@ def ordinary_clarification(captured, state):
         else:
             break
         previous = item.snapshot.get('dialogue', {}).get('context', {}).get('previous_turn_id')
-    # Keep the unresolved origin plus the three most recent actual questions.
-    if len(rows) > 4:
-        rows = rows[:3] + rows[-1:]
     return list(reversed(rows))

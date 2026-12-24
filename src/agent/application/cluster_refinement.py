@@ -90,7 +90,7 @@ def _generate(model, objective, evidence, language):
         conversation_language=language, evidence=offered), ensure_ascii=False), schema)
     reply = _json(reply)
     overview = reply['overview'].strip()
-    if not overview or len(overview) > 1000:
+    if not overview:
         raise ValueError('Invalid cluster review overview.')
     mapping = dict(zip(labels, labels, strict=True))
     used = set()
@@ -102,7 +102,7 @@ def _generate(model, objective, evidence, language):
         cited = merge['evidence']
         name, reason = merge['name'].strip(), merge['reason'].strip()
         if (len(member_set) < 2 or len(member_set) != len(members) or not member_set <= set(labels)
-                or member_set & used or name in names or not reason or len(reason) > 800
+                or member_set & used or name in names or not reason
                 or not cited or len(cited) != len(set(cited))):
             raise ValueError('Invalid proposed cluster membership or rationale.')
         pairs = [pair_ids[key] for key in cited]

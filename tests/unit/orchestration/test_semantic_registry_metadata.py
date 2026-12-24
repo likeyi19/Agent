@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 
 import pytest
 
@@ -26,8 +25,6 @@ from agent.orchestration import (
     ToolRegistry,
     ToolSpec,
     build_default_tool_registry,
-    build_semantic_compiler_contract,
-    build_semantic_compiler_contract,
     compile_semantic_plan,
 )
 
@@ -105,15 +102,10 @@ def _valid_registry() -> ToolRegistry:
 
 
 def test_valid_semantic_metadata_is_accepted_and_generates_authority() -> None:
-    contract = build_semantic_compiler_contract(_valid_registry())
-
-    assert contract.request_bindings == ()
-    assert len(contract.step_output_channels) == 1
-    channel = contract.step_output_channels[0]
-    assert channel.producer_tool_name == "producer"
-    assert channel.consumer_tool_name == "consumer"
-    assert channel.members[0].output_key == "artifact_path"
-    assert channel.members[0].argument_name == "input_path"
+    registry = _valid_registry()
+    port = registry.get('consumer').input_ports['artifact']
+    output, = registry.get('producer').semantic_planning.producer_ports
+    assert port.output_fields(output) == {'input_path': 'artifact_path'}
 
 
 def test_unknown_semantic_argument_fails_closed() -> None:
@@ -267,8 +259,9 @@ def test_incompatible_semantic_result_and_argument_types_fail_closed() -> None:
         ),
     )
 
-    with pytest.raises(ValueError, match="incompatible"):
-        ToolRegistry((producer, consumer))
+    registry = ToolRegistry((producer, consumer))
+    with pytest.raises(ValueError):
+        registry.validate_arguments('consumer', {'value': 1})
 
 
 def test_upstream_semantic_type_without_required_lineage_fails_closed() -> None:
@@ -299,8 +292,12 @@ def test_upstream_semantic_type_without_required_lineage_fails_closed() -> None:
         ),
     )
 
-    with pytest.raises(ValueError, match="does not provide lineage"):
-        ToolRegistry((producer, consumer))
+    from agent.orchestration.semantic_compiler import SemanticStepOutputSource, SemanticPlanCompileError
+    registry = ToolRegistry((producer, consumer))
+    with pytest.raises(SemanticPlanCompileError, match='lineage'):
+        compile_semantic_plan(AgentRequest('test', 'check lineage', {}), SemanticPlanCandidate((
+            SemanticPlanStep('p','producer'),
+            SemanticPlanStep('c','consumer',(SemanticStepOutputSource('reference','p'),)))), registry)
 
 
 def test_invalid_lineage_declaration_fails_closed() -> None:
@@ -419,8 +416,8 @@ def test_missing_upstream_semantic_member_fails_closed() -> None:
         ),
     )
 
-    with pytest.raises(ValueError, match="does not provide members"):
-        ToolRegistry((producer, consumer))
+    with pytest.raises(ValueError, match="Missing member"):
+        consumer.input_ports['bundle'].output_fields(producer.semantic_planning.producer_ports[0])
 
 
 def test_duplicate_request_source_selector_fails_closed() -> None:
@@ -477,30 +474,22 @@ def test_every_planner_visible_tool_has_authoritative_semantic_metadata() -> Non
 
     assert planner_visible
     assert missing == []
-    build_semantic_compiler_contract(registry)
+
 
 
 def test_feature_space_semantic_authority_covers_the_full_execution_interface() -> None:
     registry = build_default_tool_registry()
     tool = registry.get("validate_scATAC_feature_space")
-    contract = build_semantic_compiler_contract(registry)
-    rules = tuple(rule for rule in contract.request_bindings if rule.tool_name == tool.name)
-    assert {rule.argument_name for rule in rules} == (
-        set(tool.required_arguments) | set(tool.optional_arguments)
-    )
-    for rule in rules:
-        assert rule.target_port == rule.argument_name == rule.input_name == rule.selector
-    channels=[channel for channel in contract.step_output_channels if channel.consumer_tool_name==tool.name]
-    assert {channel.producer_tool_name for channel in channels} == {
-        'adopt_scATAC_cell_by_ccre','adopt_scATAC_cell_by_features','annotate_scATAC_cell_types',
-        'run_episcanpy','run_snapatac2','run_scanpy','run_signac',
-        'predict_pt_response','predict_osp_response','impute_accessibility','predict_cell_types','map_query_data','integrate_reference_data','infer_reference_embeddings'}
-    assert all(channel.target_port=='input_path' and channel.source_port=='dataset' for channel in channels)
-    analysis_fields = dict.fromkeys(('predict_pt_response','predict_osp_response','impute_accessibility','predict_cell_types','map_query_data','integrate_reference_data','infer_reference_embeddings'), 'analysis_path')
-    analysis_fields['annotate_scATAC_cell_types'] = 'annotated_h5ad_path'
-    assert all(tuple((member.output_key,member.argument_name) for member in channel.members)==
-        ((analysis_fields.get(channel.producer_tool_name, 'matrix_path'),'input_path'),)
-        for channel in channels)
+    assert set(tool.input_ports) == set(tool.required_arguments) | set(tool.optional_arguments)
+    consumer = tool.input_ports['input_path']
+    producers = {(name, p.name): p for name in registry.names()
+                 for p in registry.get(name).semantic_planning.producer_ports
+                 if consumer.accepts_output(p)}
+    assert {'adopt_scATAC_cell_by_ccre', 'run_snapatac2', 'annotate_scATAC_cell_types',
+            'predict_pt_response', 'infer_reference_embeddings', 'concat_cells'} <= {
+                name for name, _ in producers}
+    for output in producers.values():
+        assert consumer.output_fields(output) == {'input_path': output.product_field}
     for port in tool.semantic_planning.consumer_ports:
         assert port.required is (port.name in tool.required_arguments)
         assert port.accepted_upstream_types == (('scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1','native_matrix_h5ad.v1') if port.name=='input_path' else ())
@@ -508,9 +497,8 @@ def test_feature_space_semantic_authority_covers_the_full_execution_interface() 
 
 def test_scoped_optional_selectors_are_registry_authoritative_and_isolated() -> None:
     registry = build_default_tool_registry()
-    contract = build_semantic_compiler_contract(registry)
     expected = {
-        "embedding_overwrite": ("epizoo_embed_cells", "overwrite", "overwrite"),
+        "transfer_overwrite": ("transfer_cell_labels", "overwrite", "overwrite"),
         'run_snapatac2__pp_knn__kwargs': ('run_snapatac2', 'kwargs', 'kwargs'),
         'run_snapatac2__tl_leiden__kwargs': ('run_snapatac2', 'kwargs', 'kwargs'),
         'run_snapatac2__tl_umap__kwargs': ('run_snapatac2', 'kwargs', 'kwargs'),
@@ -518,9 +506,9 @@ def test_scoped_optional_selectors_are_registry_authoritative_and_isolated() -> 
 
     destinations = {
         selector: {
-            (rule.tool_name, rule.target_port, rule.argument_name)
-            for rule in contract.request_bindings
-            if rule.selector == selector
+            (name, port.name, member.field_name)
+            for name in registry.names() for port in registry.get(name).input_ports.values()
+            for source in port.request_sources if source.selector == selector for member in port.members
         }
         for selector in expected
     }
@@ -576,7 +564,6 @@ def test_grouped_direct_transfer_sources_preserve_explicit_lineage() -> None:
         request,
         candidate,
         registry,
-        build_semantic_compiler_contract(registry),
     )
 
     expected = dict(inputs)
@@ -636,45 +623,6 @@ def test_multiple_complete_grouped_request_sources_are_ambiguous() -> None:
             request,
             candidate,
             registry,
-            build_semantic_compiler_contract(registry),
         )
 
     assert caught.value.code == "AMBIGUOUS_REQUEST_INPUT"
-
-
-def test_grouped_request_source_with_wrong_lineage_fails_closed() -> None:
-    registry = build_default_tool_registry()
-    contract = build_semantic_compiler_contract(registry)
-    altered = tuple(
-        replace(rule, lineage=SemanticLineage.QUERY)
-        if rule.tool_name == "transfer_cell_labels"
-        and rule.target_port == "reference_embedding"
-        else rule
-        for rule in contract.request_bindings
-    )
-    request = AgentRequest(
-        "wrong-lineage",
-        "Transfer labels.",
-        {"reference_embedding_path": "/reference.npy"},
-    )
-    candidate = SemanticPlanCandidate(
-        (
-            SemanticPlanStep(
-                "transfer",
-                "transfer_cell_labels",
-                sources=(
-                    SemanticRequestInputSource(
-                        "reference_embedding", "reference_embedding_path"
-                    ),
-                ),
-            ),
-        )
-    )
-
-    with pytest.raises(ValueError, match="invalid required lineage"):
-        compile_semantic_plan(
-            request,
-            candidate,
-            registry,
-            replace(contract, request_bindings=altered),
-        )

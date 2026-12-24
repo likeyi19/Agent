@@ -1,4 +1,4 @@
-"""Frozen bounded planning visibility; private identities never enter provider prompts."""
+"""Frozen planning visibility; private identities never enter provider prompts."""
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -8,7 +8,6 @@ from agent.schemas.orchestration import freeze_json_mapping, _serialize
 
 _CONTEXT = ContextVar('active_planning_context', default=None)
 _INPUT_PREPARER = ContextVar('selected_method_input_preparer', default=None)
-MAX_CONTEXT_ITEMS = 32
 
 
 @dataclass(frozen=True)
@@ -38,24 +37,28 @@ class ActivePlanningContext:
         if (type(self.items) is not tuple
                 or any(not isinstance(i, ActiveContextItem) or not isinstance(i.binding, PriorOutputBinding)
                        or i.handle != f'ctx.{n}' for n, i in enumerate(self.items))):
-            raise ValueError('Invalid bounded active planning context.')
+            raise ValueError('Invalid active planning context.')
         object.__setattr__(self, 'results', tuple(freeze_json_mapping(row, 'accepted result') for row in self.results))
         object.__setattr__(self, 'task', freeze_json_mapping({} if self.task is None else self.task, 'captured task'))
 
     def binding(self, handle):
-        for item in self.items[:MAX_CONTEXT_ITEMS]:
+        for item in self.items:
             if item.handle == handle:
                 return item.binding
         raise ValueError('Unknown or unoffered active context handle.')
 
-    def public_items(self):
+    def public_items(self, results=None):
+        if results is None:
+            results = self.public_research_context()['results']
+        referenced = {h for row in results for h in row['reusable_inputs']}
         return tuple({'handle': i.handle, 'semantic_type': i.binding.semantic_type,
                       'producer_tool': i.binding.tool_name, 'source_port': i.binding.source_port,
                       'verification_mode': i.binding.verification_mode,
                       **({'label': i.label} if i.label else {}),
                       **({'explicitly_selected': True} if i.selected else {}),
                       **({'focused': True} if i.focused else {})}
-                     for i in self.items[:MAX_CONTEXT_ITEMS])
+                     for i in self.items
+                     if not self.results or i.focused or i.selected or i.handle in referenced)
 
     def public_research_context(self):
         selected = set(self.task.get('references', ()))
@@ -69,7 +72,7 @@ class ActivePlanningContext:
                 break
             selected.update(dependencies)
         results = [_serialize(row) for row in self.results if row['handle'] in selected]
-        available = {item.handle for item in self.items[:MAX_CONTEXT_ITEMS]}
+        available = {item.handle for item in self.items}
         for row in results:
             row['reusable_inputs'] = [h for h in row.get('reusable_inputs', ()) if h in available]
         task = _serialize(self.task)

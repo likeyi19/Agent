@@ -32,7 +32,7 @@ def digest(value):return hashlib.sha256(m.canonical(value)).hexdigest()
 
 def _load(path,sha):
     m.sha(sha)
-    with path.open('rb') as f:raw=f.read(m.MAX_MANIFEST_BYTES+1)
+    with path.open('rb') as f:raw=f.read()
     if hashlib.sha256(raw).hexdigest()!=sha:m.fail('MATRIX_MANIFEST_MISMATCH')
     return m.load_manifest_bytes(raw)
 

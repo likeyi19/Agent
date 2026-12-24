@@ -16,7 +16,6 @@ PROFILE = 'primary-nuclear-contigs.v1'
 PROFILE_SHA256 = digest(dict(profile=PROFILE, include='explicit canonical primary nuclear chromosomes including primary sex chromosomes',
     exclude='mitochondrial,unplaced,unlocalized,alternate,random,scaffold,other non-primary', inference='none'))
 CLASSES = ('primary_nuclear', 'mitochondrial', 'other')
-MAX_BYTES = 8 * 1024 * 1024
 
 
 def fail():
@@ -25,7 +24,7 @@ def fail():
 
 def read(path, sha):
     p = Path(path); before = take_snapshots([p])
-    raw = p.read_bytes() if p.stat().st_size <= MAX_BYTES else b''
+    raw = p.read_bytes()
     if not raw or digest_bytes(raw) != sha: fail()
     value = json.loads(raw, object_pairs_hook=v2._pairs)
     if canonical(value) != raw: fail()

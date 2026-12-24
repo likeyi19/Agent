@@ -81,7 +81,7 @@ def test_compiled_annotation_records_the_prepared_clustering_dependency(monkeypa
     from agent.orchestration.active_context import input_preparation
     from agent.orchestration.semantic_compiler import (SemanticPlanCandidate,SemanticPlanStep as Step,
         SemanticRequestInputSource as Input,SemanticStepOutputSource as Output,
-        SemanticRegisteredChoiceSource as Choice,compile_semantic_plan,build_semantic_compiler_contract)
+        SemanticRegisteredChoiceSource as Choice,compile_semantic_plan)
     from agent.schemas import AgentRequest
     monkeypatch.setattr(sequence_prediction,'library',lambda:SimpleNamespace(choices=lambda: (),check=lambda entry: entry,entries=lambda:[dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')]))
     registry=build_default_tool_registry()
@@ -97,7 +97,7 @@ def test_compiled_annotation_records_the_prepared_clustering_dependency(monkeypa
         output_dir=str(tmp_path/'outputs'),gene_anno_path=str(genes),gene_anno_sha256=file_sha256(genes)))
     declared=AnnotationDeclaration(species='Human',assembly='hg38',context='pancreas')
     with input_preparation(preparer(None,None,dict(annotation=declaration_dict(declared)))):
-        compiled=compile_semantic_plan(request,candidate,registry,build_semantic_compiler_contract(registry))
+        compiled=compile_semantic_plan(request,candidate,registry)
     annotation=compiled.steps[-1]
     assert annotation.arguments['tissue']=='UBERON:0001264' and annotation.arguments['marker_reference_id']=='installed'
     assert annotation.arguments['grouping_path']==StepOutputRef('cluster','matrix_path')

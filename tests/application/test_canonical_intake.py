@@ -29,11 +29,10 @@ def test_missing_source_exact_answer_reuses_candidate_under_original_task(tmp_pa
                 return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan',
                     target='inspect_scATAC',roles=[])))
             if 'semantic_prompt_version' in value:
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[dict(
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                products=[dict(name='inspection',step_id='inspect',product='dataset',use=[])], steps=[dict(
                     step_id='inspect', tool='inspect_scATAC', control_dependencies=[],
                     sources=[])])))
-            if 'output_selection_schema_version' in value:
-                return json.dumps(dict(outputs=[dict(name='inspection',step_id='inspect',output_key='input_path')]))
             if 'dialogue_schema_version' in value:
                 return json.dumps(dict(**({'language': 'zh'} if 'language' in response_schema['properties'] else {}),
                     support='supported', paragraphs=[dict(

@@ -41,12 +41,12 @@ class ScriptedModel:
         if 'selection_schema_version' in response_schema.get('properties', {}):
             return json.dumps(dict(selection_schema_version=1,
                 decision=dict(kind='select', capability_ids=['processed_inspection'])))
-        if 'output_selection_schema_version' in value:
-            return json.dumps(dict(outputs=[dict(name='inspection', step_id='inspect', output_key='n_cells')]))
         if 'dialogue_schema_version' in value:
             claim = next(c['claim_id'] for c in value['evidence']['claims'] if c['field'] == 'n_cells')
             return json.dumps(dict(support='supported', paragraphs=[dict(text='The accepted evidence records ' + str(next(c['value'] for c in value['evidence']['claims'] if c['claim_id'] == claim)) + '.', kind='finding', citations=[claim], comparisons=[])]))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+        assert 'n_cells' in value['products']['inspect_scATAC']['choices']
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+            products=[dict(name='inspection',step_id='inspect',product='n_cells',use=[])],steps=[
             dict(step_id='inspect', tool='inspect_scATAC', sources=[], control_dependencies=[])])))
 
 

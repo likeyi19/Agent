@@ -436,7 +436,7 @@ def _step_implementation(step, registry, run):
 
 def _step_parameters(run, registry, interaction, interactions):
     """Compact, labeled scalar settings with an exact step and value owner."""
-    from .structured_parameters import matches, parameter_projection, preparation_parameter_values
+    from .structured_parameters import matches, parameter_projection
     summaries = {}
     if not run.plan:
         return summaries
@@ -453,8 +453,8 @@ def _step_parameters(run, registry, interaction, interactions):
     if not admitted or 'inputs' not in admitted:
         return summaries
     try:
-        rows = parameter_projection(admitted, interactions, registry, interaction=interaction)
-        for row in (*rows, *preparation_parameter_values(interaction, interactions, registry)):
+        rows, prepared = parameter_projection(admitted, interactions, registry, interaction=interaction)
+        for row in (*rows, *prepared):
             key, value = row['argument'], row['value']
             if type(value) not in (bool, int, float):
                 continue
@@ -1160,14 +1160,9 @@ class InteractiveAgentApplication:
                 return None
             else:
                 return None  # Unreconciled execution has no retry authority.
-        if run is not None:
-            if (run.lifecycle_status.value != 'FAILED' or run.steps or run.plan is not None
-                    or run.request.request_id != admitted.get('request_id')
-                    or not run.errors or run.errors[0].code != item.presentation['error']['code']
-                    or not item.preparation or admitted.get('preparation_result', {}).get('status') != 'READY'):
-                return None
-        elif admitted.get('preparation_result', {}).get('status') == 'READY':
-            return None  # A missing planning Run does not prove execution never began.
+        # Provider retry ends at scientific admission, even if a Run is missing.
+        if run is not None or admitted.get('preparation_result', {}).get('status') == 'READY':
+            return None
         return len(item.failed_attempts)
 
     def retry_turn(self, session_id, turn_id, *, attempt, input_sets=()):

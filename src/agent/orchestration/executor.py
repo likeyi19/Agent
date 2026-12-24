@@ -462,12 +462,14 @@ class PlanExecutor:
         trace: _TraceRecorder,
     ) -> dict[str, object]:
         resolved: dict[str, object] = {}
+        prior_steps = {}
         for argument_name, argument in step.arguments.items():
             from agent.schemas.prior_output import PriorOutputRef
             if isinstance(argument, PriorOutputRef):
-                from .prior_outputs import resolve
+                from .prior_outputs import _resolve
                 try:
-                    resolved[argument_name] = _copy_json_value(resolve(argument), argument_name)
+                    resolved[argument_name] = _copy_json_value(
+                        _resolve(argument, self._registry, prior_steps), argument_name)
                 except (ValueError, OSError, RuntimeError) as exc:
                     raise _ReferenceResolutionError("PRIOR_OUTPUT_INVALID", "Historical output changed.") from exc
                 trace.add(TraceEventType.STEP_EXECUTION, "Resolved exact accepted historical output.",

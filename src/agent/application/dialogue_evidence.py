@@ -23,6 +23,7 @@ from agent.report.evidence import (
     ANALYSIS_EVIDENCE_SCHEMA_VERSION, RDI_REPRESENTATION_MEANINGS, _TOOL_PROJECTIONS,
     _reject_duplicate_keys, _reject_constant, tool_projection,
 )
+from agent.orchestration.scientific_inputs import _unsafe_fact_field, _unsafe_fact_value
 from agent.schemas import PriorOutputRef, StepOutputRef
 from agent.schemas.orchestration import _JsonModel, _serialize, freeze_json_mapping
 from agent.schemas.verification_authority import VerifiedArtifactAuthority
@@ -88,23 +89,6 @@ RESULT_LIMITATIONS = {
 
     'inspect_scATAC': 'Inspection reports stored matrix structure and observed metadata. Stored labels and associations do not establish biological identities or processing history.',
 }
-
-
-def _unsafe_fact_field(field):
-    return field == 'path' or field.endswith('_path') or field in {
-        'workspace_root', 'authority_payload', 'api_key', 'credentials',
-        'provider_endpoint', 'base_url', 'provider_prompt',
-    }
-
-
-def _unsafe_fact_value(value):
-    """Omit a whole unsafe field; never rewrite or reinterpret scientific values."""
-    if isinstance(value, Mapping):
-        return any(_unsafe_fact_field(k) or _unsafe_fact_value(child) for k, child in value.items())
-    if isinstance(value, (tuple, list)):
-        return any(_unsafe_fact_value(child) for child in value)
-    return isinstance(value, str) and (value.startswith(('/', '~/', 'file://'))
-        or len(value) > 2 and value[0].isalpha() and value[1:3] in (':\\', ':/'))
 
 
 @dataclass(frozen=True)
@@ -486,12 +470,14 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
                 if declaration.argument == 'function_name':
                     functions.append(_serialize(vars(declaration)))
         from .structured_parameters import (bound_records, matches, effective_value,
-                                            preparation_parameter_values, project_species_parameter)
+                                            parameter_projection, project_species_parameter)
         registry = sessions._application.registry
-        from .structured_parameters import parameter_projection
         from .pt_preparation import PT_TRAIN, TOOL
         from agent.tools.analysis.cell_representation import PT_DECLARATIONS
-        projected = parameter_projection(admitted, state.interactions, registry, interaction=interaction)
+        rows = bound_records(admitted, state.interactions, registry, interaction=interaction,
+                             current_utterance=interaction.utterance)
+        projected, answers = parameter_projection(admitted, state.interactions, registry,
+                                                  interaction=interaction, rows=rows)
         # Attribute literal settings only. A derived positive list is a scientific result.
         if any(s.tool_name == PT_TRAIN for s in run.plan.steps):
             projected = [r for r in projected if not (
@@ -499,8 +485,7 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
                 or r['tool'] == TOOL and not any(s.tool_name == TOOL and r.get('step_id') in (None, s.step_id)
                                                   for s in run.plan.steps))]
         consumers = _check_parameter_plan(registry, run.plan, admitted, state.interactions,
-                                          interaction=interaction, rows=projected)
-        rows = bound_records(admitted, state.interactions, registry, interaction=interaction)
+                                          interaction=interaction, rows=projected, prepared=answers)
         resolved = step.resolved_arguments
         # The terminal worker invocation starts with the entry operation.
         # Its own native parameters live in the explicitly identified successor.
@@ -510,7 +495,7 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
             resolved = {**{key: value for key, value in resolved.items() if key not in HANDOFF_ARGUMENTS},
                         **successors[-1]}
         prepared = {row['argument']: row['value']
-                    for row in preparation_parameter_values(interaction, state.interactions, registry)
+                    for row in answers
                     if row['step_id'] == step.step_id and row['tool'] == step.tool_name
                     and row['native_function'] == planned.arguments.get('function_name')}
         names = {}

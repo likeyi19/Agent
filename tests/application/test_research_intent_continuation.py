@@ -75,11 +75,10 @@ def setup(tmp_path, monkeypatch, *, invalid=None, retain_components=False):
                     sources=[dict(target='function_name',source=dict(kind='registered_choice',choice=fn))]
                     sources.append(dict(target='dataset',source=(dict(kind='step_port',step=steps[-1]['step_id'],source_port='dataset') if i else dict(kind='input',input='input_path'))))
                     steps.append(dict(step_id=name,tool='run_snapatac2',sources=sources,control_dependencies=[]))
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps)))
-            if 'output_selection_schema_version' in value:
-                assert set(value['requested_output_uses']) == {'comparison_result', 'visualization_labels'}
-                return json.dumps(dict(outputs=[dict(name='new_labels', step_id='labels',
-                    output_key='matrix_path', use=['comparison_result', 'visualization_labels'])]))
+                assert set(task['product_uses']) == {'comparison_result', 'visualization_labels'}
+                result = dict(name='new_labels',step_id='labels',product='dataset',
+                              use=['comparison_result','visualization_labels'])
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,products=[result],retain=[])))
             raise AssertionError('Unexpected provider or scientific phase')
 
     profiles = tuple(seed._profiles.values())
@@ -147,9 +146,8 @@ def test_missing_file_upload_retains_exact_intent_and_selects_one_result_for_bot
     assert 'input_path' in planning_prompt['catalog']['request_inputs']
     assert any('earlier absence does not override a currently offered input' in instruction
                for instruction in planning_prompt['instructions'])
-    selection_prompt, = (call for call in case.calls if 'output_selection_schema_version' in call)
-    assert selection_prompt['current_utterance'] == 'Here is the matrix; continue the original request.'
-    assert all('scientific_outputs' in step for step in selection_prompt['steps'])
+    assert not any('output_selection_schema_version' in c for c in case.calls)
+    assert 'dataset' in planning_prompt['products']['run_snapatac2']['choices']
     assert case.coords.read_bytes() == accepted_bytes and not case.scientific_calls
 
 

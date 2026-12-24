@@ -1,8 +1,7 @@
 """Generic actual-plan output admission, with tiny real inspection owners.
 
 Model decisions are scripted contract witnesses, not language qualification.
-The historical four-step selector response is replayed structurally; none of
-its foundation-model or downstream science is executed.
+Exercise malformed multi-step choices on active registered operations.
 """
 import json
 
@@ -13,7 +12,6 @@ from agent.orchestration import PlanningModelProfile, build_default_tool_registr
 from agent.orchestration.executor import PlanExecutor
 from agent.providers import PlanningModelFactoryRegistry
 from agent.providers.openai_planning import OpenAIPlanningError
-from agent.schemas import ErrorCategory, RecoveryDisposition
 from test_prerequisite_planner_handoff import POLICY
 from test_service import _tiny_h5ad
 
@@ -35,11 +33,11 @@ def inspection_plan(step_count=1):
 class OutputModel:
     model_id = PROFILE.model_id
 
-    def __init__(self, outputs, detailed=None, target='inspect_scATAC', *, raw_selector=None):
+    def __init__(self, outputs, detailed=None, target='inspect_scATAC', *, raw_plan=None):
         self.outputs = outputs
         self.detailed = detailed or inspection_plan()
         self.target = target
-        self.raw_selector = raw_selector
+        self.raw_plan = raw_plan
         self.calls = []
         self.schemas = []
 
@@ -55,14 +53,23 @@ class OutputModel:
             response = dict(selection_schema_version=1,
                             decision=dict(kind='select', capability_ids=capabilities))
         elif 'semantic_prompt_version' in value:
-            response = self.detailed
-        else:
-            assert 'output_selection_schema_version' in value
+            assert self.target in value['products']
             if isinstance(self.outputs, Exception):
                 raise self.outputs
-            if self.raw_selector is not None:
-                return self.raw_selector
-            response = dict(outputs=self.outputs)
+            if self.raw_plan is not None:
+                return self.raw_plan
+            products = [dict(name=row['name'], step_id=row['step_id'], product=row['output_key'], use=[])
+                        for row in self.outputs]
+            response = self.detailed
+            response['decision'].update(products=products, retain=[])
+        elif 'dialogue_schema_version' in value:
+            if value['focus'] == 'outcome':
+                from test_response_contracts import OutcomeModel
+                return OutcomeModel('Output selection failed.').complete(prompt=prompt, response_schema=response_schema)
+            response = dict(support='insufficient_evidence', paragraphs=[dict(kind='limitation',
+                text='No interpretation requested.', citations=[], comparisons=[])])
+        else:
+            raise AssertionError(list(value))
         return json.dumps(response)
 
     def close(self):
@@ -80,10 +87,10 @@ class TrackingExecutor(PlanExecutor):
 
 
 def submit(tmp_path, outputs, *, steps=1, utterance='Inspect this matrix and retain its cell count.',
-           detailed=None, target='inspect_scATAC', companions=None, raw_selector=None):
+           detailed=None, target='inspect_scATAC', companions=None, raw_plan=None):
     registry = build_default_tool_registry()
     model = OutputModel(outputs, detailed or inspection_plan(steps), target,
-                        raw_selector=raw_selector)
+                        raw_plan=raw_plan)
     executor = TrackingExecutor(registry)
     service = InteractiveAgentApplication(tmp_path / 'workspace',
         model_profiles=(PROFILE,), default_profile_id=PROFILE.profile_id,
@@ -106,8 +113,7 @@ def assert_retained(service, model, executor, view, outputs, steps=1):
     run = service._application.run_store.load(view.run_id)
     assert len(run.steps) == steps and all(step.verification.passed for step in run.steps)
     assert [step.tool_name for step in run.steps] == ['inspect_scATAC'] * steps
-    assert sum('output_selection_schema_version' in call for call in model.calls) == 1
-    assert len(model.calls) == 3
+    assert not any('output_selection_schema_version' in call for call in model.calls)
 
 
 def assert_rejected(service, model, executor, view, error_code='PLANNER_OUTPUT_INVALID'):
@@ -115,14 +121,10 @@ def assert_rejected(service, model, executor, view, error_code='PLANNER_OUTPUT_I
     assert view.error.code == error_code
     state = service._application.sessions.load('session')
     assert not executor.plans and not state.revisions and not state.turns and state.generation == 0
-    run = service._application.run_store.load(view.run_id)
-    assert run.plan is None and not run.steps
-    if error_code == 'PLANNER_OUTPUT_INVALID':
-        assert run.errors[0].category is ErrorCategory.INTERNAL_AGENT_ERROR
-        assert run.errors[0].recovery_disposition is RecoveryDisposition.NO_AUTOMATIC_RECOVERY
-        assert not run.errors[0].recoverable
-    assert sum('output_selection_schema_version' in call for call in model.calls) == 1
-    assert len(model.calls) == 3
+    from agent.orchestration.run_store import RunNotFoundError
+    with pytest.raises(RunNotFoundError):
+        service._application.run_store.load(view.run_id)
+    assert any('products' in call for call in model.calls)
 
 
 def test_valid_single_step_selection_activates_exact_offered_output(tmp_path):
@@ -164,8 +166,8 @@ def test_bounded_subset_does_not_require_retaining_every_offered_field(tmp_path)
     service, model, executor, view = submit(tmp_path, outputs, steps=2,
         utterance='Inspect this matrix twice and retain only the first inspection feature count.')
     assert_retained(service, model, executor, view, outputs, steps=2)
-    offered = next(call['steps'] for call in model.calls if 'output_selection_schema_version' in call)
-    assert len(outputs) < sum(len(step['outputs']) for step in offered)
+    offered = next(call['products']['inspect_scATAC']['choices'] for call in model.calls if 'products' in call)
+    assert len(outputs) < len(offered)
 
 
 def test_explicit_valid_multi_output_request_preserves_all_selected_results(tmp_path):
@@ -193,94 +195,96 @@ def test_blank_output_name_remains_rejected(tmp_path, name):
 
 def test_provider_value_error_is_not_reclassified_as_invalid_model_selection(tmp_path):
     assert_rejected(*submit(tmp_path, ValueError('Provider adapter failure.')),
-                    error_code='PLANNER_UNEXPECTED_ERROR')
+                    error_code='PLANNING_PROVIDER_ERROR')
 
 
 @pytest.mark.parametrize('code', ['PROVIDER_TIMEOUT', 'PROVIDER_RATE_LIMITED', 'PROVIDER_OUTPUT_MISSING'])
-def test_classified_output_selection_failure_stops_before_execution(tmp_path, code):
+def test_classified_planning_failure_stops_before_execution(tmp_path, code):
     service, model, executor, view = submit(tmp_path, OpenAIPlanningError(
         'private transport diagnostic', code=code, retry_after_seconds=3), steps=2)
     assert_rejected(service, model, executor, view, error_code=code)
-    error, = service._application.run_store.load(view.run_id).errors
-    assert error.category is ErrorCategory.ENVIRONMENT_ERROR
-    assert dict(error.details) == dict(stage='output_selection', reason_code='provider_call_failed',
-                                      retry_after_seconds=3)
+    assert 'private transport' not in view.error.message
 
 
-@pytest.mark.parametrize('failure,raw,code,details', [
-    (RuntimeError('unexpected orchestration exception'), None, 'PLANNER_UNEXPECTED_ERROR', {}),
-    ([], 'malformed JSON', 'PLANNER_OUTPUT_INVALID',
-     dict(stage='output_selection', reason_code='invalid_model_response')),
-])
-def test_non_provider_output_selection_failures_keep_separate_run_codes(tmp_path, failure, raw, code, details):
-    service, model, executor, view = submit(tmp_path, failure, steps=2, raw_selector=raw)
-    run = service._application.run_store.load(view.run_id)
-    assert not executor.plans and run.plan is None and not run.steps
-    assert sum('output_selection_schema_version' in call for call in model.calls) == 1
-    error, = run.errors
-    assert error.code == code and error.category is ErrorCategory.INTERNAL_AGENT_ERROR
-    assert dict(error.details) == details
-
-
-@pytest.mark.parametrize('raw_selector', [
+@pytest.mark.parametrize('raw_plan', [
     'not JSON',
     json.dumps(dict(outputs=[selected()], unoffered_field=True)),
     json.dumps(dict(outputs=[dict(name='cells', step_id='inspect')])),
 ], ids=['malformed_json', 'extra_envelope_field', 'missing_member_field'])
-def test_malformed_or_nonclosed_selector_response_is_classified_and_rejected(tmp_path, raw_selector):
-    assert_rejected(*submit(tmp_path, [], raw_selector=raw_selector))
+def test_malformed_or_nonclosed_candidate_response_is_classified_and_rejected(tmp_path, raw_plan):
+    assert_rejected(*submit(tmp_path, [], raw_plan=raw_plan))
 
 
 def test_output_selection_prompt_teaches_generic_semantics_separately_from_validation(tmp_path):
     outputs = [selected()]
     service, model, executor, view = submit(tmp_path, outputs, steps=2)
     assert_retained(service, model, executor, view, outputs, steps=2)
-    index = next(i for i, call in enumerate(model.calls) if 'output_selection_schema_version' in call)
+    index = next(i for i, call in enumerate(model.calls) if 'products' in call)
     prompt, schema = model.calls[index], model.schemas[index]
-    assert prompt['question'] == view.utterance
-    assert [step['step_id'] for step in prompt['steps']] == ['inspect', 'inspect_again']
-    for offered in prompt['steps']:
-        assert offered['outputs'] == list(service._application.registry.get(offered['tool']).result_contract.required_fields)
-    bounds = schema['properties']['outputs']
+    assert prompt['user_request'] == view.utterance
+    offered = prompt['products']['inspect_scATAC']['choices']
+    assert {'dataset','n_cells','n_features'} <= set(offered)
+    assert not any(key.endswith(('_path', '_sha256')) for key in offered)
+    bounds = schema['$defs']['plan_decision']['properties']['products']
     assert (bounds['minItems'], bounds['maxItems']) == (1, 32)
-    item = bounds['items']
-    assert set(item['required']) == {'name', 'step_id', 'output_key'}
-    assert not item['additionalProperties']
-    instructions = prompt['instructions'].lower()
-    assert 'step_id' in instructions and 'output_key' in instructions
-    assert 'unique' in instructions and 'revision' in instructions
-    assert 'nonblank' in instructions and '1 to 32' in instructions
-    assert 'subset' in instructions and 'explicit' in instructions
-    assert 'invent' in instructions and 'append' in instructions
+    assert 'independently valuable' in ' '.join(prompt['instructions'])
 
 
-def test_recorded_ua354b_selector_failure_replays_without_foundation_execution(tmp_path):
-    registry = build_default_tool_registry()
-    # Exact four-step candidate and 32-entry selector decision from saved A4,
-    # reconstructed from Registry field order so the test needs no eval files.
-    tools = [('embed_cells', 'epizoo_embed_cells', 'dataset', 'input_path', None),
-             ('build_neighbors', 'build_cell_neighbors', 'embedding', 'embedding', 'embed_cells'),
-             ('cluster_cells', 'cluster_cells', 'analysis', 'neighbors', 'build_neighbors'),
-             ('compute_umap', 'compute_cell_umap', 'analysis', 'clustered_analysis', 'cluster_cells')]
-    steps = []
-    for step_id, tool, target, source_port, upstream in tools:
-        source = (dict(kind='input', input=source_port) if upstream is None else
-                  dict(kind='step_port', step=upstream, source_port=source_port))
-        sources = [dict(target=target, source=source)]
-        if upstream is None:
-            sources.append(dict(target='species', source=dict(kind='input', input='species')))
-        sources.append(dict(target='output_dir', source=dict(kind='input', input='output_dir')))
-        steps.append(dict(step_id=step_id, tool=tool, sources=sources, control_dependencies=[]))
-    detailed = dict(schema_version=4, decision=dict(kind='plan', steps=steps))
-    outputs = [selected(key, step_id, key) for step_id, tool, *_ in tools[:2]
-               for key in registry.get(tool).result_contract.required_fields]
-    outputs += [selected('status', 'cluster_cells', 'status'),
-                selected('input_analysis_path', 'cluster_cells', 'input_analysis_path},{')]
-    assert len(outputs) == 32 and len({output['name'] for output in outputs}) < len(outputs)
-    service, model, executor, view = submit(tmp_path, outputs, detailed=detailed,
-        target='epizoo_embed_cells', companions=dict(species='mouse'),
-        utterance='Analyze this dataset with the available EpiZoo model.')
+def test_malformed_full_candidate_response_rejected_before_execution(tmp_path):
+    # A full-size response with duplicate titles and a fabricated field. The
+    # former fixture failed at Registry lookup before reaching selection.
+    detailed = inspection_plan()
+    steps = detailed['decision']['steps']
+    for name in ('second', 'third', 'fourth'):
+        steps.append(dict(steps[0], step_id=name))
+    outputs = [selected(f'cells {index}', step['step_id'])
+               for step in steps for index in range(8)]
+    outputs[-1]['output_key'] = 'n_cells},{'
+    service, model, executor, view = submit(tmp_path, outputs, detailed=detailed)
     assert_rejected(service, model, executor, view)
-    offered = next(call['steps'] for call in model.calls if 'output_selection_schema_version' in call)
-    assert [(step['step_id'], step['tool']) for step in offered] == [(row[0], row[1]) for row in tools]
-    assert outputs[-1]['output_key'] not in next(step['outputs'] for step in offered if step['step_id'] == 'cluster_cells')
+    offered = next(call['products']['inspect_scATAC']['choices'] for call in model.calls if 'products' in call)
+    assert outputs[-1]['output_key'] not in offered
+
+
+@pytest.mark.parametrize('keep', [False, True])
+def test_comparison_operand_is_independent_of_revision_retention(tmp_path, keep):
+    service, model, executor, first = submit(tmp_path, [selected('Previous count')])
+    assert first.revision_id
+    previous, = service._load('session').revisions[0].outputs
+    complete = model.complete
+    request = 'Compare cell counts with the previous inspection.'
+    if keep:
+        request += ' Keep the previous count alongside the new one.'
+
+    def compare(**kwargs):
+        payload = json.loads(kwargs['prompt'])
+        if 'turn_schema_version' in payload:
+            group, = payload['dialogue']['result_groups']
+            assert payload['utterance'] == request
+            return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan',
+                target=group['tool'], comparison=dict(left='new', right=group['handle'], detail=None))))
+        if 'semantic_prompt_version' in payload:
+            assert payload['user_request'] == request
+            task = payload['research_context']['task']
+            old, = task['retainable']
+            assert task['comparison']['right'] == old['result'] and old['name'] == previous.name
+            assert not task.get('input_results') and task['product_uses'] == ['comparison_result']
+            assert 'n_cells' in payload['products'][task['tool']]['choices']
+            step = dict(step_id='current', tool=task['tool'], sources=[], control_dependencies=[])
+            product = dict(step_id=step['step_id'], product='n_cells', name='Current count',
+                           use=task['product_uses'])
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step],
+                products=[product], retain=[old['name']] if keep else [])))
+        return complete(**kwargs)
+
+    model.complete = compare
+    result = service.submit_turn('session', 'next', request, expected_generation=1,
+        execution_inputs=dict(input_path=str(tmp_path/'source.h5ad')))
+    assert result.revision_id, result
+    state = service._load('session')
+    turn = state.turn('next')
+    current, = turn.selections
+    assert current.use == ('comparison_result',)
+    assert turn.retained_outputs == ((previous,) if keep else ())
+    assert (previous in state.revisions[-1].outputs) == keep
+    assert state.revisions[0].outputs == (previous,)

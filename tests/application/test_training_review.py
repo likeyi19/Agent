@@ -27,9 +27,10 @@ class Integration(Model):
             steps = [dict(step_id='combine', tool='concat_cells', sources=sources, control_dependencies=[]),
                      dict(step_id='train', tool=owner.RDI_TRAIN, control_dependencies=[], sources=[
                          dict(target='dataset', source=dict(kind='step_port', step='combine', source_port='dataset'))])]
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps)))
-        if 'output_selection_schema_version' in data:
-            return json.dumps(dict(outputs=[dict(name='reference', step_id='train', output_key='model_path')]))
+            products = [dict(name=label, step_id=step['step_id'], product=port, use=[])
+                        for step, label, port in zip(steps, ['Combined reference cells','Trained reference model'],
+                                                     ['dataset','model'], strict=True)]
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, products=products, retain=[])))
         return super().complete(prompt=prompt, response_schema=response_schema)
 
 
@@ -85,6 +86,8 @@ def test_integrate_references(tmp_path, monkeypatch, explicit, grouping):
     assert reviewed and turn.error.code == 'TEST_SCIENCE_WITHHELD', (seen, turn.to_dict())
     assert ('matrix_semantics' in seen) == explicit
     combine, train = executor.plans[0].steps
+    selected = app._application.sessions.load('session').turn(turn.turn_id).selections
+    assert [(s.step_id, s.output_key) for s in selected] == [('combine', 'matrix_path'), ('train', 'model_path')]
     assert ('source_label' in combine.arguments) != explicit
     assert ('source_label' in seen) == bool(grouping)
     if grouping == 'batch.files':
@@ -220,7 +223,8 @@ def test_reselection_after_failed_integration(tmp_path, monkeypatch):
                     saved = next(o for o in data['active_outputs'] if o['producer_tool'] == 'concat_cells')
                     self.propose_history = False
                     self.repairs += not self.history
-                    return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+                    return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                        products=[dict(name='Reference model', step_id='train', product='model', use=[])], steps=[
                         dict(step_id='train', tool=owner.RDI_TRAIN, control_dependencies=[], sources=[
                             dict(target='dataset', source=dict(kind='context', handle=saved['handle']))])])))
             return super().complete(prompt=prompt, response_schema=response_schema)

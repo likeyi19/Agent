@@ -46,11 +46,9 @@ class PTReplay(Replay):
             self.calls.append(value)
             # No model handle or inherited data path in the scripted plan.
             sources=[request_source('dataset','reference_path' if self.target==TRAIN else 'query_path')] if self.explicit else []
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan', retain=[],
+                products=[dict(name='result',step_id='model_step',product=value['products'][self.target]['complete'],use=[])], steps=[
                 dict(step_id='model_step',tool=self.target,sources=sources,control_dependencies=[])])))
-        if 'output_selection_schema_version' in value:
-            return json.dumps(dict(outputs=[dict(name='result',step_id='model_step',
-                output_key='model_path' if self.target==TRAIN else 'analysis_path')],**({'retain':[]} if value['output_selection_schema_version']==2 else {})))
         if 'dialogue_schema_version' in value and value.get('focus')!='outcome':
             claims=value['evidence']['claims']
             return json.dumps(dict(**({'language':'zh'} if 'language' in response_schema['properties'] else {}),

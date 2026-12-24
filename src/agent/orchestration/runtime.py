@@ -496,7 +496,7 @@ class AgentRuntime:
         run_id = request.request_id + ':run'
         with store.execution_lease(run_id):
             trace = _TraceRecorder()
-            trace.add(TraceEventType.PLANNING, 'Explicit structured operation bound without planning.')
+            trace.add(TraceEventType.PLANNING, 'Prepared plan admitted for execution.')
             if continuation is not None:
                 trace.add(TraceEventType.ANNOTATION_PROGRESS, 'Explicit annotation continuation selected.',
                           step_id=plan.steps[0].step_id, details=continuation)

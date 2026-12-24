@@ -150,9 +150,8 @@ def prepare_stages(arguments, context):
         raise ScientificDiagnostic('METADATA_FIELD_UNAVAILABLE', str(error)) from error
     captured = {role for role, _ in stages if role not in FLOW_SOURCES}
     if captured:
-        from agent.application.dialogue_execution import captured_input_group
         from agent.tools._file_identity import checked_file
-        group = captured_input_group(context.interaction)
+        group = context.admitted.get('source_group')
         sources = {}
         for role in sorted(captured):
             index = int(role.removeprefix('source.'))

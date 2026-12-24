@@ -651,10 +651,17 @@ class RequestRoles:
 
 
 @dataclass(frozen=True)
+class ContinueTask:
+    """Researcher instructions accompanying a captured scientific choice."""
+    amendment: object = None
+
+
+@dataclass(frozen=True)
 class RoleAnswer:
     """A bounded association or exact declaration for one pending objective."""
 
     pending: str
+    amendment: object = field(default=None, kw_only=True)
     roles: tuple[InputRole, ...]
     arguments: tuple[ScopedArgument, ...] = ()
     fastq: 'FastqDeclaration | None' = None
@@ -758,6 +765,7 @@ class ParameterAnswer:
     """Exact scalar declarations answering one pending scientific request."""
 
     pending: str
+    amendment: object = field(default=None, kw_only=True)
     arguments: tuple[ScopedArgument, ...]
 
     def __post_init__(self):
@@ -789,6 +797,7 @@ class RequestResources:
 @dataclass(frozen=True)
 class ResourceAnswer:
     pending: str
+    amendment: object = field(default=None, kw_only=True)
     choice: str
     arguments: tuple[ScopedArgument, ...] = ()
 
@@ -906,7 +915,7 @@ class Answer:
             raise ValueError('Guidance answers require a structured question.')
 
 
-TurnDecision = RequestResources | ResourceAnswer | Execute | ExecuteCandidate | ParameterAnswer | RequestRoles | RoleAnswer | Navigate | Clarify | Answer
+TurnDecision = ContinueTask | RequestResources | ResourceAnswer | Execute | ExecuteCandidate | ParameterAnswer | RequestRoles | RoleAnswer | Navigate | Clarify | Answer
 RELATIONS = ('current', 'parent', 'previous_active', 'previous')
 REASONS = ('missing_parameter_value', 'ambiguous_parameter', 'ambiguous_revision',
            'unsupported_intent', 'unavailable_model_condition', 'invalid_parameter_value', 'ungrounded_operand',
@@ -1364,6 +1373,13 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
         if any(item.get('origin') == 'structured' for item in value.get('arguments', ())):
             raise IntentError('invalid_decision')
         kind = value.get('kind')
+        if kind == 'continue_task':
+            _shape(value, ('kind', 'amendment'))
+            return ContinueTask(value['amendment'])
+        if kind in ('answer_roles', 'answer_parameters', 'answer_resources') and 'amendment' in value:
+            amendment = value.pop('amendment')
+        else:
+            amendment = None
         if kind == 'execute_candidate':
             _shape(value, ('kind', 'candidate', 'evidence'))
             return ExecuteCandidate(value['candidate'], value['evidence'])
@@ -1376,10 +1392,10 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
                                     input_results=tuple(value.get('input_results', ())))
         if kind == 'answer_resources':
             _shape(value, ('kind', 'pending', 'choice', 'arguments'))
-            return ResourceAnswer(value['pending'], value['choice'], _scientific_arguments(value['arguments']))
+            return ResourceAnswer(value['pending'], value['choice'], _scientific_arguments(value['arguments']), amendment=amendment)
         if kind == 'answer_parameters':
             _shape(value, ('kind', 'pending', 'arguments'))
-            return ParameterAnswer(value['pending'], _scientific_arguments(value['arguments']))
+            return ParameterAnswer(value['pending'], _scientific_arguments(value['arguments']), amendment=amendment)
         if kind == 'request_roles':
             _shape(value, ('kind', 'target', 'required_roles', 'roles') + tuple(
                 key for key in ('arguments', 'context', 'fastq', 'bam', 'fragments', 'annotation',
@@ -1411,7 +1427,7 @@ def parse_decision(raw, *, utterance=None, authoritative=(), include_language=Fa
                                 declaration(value['bam'], 'bam') if 'bam' in value else None,
                                 declaration(value['fragments'], 'fragments') if 'fragments' in value else None,
                                 declaration(value['annotation'], 'annotation') if value.get('annotation') is not None else None,
-                              unknown_fields=tuple(value.get('unknown_fields', ())))
+                              unknown_fields=tuple(value.get('unknown_fields', ())), amendment=amendment)
         if kind == 'answer_guidance':
             _shape(value, ('kind', 'targets', 'candidate') + (('capability_details',) if 'capability_details' in value else ()))
             if type(value.get('capability_details', [])) is not list: raise IntentError('invalid_decision')
@@ -1988,6 +2004,29 @@ def _offered_schema(schema, public, *, utterance=None):
             if implementation_names:
                 implementation = dict(implementation_evidence=exact('requested_implementation_name', implementation_names))
                 variants.extend((_object(p | implementation), _object(p | embedding | implementation)))
+    if pending.get('task_id'):
+        text = {'type':'string'}
+        from .session_state import PRESENTATION_USES
+        product = _object(dict(step_id=text, product=text, name=text,
+                               use=items(dict(type='string', enum=list(PRESENTATION_USES)), len(PRESENTATION_USES))))
+        defs['amendment'] = _object(dict(
+            replan={'type':'boolean'}, delivery=nullable({'$ref':'#/$defs/delivery_intentions'}),
+            visualization=nullable({'$ref':'#/$defs/visualization'}),
+            comparison=nullable({'$ref':'#/$defs/comparison'}),
+            products=items(product, 32), retain=items(text, 32), omit=items(text, 32),
+            withdraw=items(exact('pending_requirement', list(pending.get('requirements', {}))),
+                           len(pending.get('requirements', {})))))
+        amendment = nullable({'$ref': '#/$defs/amendment'})
+        if pending.get('selected'):
+            variants = [_object(dict(kind=dict(type='string', enum=['continue_task']), amendment=amendment))]
+        else:
+            if pending.get('operations') and not pending.get('correction'):
+                variants.append(_object(dict(kind=dict(type='string', enum=['continue_task']),
+                                             amendment={'$ref':'#/$defs/amendment'})))
+            for variant in variants:
+                if 'pending' in variant['properties']:
+                    variant['properties']['amendment'] = amendment
+                    variant['required'].append('amendment')
     schema['properties']['decision']['anyOf'] = variants
     _specialized_declaration_targets(schema, tools)
     # Remove unused definitions, including raw/answer-only types whose branches
@@ -2094,7 +2133,6 @@ def _intent_instructions():
         'PAGA-initialized coordinates are distinct from ordinary UMAP. For a request for PAGA initialization, choose the registered run_scanpy init_pos=paga option or use an offered existing coordinate result with coordinate_initialization=paga. '
         'If the accepted requested layout and observation field already exist, use answer_scientific with coordinate_plot for the read-only display. Bind the two operands independently. '
         'Do not rerun pseudotime just to recolor or aggregate accepted numerical values.',
-        'For a joint UMAP of measured inputs and PT or OSP predictions, use project_response_umap on the prediction result. Compose the prediction only if requested. Include a measured outcome operand only if requested. Evaluation is independent. The projection provides state and condition fields on its own coordinates.',
         'Use an explicitly selected uploaded layout from dialogue.coordinate_slots for display. Put its exact handle in both answer_scientific target.output and coordinate_plot coordinates. Use labels=coordinates and source: fields for its own observations. Never refit when reuse of a specific layout is requested. A request to change fitting parameters needs a new calculation. '
         'For new figures from existing numerical tables use answer_scientific with visualization kind evaluation_plot, source equal to the selected group handle and views chosen from its evaluation_views. For a supplied compatible table use the source handle as target and source. Set confusion_input only for an explicit statement about the supplied matrix units. Quote that statement verbatim from the current request as evidence and use counts or fractions. A requested output view alone leaves confusion_input null. Select the exact view for its columns, such as per-class, confusion, cell-corr or feature-corr. Do not repeat scoring. For a saved evaluation layout use coordinate_plot with the group as target and gN:slot as coordinates for the selected coordinate_slots entry. Use result: for layout fields or source: for fields on its original cell population.',
         'For a coordinate visualization use coordinate_plot. Select the accepted coordinate result for recoloring, or new only when calculation is needed. Omit visualization delivery when only coordinate computation is requested. An empty colorings array explicitly requests an uncolored plot. When the researcher requests a plot without naming colors, select a coloring only if the scientific objective clearly identifies it. Capture one coloring entry per requested field, in order. Use separate by default and panels only when explicitly requested. Each entry selects its label source: coordinates for the selected coordinate artifact and its verified lineage. If a new layout is computed on data already carrying the requested field, use labels=coordinates and preserve that field. Otherwise choose an offered result or registered source, or new for a distinct planned result. Categorical and continuous numerical obs fields can both color coordinates. Supply exact result:/source: field names using the offered observation metadata, including fields on a result that will supply the new coordinates. For original labels retained on the selected population, set labels=coordinates and use the field offered on that population, including a source: field on its verified lineage. Choose a separate registered label source when the researcher explicitly selects that separate file. Use @grouping with labels=coordinates for the accepted computational grouping along the selected coordinate lineage. Use @reference with labels=coordinates when the coloring refers to the reference labels selected in another stage of the same request or already established on this cell lineage. If the request does not establish that relationship, use the offered exact alternatives for clarification. If several fields are plausible for one requested coloring, list only those alternative exact fields within that entry, so the application can ask for a choice. Preserve every requested coloring even when a field will only be available after calculation. marker_activity_umap selects accepted coordinates/activity; qc selects accepted recorded QC. Figures already saved do not require scientific execution.',
@@ -2220,6 +2258,20 @@ def interpret(model, utterance, public, *, diagnostic_context=None, authoritativ
     payload = {'turn_schema_version': 1, 'utterance': utterance, **projected,
         'instructions': _intent_instructions()}
     pending = public.get('dialogue', {}).get('pending_prerequisite') or {}
+    if pending.get('task_id'):
+        payload['instructions'].append(
+            'Continue the pending task for an answer. A selected structured answer is already bound, so use '
+            'continue_task for accompanying instructions. It can also amend a pending plan without answering a question. Return amendment=null for a plain answer. '
+            'For additional requests, change only what was amended. Set replan only for changed scientific work. '
+            'In withdraw list the exact pending_prerequisite.requirements handles explicitly cancelled or '
+            'superseded by the researcher, including settings, requested fields, answers, methods and package '
+            'choices belonging to cancelled work. Preserve all others. Use [] for an addition or ordinary answer. '
+            'A correction supersedes only the addressed value. Keep unrelated requirements. '
+            'For presentation changes use delivery (updated requested uses, null if unchanged), visualization '
+            'or comparison. Add products from the offered operations or update by exact name, assigning '
+            'visualization_coordinates, visualization_labels or comparison_result to the requested new operands. '
+            'Use retain for additional named base results and omit for names to remove. Leave unchanged lists empty. '
+            'An independent objective is a fresh execute_plan.')
     if pending.get('correction'):
         payload['instructions'] = (*payload['instructions'],
             'This message corrects the captured pending scientific question. Continue its original objective and inputs. '
@@ -2520,18 +2572,7 @@ def clauses(utterance):
     return tuple(x.strip().rstrip('.!?').strip() for x in re.split(r'\s+and\s+|;', utterance, flags=re.I) if x.strip())
 
 
-def relation_from_language(utterance):
-    """Admit a small relation vocabulary; do not resolve arbitrary history prose."""
-    text = utterance.lower()
-    if re.search(r'\bparent(?: version)?\b', text): return 'parent'
-    if re.search(r'\b(?:previously active|previous.active)\b|version i was using before', text): return 'previous_active'
-    if re.search(r'\b(?:previous|earlier) version\b|\bgo back one version\b', text): return 'previous'
-    return 'current'
-
-
-def resolve_relation(relation, snapshot, utterance):
-    language = relation_from_language(utterance)
-    if relation != language: raise IntentError('ambiguous_revision')
+def resolve_relation(relation, snapshot):
     mapping = snapshot['relations']
     if relation == 'previous':
         candidates = {mapping.get(k) for k in ('parent', 'previous_active')} - {None}

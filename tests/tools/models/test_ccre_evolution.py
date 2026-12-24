@@ -302,9 +302,9 @@ def test_confirmed_clusters_have_existing_parameter_and_presentation_contracts()
         landscape_path=StepOutputRef('landscape', 'manifest_path'),
         landscape_sha256=StepOutputRef('landscape', 'manifest_sha256')), ('landscape',))
     plan = AgentPlan('prepared', 'request', 'compiler', (landscape, pairing))
-    admitted, ready = defer_bound_pairing({'tool': evo.LANDSCAPE, 'delivery': ['cluster_refinement']}, plan)
+    followup, ready = defer_bound_pairing({'tool': evo.LANDSCAPE, 'delivery': ['cluster_refinement']}, plan)
     assert ready.steps == (landscape,)
-    assert admitted['cluster_followup']['options'] == dict(clusters='all', k=2)
+    assert followup['options'] == dict(clusters='all', k=2)
     assert defer_bound_pairing({'tool': evo.LANDSCAPE}, plan)[1] == plan
     from agent.application.preparation_state import question_text
     question = dict(argument='clusters', applicability=dict(multiple_selection=[{'value': 'Mixed'}],

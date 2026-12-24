@@ -23,14 +23,13 @@ from scipy import sparse
 from agent.application import InteractiveAgentApplication, ResearchAgentApplication
 from agent.application import dialogue_execution
 from agent.application.sessions import AnalysisSessions
-from agent.application.turns import _AdmittedPlanner
 from agent.application.uploads import H5ADUploadAdmission
 from agent.orchestration import (AgentRuntime, PlanningModelProfile, PlanningRecoveryPolicy,
                                  ToolRegistry, build_default_tool_registry)
 from agent.orchestration.executor import PlanExecutor
 from agent.orchestration.run_store import FileRunStore
 from agent.providers import PlanningModelFactoryRegistry
-from agent.schemas import RunMode, RunStatus, StepOutputRef
+from agent.schemas import AgentRequest, RunMode, RunStatus, StepOutputRef
 
 
 REQUEST = ('Use PCA with 3 components, construct neighbors, identify Leiden clusters '
@@ -47,24 +46,18 @@ class PlanningBoundaryReached(BaseException):
         self.result, self.request, self.planner = result, request, planner
 
 
-def install_operator_stop(monkeypatch, *, reserve=False):
-    """Reuse the production planner and validation callback without a RunStore."""
-    def stopped(application, request):
-        admitted = application.runtime.planner
-        assert isinstance(admitted, _AdmittedPlanner)
-        assert admitted.accept.__qualname__ == 'execute.<locals>.accept'
-        effective, _ = application._prepare_request(replace(request, mode=RunMode.PLAN_ONLY))
-        def accept(candidate, plan):
-            if reserve:
-                # Deliberately exercise the normal default, not an explicit True.
-                return admitted.accept(candidate, plan)
-            return admitted.accept(candidate, plan, reserve=False)
-        runtime = AgentRuntime(planner=_AdmittedPlanner(admitted.delegate, accept),
+def install_operator_stop(monkeypatch):
+    """Inspect the compiled plan at the last boundary before reservation."""
+    def stopped(sessions, interaction, admitted, *, prepared, state):
+        application = sessions._application
+        plan, context, _ = prepared
+        effective, _ = application._prepare_request(AgentRequest(admitted['request_id'],
+            context.parameter_utterance, admitted['inputs'], RunMode.PLAN_ONLY))
+        runtime = AgentRuntime(planner=SimpleNamespace(plan=lambda request, registry: plan),
             registry=application.registry, executor=application.runtime.executor)
         assert runtime.run_store is None
-        result = runtime.run(effective)
-        raise PlanningBoundaryReached(result, effective, admitted.delegate)
-    monkeypatch.setattr(ResearchAgentApplication, 'run', stopped)
+        raise PlanningBoundaryReached(runtime.run(effective), effective, plan)
+    monkeypatch.setattr(dialogue_execution, 'execute', stopped)
 
 
 def forbidden(*args, **kwargs):
@@ -94,10 +87,10 @@ def wire_steps():
 
 
 class ScriptedPlanningModel:
-    def __init__(self, profile, *, decision=None, steps=None, after_plan=None, after_selection=None):
+    def __init__(self, profile, *, decision=None, steps=None, after_plan=None):
         self.model_id, self.calls = profile.model_id, []
         self.decision, self.steps = decision, steps
-        self.after_plan, self.after_selection = after_plan, after_selection
+        self.after_plan = after_plan
 
     def complete(self, *, prompt, response_schema):
         payload = json.loads(prompt)
@@ -111,12 +104,11 @@ class ScriptedPlanningModel:
         if 'semantic_prompt_version' in payload:
             if self.after_plan is not None:
                 self.after_plan()
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
-                steps=wire_steps() if self.steps is None else self.steps)))
-        if 'output_selection_schema_version' in payload:
-            if self.after_selection is not None:
-                self.after_selection()
-            return json.dumps(dict(outputs=[dict(name='map', step_id='umap', output_key='matrix_path')]))
+            steps = wire_steps() if self.steps is None else self.steps
+            layout = next(row for row in steps if any(
+                src['source'].get('choice') == 'tl.umap' for src in row['sources']))
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan',steps=steps, retain=[],
+                products=[dict(name='map',step_id=layout['step_id'],product='dataset',use=[])])))
         if 'dialogue_schema_version' in payload:
             return json.dumps(dict(support='supported',paragraphs=[dict(text='Preparation did not execute science.',kind='limitation',citations=[],comparisons=[])]))
         pytest.fail('Unexpected extra model phase during planning qualification')
@@ -183,7 +175,7 @@ def test_uploaded_turn_reaches_same_detailed_planner_and_validated_plan_without_
     assert result.plan.planner_name.endswith(':wire-v4')
     assert stopped.request.mode is RunMode.PLAN_ONLY and stopped.request.prompt == REQUEST
     assert len(case.models) == 1
-    assert type(stopped.planner).__name__ == 'PreparedPlanner'
+    assert stopped.planner == result.plan
     phases = [next(key for key in ('turn_schema_version', 'semantic_prompt_version') if key in p)
               for p, _ in case.models[0].calls]
     assert phases == ['turn_schema_version', 'semantic_prompt_version']
@@ -238,16 +230,15 @@ def test_plan_only_retains_registered_source_integrity_check(tmp_path, monkeypat
     assert_no_scientific_records(case)
 
 
-def test_default_reservation_checks_source_after_output_selection(tmp_path, monkeypatch):
-    case = setup_upload(tmp_path, after_selection=lambda:
-        Path(case.record.source_path).write_bytes(b'changed after simulated output selection'))
-    install_operator_stop(monkeypatch, reserve=True)
-    with pytest.raises(PlanningBoundaryReached) as caught:
-        submit(case)
-    assert caught.value.result.status is RunStatus.FAILED
-    assert caught.value.result.errors[0].code == 'LOCAL_RESOURCE_INTEGRITY_INVALID'
-    assert 'output_selection_schema_version' in case.models[0].calls[-1][0]
-    assert len(case.models[0].calls) == 3
+def test_default_reservation_checks_source_after_preparation(tmp_path, monkeypatch):
+    case = setup_upload(tmp_path)
+    execute = dialogue_execution.execute
+    def mutate(*args, **kwargs):
+        Path(case.record.source_path).write_bytes(b'changed after preparation')
+        return execute(*args, **kwargs)
+    monkeypatch.setattr(dialogue_execution, 'execute', mutate)
+    view = submit(case)
+    assert view.status == 'failed' and view.error.code == 'LOCAL_RESOURCE_INTEGRITY_INVALID'
     assert_no_scientific_records(case)
 
 

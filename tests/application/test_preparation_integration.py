@@ -62,7 +62,7 @@ def test_independent_members_keep_remaining_question_after_restart(tmp_path, tex
     assert ResearchAgentApplication(app._application.workspace_root).sessions.load('session') == state
 
 
-@pytest.mark.parametrize('when', ['before_answer','output_selection'])
+@pytest.mark.parametrize('when', ['before_answer','after_preflight'])
 @pytest.mark.parametrize('change_kind', ['counts','feature_axis'])
 def test_direct_source_pin_blocks_changed_bytes_before_reservation(tmp_path, when, change_kind):
     import anndata as ad
@@ -80,11 +80,12 @@ def test_direct_source_pin_blocks_changed_bytes_before_reservation(tmp_path, whe
     if when == 'before_answer':
         change()
     else:
-        complete=model.complete
-        def during_selection(**kwargs):
-            if 'output_selection_schema_version' in json.loads(kwargs['prompt']):change()
-            return complete(**kwargs)
-        model.complete=during_selection
+        preflight = executor.preflight
+        def after_preflight(plan):
+            result = preflight(plan)
+            change()
+            return result
+        executor.preflight = after_preflight
     result=submit_member(app,first,'answer','max_value',4)
     assert result.status == 'failed' and result.error.code == 'LOCAL_RESOURCE_INTEGRITY_INVALID',result.to_dict()
     state=app._application.sessions.load('session')
@@ -92,13 +93,7 @@ def test_direct_source_pin_blocks_changed_bytes_before_reservation(tmp_path, whe
     assert state.interactions[0] == original
     assert sum('semantic_prompt_version' in c for c in model.calls) == 1
     runs=list((Path(app._application.workspace_root)/'run_state').glob('*.json'))
-    if when == 'before_answer':
-        assert not runs
-    else:
-        # An actual post-provider integrity failure retains Runtime failure evidence.
-        assert len(runs)==1
-        saved=json.loads(runs[0].read_text())
-        assert not saved.get('record',saved)['steps']
+    assert not runs
 
 
 def test_resume_keeps_original_numeric_grounding(tmp_path):
@@ -256,7 +251,8 @@ def test_secondary_direct_source_is_pinned_across_parameter_answers(tmp_path):
     def branches(**kwargs):
         if 'semantic_prompt_version' in json.loads(kwargs['prompt']):
             model.calls.append(json.loads(kwargs['prompt']))
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+                products=[dict(step_id=step, product='dataset', name=step, use=[]) for step in ('left','right','scale')],steps=[
                 dict(step_id='left',tool='inspect_scATAC',sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))],control_dependencies=[]),
                 dict(step_id='right',tool='inspect_scATAC',sources=[dict(target='dataset',source=dict(kind='input',input='query_input_path'))],control_dependencies=[]),
                 dict(step_id='scale',tool='run_scanpy',sources=[dict(target='dataset',source=dict(kind='step_port',step='right',source_port='dataset')),
@@ -311,7 +307,9 @@ def test_public_two_source_annotation_changes_preserve_independent_answers(tmp_p
             # while both annotation resource answers are exercised.
             steps.append(dict(step_id='followup',tool='run_scanpy',control_dependencies=[],
                 sources=[dict(target='dataset',source=dict(kind='step_port',step='right',source_port='dataset'))]))
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps)))
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,retain=[],
+                products=[dict(step_id=s['step_id'],product='dataset',name=s['step_id'],use=[]) for s in steps
+                          if s['tool']=='annotate_scATAC_cell_types'])))
     registry=build_default_tool_registry();executor=WithholdScience(registry);model=Model()
     app=InteractiveAgentApplication(tmp_path/'workspace',registry=registry,executor=executor,
         model_profiles=(PROFILE,),default_profile_id=PROFILE.profile_id,approved_source_roots=(tmp_path,),
@@ -370,14 +368,14 @@ def test_http_distinct_competing_answers_reserve_only_one_plan(tmp_path, monkeyp
     choice,=first.clarification_choices
     captured,finished=Event(),Event()
     typed=scientific_preparation.typed_answer
-    def gated(sessions,interaction):
+    def gated(sessions,interaction,state):
         if interaction.turn_id=='answer_a':
-            prepared = typed(sessions,interaction) if reduce_before_competition else None
+            prepared = typed(sessions,interaction,state) if reduce_before_competition else None
             captured.set()
             assert finished.wait(10)
             if reduce_before_competition:
                 return prepared
-        return typed(sessions,interaction)
+        return typed(sessions,interaction,state)
     monkeypatch.setattr(scientific_preparation,'typed_answer',gated)
     execute=executor.execute
     def completed(*args,**kwargs):
@@ -432,7 +430,8 @@ def test_direct_multilane_sources_pin_each_consumed_file(tmp_path,missing_at_cap
             model.calls.append(prompt)
             if absent is not None:
                 absent.unlink()
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[dict(
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+                products=[dict(step_id='map',product='fragments',name='fragments',use=[])],steps=[dict(
                 step_id='map',tool='run_chromap',control_dependencies=[],sources=[
                     dict(target=port,source=dict(kind='input',input=key)) for port,key in
                     [('reference','reference_path'),('index','index_path'),('read1','read1_path'),('read2','read2_path')]]+[
@@ -517,27 +516,347 @@ def test_both_members_one_answer(tmp_path):
     assert ResearchAgentApplication(app._application.workspace_root).sessions.load('session') == state
 
 
-def test_provider_retry_preserves_confirmed_answer_and_reuses_candidate(tmp_path):
+@pytest.mark.parametrize('retry', [False, True])
+def test_amended_science_keeps_confirmed_values_across_replanning(tmp_path, retry):
     from agent.orchestration import PlanningModelError
     app, executor, model, inputs = setup(tmp_path, missing=(
         dict(tool='run_scanpy', native_function='pp.scale', argument='kwargs', member='max_value'),))
-    question = app.submit_turn('session', 'task', 'Scale these counts.', expected_generation=0, execution_inputs=inputs)
+    question = app.submit_turn('session', 'task', 'Scale and log these counts.', expected_generation=0, execution_inputs=inputs)
     original = model.complete
+    offline = retry
 
-    def unavailable(**kwargs):
-        if 'output_selection_schema_version' in json.loads(kwargs['prompt']):
+    def revise(**kwargs):
+        prompt = json.loads(kwargs['prompt'])
+        if 'turn_schema_version' in prompt:
+            assert prompt['dialogue']['pending_prerequisite']['selected']
+            assert 'PCA' in prompt['utterance']
+            change = dict(replan=True, withdraw=[], delivery=None, visualization=None, comparison=None,
+                          products=[], retain=[], omit=[])
+            return json.dumps(dict(turn_schema_version=1, language='en',
+                                   decision=dict(kind='continue_task', amendment=change)))
+        if 'products' not in prompt:
+            return original(**kwargs)
+        task = prompt['research_context']['task']
+        assert 'PCA' in prompt['user_request'] and question.utterance in prompt['user_request']
+        assert task['prepared_parameter_values'][0]['value']['max_value'] == 4
+        if offline:
             raise PlanningModelError(code='PROVIDER_CONNECTION_FAILED')
-        return original(**kwargs)
+        prior = task['previous_plan']
+        steps = []
+        for op in prior['operations']:
+            sources = []
+            for source in op['sources']:
+                if 'choice' in source:
+                    value = dict(kind='registered_choice', choice=source['choice'])
+                elif 'step_id' in source:
+                    value = dict(kind='step_port',step=source['step_id'],source_port=source['source_port'])
+                else:
+                    value = dict(kind='input', input=source['input_name'])
+                sources.append(dict(target=source['port'],source=value))
+            steps.append(dict(step_id=op['step_id'],tool=op['tool'],control_dependencies=[],sources=sources))
+        log, = [s for s in steps if any(r['source'].get('choice') == 'pp.log1p' for r in s['sources'])]
+        assert 'dataset' in prompt['products'][log['tool']]['choices']
+        steps.append(dict(step_id='projection',tool=log['tool'],control_dependencies=[],sources=[
+            dict(target='function_name',source=dict(kind='registered_choice',choice='pp.pca')),
+            dict(target='dataset',source=dict(kind='step_port',step=log['step_id'],source_port='dataset'))]))
+        products = prior['products'] + [dict(name='Principal components', step_id='projection', product='dataset',use=[])]
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, products=products, retain=[])))
 
-    model.complete = unavailable
-    failed = submit_member(app, question, 'answer', 'max_value', 4)
-    assert failed.retry_attempt == 0 and not executor.plans, failed
-    saved = app._load('session').interactions[-1]
-    model.complete = original
-    app = reopen(app, executor, model)
-    final = app.retry_turn('session', 'answer', attempt=0)
+    model.complete = revise
+    option, = question.clarification_choices
+    final = app.submit_turn('session','answer','Also calculate PCA.', expected_generation=0,
+        clarification_choice=dict(question_turn_id=question.turn_id, handle=option['handle']),
+        parameter_overrides=[dict(tool=option['tool'], native_function=option['native_function'],
+            argument=option['argument'],step_id=option['step_id'],value={'max_value':4})])
+    if retry:
+        assert final.retry_attempt == 0 and not executor.plans, final
+        saved = app._load('session').interactions[-1]
+        offline = False
+        app = reopen(app, executor, model)
+        final = app.retry_turn('session', 'answer', attempt=0)
+        assert app._load('session').interactions[-1].preparation['answers'] == saved.preparation['answers']
     assert final.error.code == 'TEST_SCIENCE_WITHHELD', final
-    assert len(executor.plans) == 1 and executor.plans[0].steps[0].arguments['kwargs']['max_value'] == 4
-    assert app._load('session').interactions[-1].preparation == saved.preparation
-    assert sum('semantic_prompt_version' in c for c in model.calls) == 1
-    assert sum('turn_schema_version' in c for c in model.calls) == 1
+    plan, = executor.plans
+    assert plan.steps[0].arguments['kwargs']['max_value'] == 4
+    assert plan.steps[-1].arguments['function_name'] == 'pp.pca'
+    state = app._load('session')
+    assert [p.name for p in state.turns[-1].selections] == ['scaled','Principal components']
+    assert len({i.preparation['candidate_id'] for i in state.interactions}) == 2
+
+
+@pytest.mark.parametrize('authored_choice', [False, True, None])
+def test_delivery_amendment_survives_remaining_parameter_and_restart(tmp_path, authored_choice):
+    from agent.application.dialogue_execution import delivery_source
+    app, executor, model, inputs = setup(tmp_path, missing=tuple(dict(tool='run_scanpy',
+        native_function='pp.scale', argument='kwargs', member=m) for m in ('zero_center','max_value')))
+    first = app.submit_turn('session','task','Scale and log the data.',expected_generation=0,execution_inputs=inputs)
+    complete = model.complete
+    def answer(**kwargs):
+        prompt = json.loads(kwargs['prompt'])
+        if 'turn_schema_version' not in prompt:
+            return complete(**kwargs)
+        question = prompt['dialogue']['pending_prerequisite']
+        assert question['objective'] == first.utterance
+        assert 'keep the log' in prompt['utterance']
+        log, = [s for s in question['operations'] if any(src.get('choice') == 'pp.log1p' for src in s['sources'])]
+        assert 'dataset' in log['choices']
+        amendment = dict(delivery=['files_only'], replan=False, withdraw=[], comparison=None, visualization=None,
+            retain=[], omit=[], products=[dict(name='Log transformed cells', product='dataset', step_id=log['step_id'], use=[])])
+        if authored_choice is None:
+            assert 'selected' not in question and question['missing']
+            decision = dict(kind='continue_task', amendment=amendment)
+        elif authored_choice:
+            assert question['selected']['handle'] in [c['handle'] for c in question['resource_options']]
+            decision = dict(kind='continue_task', amendment=amendment)
+        else:
+            pending = prompt['dialogue']['pending_prerequisite']
+            field, = [r for r in pending['missing'] if r['member'] == 'max_value']
+            decision = dict(kind='answer_parameters', pending=pending['handle'], amendment=amendment,
+                arguments=[dict(tool=field['tool_name'],native_function=field['native_function'],argument=field['argument'],
+                    members=[dict(name=field['member'],kind='number',literal='4',evidence='max_value=4')])])
+        return json.dumps(dict(turn_schema_version=1,decision=decision,language='en'))
+    model.complete = answer
+    options = {}
+    if authored_choice:
+        choice, = [c for c in first.clarification_choices if c.get('member') == 'max_value']
+        options.update(clarification_choice=dict(question_turn_id=first.turn_id,handle=choice['handle']),
+            parameter_overrides=[dict(tool=choice['tool'],native_function=choice['native_function'],
+                argument=choice['argument'],step_id=choice['step_id'],value={'max_value':4})])
+    text = ('' if authored_choice is not False else 'Use max_value=4. ') + 'Also keep the log transformed data. Files only.'
+    second = app.submit_turn('session','answer',text,expected_generation=0,**options)
+    assert second.status == 'clarification', second.to_dict()
+    app = reopen(app, executor, model)
+    if authored_choice is None:
+        assert len(second.clarification_choices) == 2
+        second = submit_member(app,second,'cap','max_value',4)
+    final = submit_member(app,second,'complete','zero_center',False)
+    assert final.error.code == 'TEST_SCIENCE_WITHHELD', final.to_dict()
+    state = app._application.sessions.load('session')
+    origin = delivery_source(state, state.interactions[-1])[1]
+    assert origin.admitted['delivery'] == ('files_only',)
+    assert text in origin.utterance and first.utterance in origin.utterance
+    assert [p.name for p in state.turns[-1].selections] == ['scaled','Log transformed cells']
+    assert len({i.preparation['candidate_id'] for i in state.interactions}) == 1
+    assert dict(executor.plans[0].steps[0].arguments['kwargs']) == {'max_value':4,'zero_center':False}
+
+
+@pytest.mark.parametrize('source, reuse_id, cancel', [
+    ('answer', False, True), ('answer', True, True), ('structured', False, True), ('language', True, True),
+    ('implementation', False, True), ('function', True, True),
+    ('implementation', False, False), ('function', False, False)])
+def test_replace_answered_operation_with_real_inspection(tmp_path, source, reuse_id, cancel):
+    from agent.application import preparation_state as records
+    from agent.application.dialogue_execution import delivery_source
+    from agent.orchestration.executor import PlanExecutor
+
+    fields = ('max_value', 'zero_center') if source == 'answer' else ('zero_center',)
+    app, _, model, inputs = setup(tmp_path, missing=tuple(dict(tool='run_scanpy',
+        native_function='pp.scale', argument='kwargs', member=m) for m in fields))
+    original = model.complete
+    request = 'Scale and log these cells. I will choose scaling settings.'
+    submission = {}
+    if source == 'structured':
+        submission['parameter_overrides'] = [dict(tool='run_scanpy', native_function='pp.scale',
+                                                 argument='kwargs', value=dict(max_value=4))]
+    elif source == 'language':
+        request += ' Use max_value=4 for scaling.'
+        model.declaration = dict(tool='run_scanpy', native_function='pp.scale', argument='kwargs',
+            members=[dict(name='max_value', kind='number', literal='4', evidence='max_value=4')])
+    elif source == 'implementation':
+        request += ' Use scanpy.'
+    elif source == 'function':
+        request += ' Use pp.scale.'
+        model.declaration = dict(tool='run_scanpy', argument='function_name', native_function='pp.scale',
+                                 value='pp.scale', literal='pp.scale', evidence='pp.scale')
+    amendment = ('Cancel the transformations. Just inspect the input cell count. Files only.' if cancel else
+                 'Use the default centering. Keep the transformations and also inspect the cell count. Files only.')
+
+    def scripted(**kwargs):
+        prompt = json.loads(kwargs['prompt'])
+        if 'turn_schema_version' in prompt:
+            pending = prompt['dialogue'].get('pending_prerequisite')
+            if not pending:
+                assert prompt['utterance'] == request
+                reply = json.loads(original(**kwargs))
+                if source == 'implementation':
+                    reply['decision']['implementation_evidence'] = 'scanpy'
+                return json.dumps(reply)
+            assert pending['objective'] == request and prompt['utterance'] == amendment
+            offers = pending['requirements']
+            assert all(item['tool'] == 'run_scanpy' for item in offers.values())
+            assert any(row.get('member') == 'zero_center' for row in offers.values())
+            if source == 'implementation':
+                assert offers['implementation']['package'] == 'scanpy'
+            elif source == 'function':
+                assert any(row.get('argument') == 'function_name' for row in offers.values())
+            elif source in ('structured','language'):
+                assert any(row.get('member') == 'max_value' for row in offers.values())
+            withdraw = [key for key, row in offers.items() if cancel or row.get('member') == 'zero_center']
+            return json.dumps(dict(turn_schema_version=1, language='en',
+                decision=dict(kind='continue_task', amendment=dict(replan=True, withdraw=withdraw, delivery=['files_only'],
+                    comparison=None, visualization=None, products=[], retain=[], omit=[]))))
+        task = prompt.get('research_context', {}).get('task', {})
+        if 'previous_plan' not in task:
+            reply = json.loads(original(**kwargs))
+            if source == 'function':
+                name, = [k for k in prompt['catalog']['request_inputs'] if k.endswith('function_name')]
+                step, = [s for s in reply['decision']['steps']
+                         if any(arg['source'].get('choice') == 'pp.scale' for arg in s['sources'])]
+                method, = [arg for arg in step['sources'] if arg['target'] == 'function_name']
+                method['source'] = dict(kind='input', input=name)
+            return json.dumps(reply)
+        assert not task.get('parameter_overrides') and not task.get('requested_parameters')
+        assert task.get('requested_implementation') == ('run_scanpy' if source == 'implementation' and not cancel else None)
+        assert not task.get('prepared_parameter_values')
+        assert request in prompt['user_request'] and amendment in prompt['user_request']
+        scale, = [s for s in task['previous_plan']['operations']
+                  if any(arg.get('choice') == 'pp.scale' or arg.get('input_name','').endswith('function_name')
+                         for arg in s['sources'])]
+        assert 'n_cells' in prompt['products']['inspect_scATAC']['choices']
+        assert 'input_path' in prompt['catalog']['request_inputs']
+        step = dict(step_id=scale['step_id'] if reuse_id else 'inspect', tool='inspect_scATAC',
+                    sources=[dict(target='dataset', source=dict(kind='input', input='input_path'))],
+                    control_dependencies=[])
+        product = dict(name='Cell count', step_id=step['step_id'], product='n_cells', use=[])
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step],
+                                                               products=[product], retain=[])))
+
+    model.complete = scripted
+    first = app.submit_turn('session','task',request,expected_generation=0,execution_inputs=inputs, **submission)
+    pending = submit_member(app, first, 'limit', 'max_value', 4) if source == 'answer' else first
+    assert pending.status == 'clarification', pending.to_dict()
+    prior = app._load('session').interactions
+    app = reopen(app, PlanExecutor(app._application.registry), model)
+    done = app.submit_turn('session','change',amendment,expected_generation=0)
+    if not cancel:
+        assert done.error.code == 'PLANNER_OUTPUT_INVALID', done.to_dict()
+        assert not app._load('session').turns
+        return
+    assert done.revision_id and not done.error, done.to_dict()
+    state = app._load('session')
+    last = state.interactions[-1]
+    assert not records.active_answers(state.interactions, last.preparation)
+    assert state.interactions[:-1] == prior
+    if source == 'answer':
+        assert prior[-1].preparation['answers'][0]['value'] == 4
+    assert delivery_source(state, last)[1].admitted['delivery'] == ('files_only',)
+    run = app._application.run_store.load(state.turn('change').run_id)
+    step, = run.steps
+    assert step.tool_name == 'inspect_scATAC' and step.result['n_cells'] == 4
+    assert 'kwargs' not in step.resolved_arguments
+    assert not any(k.endswith(('kwargs', 'function_name')) for k in run.request.inputs)
+    result, = state.revisions[-1].outputs
+    assert result.name == 'Cell count' and result.step_id == step.step_id
+
+
+@pytest.mark.parametrize('cancel_log', [True, False])
+def test_replan_only_withdraws_selected_requirements(tmp_path, cancel_log):
+    from test_structured_interaction import setting
+
+    app, executor, model, inputs = setup(tmp_path, missing=(
+        dict(tool='run_scanpy', native_function='pp.scale', argument='kwargs', member='max_value'),))
+    original = model.complete
+    request = 'Scale and log the data. I will set the limit.'
+    change = 'Also inspect the cells.' + (' Cancel the log transformation.' if cancel_log else '')
+
+    def propose(**kwargs):
+        prompt = json.loads(kwargs['prompt'])
+        if 'turn_schema_version' in prompt:
+            pending = prompt['dialogue'].get('pending_prerequisite')
+            if not pending:
+                return original(**kwargs)
+            assert prompt['utterance'] == change and pending['selected']
+            constraints = pending['requirements']
+            log, = [k for k, row in constraints.items() if row.get('native_function') == 'pp.log1p']
+            assert any(row.get('member') == 'zero_center' for row in constraints.values())
+            withdrawal = [log] if cancel_log else []
+            return json.dumps(dict(turn_schema_version=1, language='en', decision=dict(kind='continue_task',
+                amendment=dict(replan=True, withdraw=withdrawal, delivery=None, comparison=None,
+                               visualization=None, products=[], retain=[], omit=[]))))
+        task = prompt.get('research_context', {}).get('task', {})
+        if 'previous_plan' not in task:
+            return original(**kwargs)
+        assert change in prompt['user_request']
+        assert [row['native_function'] for row in task['parameter_overrides']] == (
+            ['pp.scale'] if cancel_log else ['pp.scale','pp.log1p'])
+        answer, = task['prepared_parameter_values']
+        assert answer['value'] == {'max_value': 4}
+        scale, = [op for op in task['previous_plan']['operations'] if op['step_id'] == answer['step_id']]
+        method, = [src for src in scale['sources'] if src['port'] == 'function_name']
+        source, = [src for src in scale['sources'] if src['port'] == 'dataset']
+        dataset = dict(target='dataset', source=dict(kind='input', input=source['input_name']))
+        steps = [dict(step_id=scale['step_id'], tool=scale['tool'], control_dependencies=[],
+                      sources=[dataset, dict(target='function_name', source=dict(kind='registered_choice',
+                                                                                choice=method['choice']))]),
+                 dict(step_id='inspect', tool='inspect_scATAC', control_dependencies=[], sources=[dataset])]
+        assert 'n_cells' in prompt['products']['inspect_scATAC']['choices']
+        products = [*task['previous_plan']['products'],
+                    dict(step_id='inspect', product='n_cells', name='Cell count', use=[])]
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, products=products, retain=[])))
+
+    model.complete = propose
+    first = app.submit_turn('session', 'task', request, expected_generation=0, execution_inputs=inputs,
+        parameter_overrides=[setting('kwargs', dict(zero_center=False)), setting('kwargs', dict(base=2), 'pp.log1p')])
+    assert first.status == 'clarification', first.to_dict()
+    option, = first.clarification_choices
+    result = app.submit_turn('session', 'change', change, expected_generation=0,
+        clarification_choice=dict(question_turn_id='task', handle=option['handle']),
+        parameter_overrides=[dict(setting('kwargs', dict(max_value=4)), step_id=option['step_id'])])
+    if cancel_log:
+        assert result.error.code == 'TEST_SCIENCE_WITHHELD', result.to_dict()
+        plan, = executor.plans
+        assert plan.steps[0].arguments['kwargs'] == {'zero_center':False, 'max_value':4}
+    else:
+        assert result.error.code == 'INVALID_REQUEST_BINDING', result.to_dict()
+        assert not executor.plans and not app._load('session').turns
+
+
+@pytest.mark.parametrize('structured', [True, False])
+def test_partial_withdrawal_preserves_other_keywords_through_exact_answer(tmp_path, structured):
+    from test_structured_interaction import setting
+    from agent.application.structured_parameters import parameter_projection
+
+    request = 'Scale with zero_center=false and max_value=4, then take logs. Let me choose the base.'
+    app, executor, model, inputs = setup(tmp_path, missing=(
+        dict(tool='run_scanpy', native_function='pp.log1p', argument='kwargs', member='base'),))
+    submission = {}
+    if structured:
+        submission['parameter_overrides'] = [setting('kwargs', dict(zero_center=False, max_value=4))]
+    else:
+        model.declaration = dict(tool='run_scanpy', native_function='pp.scale', argument='kwargs',
+            members=[dict(name='max_value', kind='number', literal='4', evidence='max_value=4'),
+                     dict(name='zero_center', kind='json', literal='false', evidence='zero_center=false')])
+    first = app.submit_turn('session','task',request,expected_generation=0,execution_inputs=inputs, **submission)
+    assert first.status == 'clarification', first.to_dict()
+    amendment = 'Drop the scaling limit and keep zero centering off.'
+
+    def revise(**kwargs):
+        prompt = json.loads(kwargs['prompt'])
+        assert prompt['utterance'] == amendment
+        pending = prompt['dialogue']['pending_prerequisite']
+        offers = pending['requirements']
+        limit, = [key for key, row in offers.items() if row.get('member') == 'max_value']
+        assert limit in kwargs['response_schema']['$defs']['pending_requirement']['enum']
+        return json.dumps(dict(turn_schema_version=1, language='en', decision=dict(kind='continue_task',
+            amendment=dict(replan=False, withdraw=[limit], delivery=None, comparison=None,
+                           visualization=None, products=[], retain=[], omit=[]))))
+
+    model.complete = revise
+    later = app.submit_turn('session', 'amend', amendment, expected_generation=0)
+    assert later.status == 'clarification', later.to_dict()
+    option, = later.clarification_choices
+    assert option['member'] == 'base'
+    app = reopen(app, executor, model)
+    result = app.submit_turn('session', 'finish', '', expected_generation=0,
+        clarification_choice=dict(question_turn_id='amend', handle=option['handle']),
+        parameter_overrides=[dict(setting('kwargs', dict(base=2), 'pp.log1p'), step_id=option['step_id'])])
+    assert result.error.code == 'TEST_SCIENCE_WITHHELD', result.to_dict()
+    scale, log = executor.plans[0].steps
+    assert scale.arguments['kwargs'] == {'zero_center':False}
+    assert log.arguments['kwargs'] == {'base':2}
+    state = app._load('session')
+    last = state.interactions[-1]
+    explicit, answers = parameter_projection(last.admitted, state.interactions,
+                                              app._application.registry, interaction=last)
+    assert [row['value'] for row in explicit] == [{'zero_center':False}]
+    assert [row['value'] for row in answers] == [{'base':2}]

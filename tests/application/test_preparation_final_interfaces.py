@@ -126,11 +126,13 @@ class WitnessModel(Model):
             return raw(corrected(self.case))
         if 'semantic_prompt_version' in value:
             self.calls.append(value)
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=self.candidate)))
-        result=super().complete(prompt=prompt,response_schema=response_schema)
-        if 'retained_outputs' in value:
-            result=json.dumps(dict(json.loads(result),retain=[]))
-        return result
+            step = self.candidate[-1]
+            port = 'table' if step['tool'] == 'run_macs3' else 'dataset'
+            assert port in value['products'][step['tool']]['choices']
+            product = dict(name='Result', step_id=step['step_id'], product=port, use=[])
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=self.candidate,
+                                                                   products=[product], retain=[])))
+        return super().complete(prompt=prompt,response_schema=response_schema)
 
 
 def step(sid,function,parent=None):

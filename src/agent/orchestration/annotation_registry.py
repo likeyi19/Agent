@@ -88,5 +88,6 @@ def annotation_tool_spec():
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(
             Producer('annotation','hierarchical_annotation.v1',(member('manifest_path'),member('manifest_sha256')), lineage_from_port='source'),
             Producer('dataset','hierarchical_annotation_h5ad.v1',(member('dataset','annotated_h5ad_path'),member('sha256','annotated_h5ad_sha256')), lineage_from_port='source'))),
-        scientific_delivery=delivery_spec(owner, 'scientific_annotation', h5ad_roles=('annotated.h5ad',)),
+        scientific_delivery=delivery_spec(owner, 'scientific_annotation', h5ad_roles=('annotated.h5ad',),
+            complete_output=('annotated_h5ad_path', 'Cell type annotations')),
         annotation_children=coordinator.CHILDREN)

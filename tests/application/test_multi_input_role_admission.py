@@ -49,9 +49,6 @@ class TransferBindingModel:
         if 'selection_schema_version' in response_schema.get('properties', {}):
             return json.dumps(dict(selection_schema_version=1,
                 decision=dict(kind='select', capability_ids=['reference_annotation'])))
-        if 'output_selection_schema_version' in value:
-            return json.dumps(dict(outputs=[dict(name='annotation', step_id='transfer',
-                                                output_key='annotation_path')]))
         sources = [dict(target=port, source=dict(kind='input', input=key)) for port, key in (
             ('reference_dataset', 'reference_input_path'), ('query_dataset', 'query_input_path'),
             ('reference_embedding', 'reference_embedding_path'), ('query_embedding', 'query_embedding_path'))]
@@ -67,7 +64,8 @@ class TransferBindingModel:
                       control_dependencies=[])]
         if self.variant == 'repeat_consumer':
             steps.append(deepcopy(steps[0]) | dict(step_id='transfer-again'))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps)))
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, retain=[],
+            products=[dict(step_id=steps[0]['step_id'], product='annotation', name='annotation', use=[])])))
 
 
 def transfer_binding_harness(tmp_path, *, variant=None, roles=None):

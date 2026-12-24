@@ -176,8 +176,6 @@ def test_firefox_accepted_figure_and_response_arrive_together(tmp_path, monkeypa
             if 'turn_schema_version' in value:
                 return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan', target='run_scanpy',
                     delivery=['visualization'])))
-            if 'output_selection_schema_version' in value:
-                return json.dumps(dict(outputs=[dict(name='embedding', step_id='umap', output_key='matrix_path')]))
             if value.get('focus') == 'completion':
                 answers.append(value)
                 if len(answers) == 2:
@@ -196,7 +194,8 @@ def test_firefox_accepted_figure_and_response_arrive_together(tmp_path, monkeypa
                     dict(target='dataset', source=source),
                     dict(target='function_name', source=dict(kind='registered_choice', choice=function)),
                 ]))
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps)))
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                products=[dict(name='embedding',step_id='umap',product='dataset',use=[])], steps=steps)))
 
     profile = PlanningModelProfile('fixture', 'scripted', Model.model_id)
     app = InteractiveAgentApplication(tmp_path / 'workspace', model_profiles=(profile,), default_profile_id=profile.profile_id,

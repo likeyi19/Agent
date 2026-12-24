@@ -60,7 +60,7 @@ def planner_app(app, tmp_path, failure=None):
             calls.append((request, current_context()))
             return AgentPlan('inspect-plan', request.request_id, 'Explicit inspection.',
                 (PlanStep('inspect','inspect_scATAC',dict(path=str(path))),))
-        def acquire_candidate(self, request, registry):
+        def acquire_candidate(self, request, registry, **kwargs):
             from agent.orchestration.llm_planner import LLMPlanner
             calls.append((request, current_context()))
             if failure == 'planner': raise PlannerError('PLANNER_OUTPUT_INVALID', 'Explicit test rejection')
@@ -68,10 +68,11 @@ def planner_app(app, tmp_path, failure=None):
             class Model:
                 model_id = 'typed-guidance-fixture'
                 def complete(self, *, prompt, response_schema):
-                    return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[
+                    return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+                        products=[dict(step_id='inspect',product='n_cells',name='cells',use=[])],steps=[
                         dict(step_id='inspect',tool='inspect_scATAC',control_dependencies=[],sources=[
                             dict(target='dataset',source=dict(kind='input',input='input_path'))])])) )
-            return LLMPlanner(Model()).acquire_candidate(request, registry)
+            return LLMPlanner(Model()).acquire_candidate(request, registry, **kwargs)
     return ResearchAgentApplication(app.workspace_root, planner=Planner()), path, calls
 
 
@@ -277,18 +278,19 @@ def test_capability_removed_after_guidance(app,monkeypatch):
     assert sum('turn_schema_version' in c for c in model.calls)==1
 
 
-def test_state_change_during_output_selection_prevents_submission(app,tmp_path,monkeypatch):
+def test_state_change_after_planning_prevents_submission(app,tmp_path,monkeypatch):
     accepted(app,'inspect_scATAC'); cid=offer(app)
     app,path,calls=planner_app(app,tmp_path)
-    class RacingModel(Selection):
-        def complete(self,*,prompt,response_schema):
-            if 'output_selection_schema_version' in json.loads(prompt):
-                accepted(app,'inspect_scATAC',name='competing')
-            return super().complete(prompt=prompt,response_schema=response_schema)
+    from agent.application import dialogue_execution
+    execute = dialogue_execution.execute
+    def race(*args, **kwargs):
+        accepted(app,'inspect_scATAC',name='competing')
+        return execute(*args, **kwargs)
+    monkeypatch.setattr(dialogue_execution, 'execute', race)
     from agent.orchestration.executor import PlanExecutor
     def forbidden(*args,**kwargs): raise AssertionError('Stale candidate entered execution')
     monkeypatch.setattr(PlanExecutor,'execute',forbidden)
-    result=ask(app,'select','Run option 1.',RacingModel(cid,'Run option 1.'),execution_inputs={'input_path':str(path)})
+    result=ask(app,'select','Run option 1.',Selection(cid,'Run option 1.'),execution_inputs={'input_path':str(path)})
     assert result.status=='failed',result
     assert len(calls)==1
     assert not any(t.turn_id=='select' for t in app.sessions.load('session').turns)

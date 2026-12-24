@@ -226,9 +226,9 @@ def test_parameter_question_preserves_objective_source_and_natural_layer_reply(s
                     interrupted.append(True)
                     raise PlanningModelError('Simulated incomplete response',code='PROVIDER_COMPLETION_INCOMPLETE')
                 return json.dumps(dict(turn_schema_version=1,decision=decisions[v['utterance']]))
-            if 'output_selection_schema_version' in v:return json.dumps(dict(outputs=[dict(name='motifs',step_id='motifs',output_key='manifest_path')]))
             if 'schema_version' in response_schema.get('properties',{}):
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[dict(step_id='motifs',tool=owner.TOOL,
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan', retain=[],
+                products=[dict(name='motifs',step_id='motifs',product='statistics',use=[])], steps=[dict(step_id='motifs',tool=owner.TOOL,
                     sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))],control_dependencies=[])])))
             raise RuntimeError('Optional prose is outside this simulated-native continuation test')
     profile=PlanningModelProfile('test','scripted','scripted/motif');root=tmp_path/'work'

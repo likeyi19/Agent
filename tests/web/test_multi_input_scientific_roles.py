@@ -84,9 +84,6 @@ class MultiInputModel:
         if 'selection_schema_version' in response_schema.get('properties', {}):
             return json.dumps(dict(selection_schema_version=1,
                 decision=dict(kind='select', capability_ids=['embedding_analysis'])))
-        if 'output_selection_schema_version' in value:
-            return json.dumps(dict(outputs=[dict(name='evaluation', step_id='evaluation',
-                                                output_key='report_path')]))
         if self.before_plan:
             self.before_plan()
         sources = [dict(target='analysis', source=dict(kind='step', step='clustering')),
@@ -106,7 +103,8 @@ class MultiInputModel:
         steps = [clustering, evaluation]
         if self.variant == 'repeat_consumer':
             steps.insert(1, deepcopy(clustering) | dict(step_id='other_clustering'))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps)))
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                products=[dict(name='evaluation',step_id='evaluation',product='clustering_evaluation',use=[])], steps=steps)))
 
 
 @contextmanager

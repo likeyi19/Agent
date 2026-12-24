@@ -166,7 +166,7 @@ def _consumed(planned, stored, steps):
 
 
 def failed_step_inputs(state, registry):
-    """Independent publications consumed by a failed step, including linked views.
+    """Independent materialized products and verified inputs to failed steps.
 
     This selects candidate ports, never a successful Run. Binding still verifies
     the recorded execution identity, step anchor and scientific authority.
@@ -183,18 +183,24 @@ def failed_step_inputs(state, registry):
     upstream = set()
     for step in reversed(state.plan.stable_topological_steps()):
         stored = steps.get(step.step_id)
-        if (stored is None or (stored.status is not StepStatus.FAILED and step.step_id not in upstream)
-                or stored.tool_name != step.tool_name or not stored.resolved_arguments):
+        if stored is None or stored.tool_name != step.tool_name:
             continue
-        for source, field in _consumed(planned, stored, steps):
-            try:
+        candidates = []
+        if (step.materialize and stored.status is StepStatus.SUCCEEDED and stored.result
+                and stored.verification and stored.verification.passed):
+            spec = registry.get(step.tool_name)
+            ports = spec.semantic_planning.producer_ports if spec.semantic_planning else ()
+            members = (port for _, port in spec.collection_members(stored.result))
+            candidates.extend((stored, p.members[0].field_name, (p,)) for p in (*ports, *members))
+        if (stored.status is StepStatus.FAILED or step.step_id in upstream) and stored.resolved_arguments:
+            for source, field in _consumed(planned, stored, steps):
                 spec = registry.get(source.tool_name)
-            except LookupError:
-                continue
-            ports = _publication_ports(spec, source.result, field)
+                candidates.append((source, field, _publication_ports(spec, source.result, field)))
+        for source, field, ports in candidates:
+            spec = registry.get(source.tool_name)
             if len(ports) == 1 and ports[0].accepted_file_sha256_field:
                 port = ports[0]
-                if (field == port.members[0].field_name
+                if (field == port.members[0].field_name and source.result.get(field)
                         and source.result.get(port.accepted_file_sha256_field)):
                     inputs[source.step_id, port.name] = field
                     upstream.add(source.step_id)
@@ -211,12 +217,11 @@ def failed_step_inputs(state, registry):
             if field != port.members[0].field_name:
                 continue
             companion = _COMPANION_PORTS.get((source.tool_name, port.name))
-            if companion:
-                ports.append(source_port(registry, source.tool_name, companion))
-            for view in ports:
+            views = (port, source_port(registry, source.tool_name, companion)) if companion else (port,)
+            for view in views:
                 if (view.accepted_file_sha256_field is not None or not qualified_port(source.tool_name, view.name, registry)
                         or any(source.result.get(m.field_name) is None for m in view.members)):
-                    break
+                    continue
                 inputs[source.step_id, view.name] = view.members[0].field_name
     return inputs
 
@@ -234,7 +239,8 @@ def _bound_output(store, registry, run_id, step_id, port_name):
     port = source_port(registry, stored.tool_name, port_name, result=stored.result)
     authority = None if port.accepted_file_sha256_field else _step_authority(
         store, stored, planned, state, registry)[1]
-    return _binding(run_id, stored, port, registry, authority, accepted_step_digest(stored)), stored
+    binding = _binding(run_id, stored, port, registry, authority, accepted_step_digest(stored))
+    return binding, (stored, planned, state), authority
 
 
 def _binding(run_id, stored, port, registry, authority, anchor, authority_sha=None):
@@ -264,14 +270,24 @@ def _binding(run_id, stored, port, registry, authority, anchor, authority_sha=No
 
 
 def validate_binding(binding, *, store=None, registry=None, integrity=False):
+    accepted, _ = validated_output(binding, store=store, registry=registry, integrity=integrity)
+    return accepted[0]
+
+
+def validated_output(binding, *, store=None, registry=None, integrity=False, output_key=None):
+    """Return the accepted execution and authority used to verify this exact binding."""
     from .registry import build_default_tool_registry
     store = required_store() if store is None else store
     registry = build_default_tool_registry() if registry is None else registry
-    actual, stored = _bound_output(store, registry, binding.run_id, binding.step_id, binding.source_port)
+    actual, accepted, authority = _bound_output(store, registry, binding.run_id, binding.step_id, binding.source_port)
+    stored, _, state = accepted
     if actual != binding:
         raise AuthorityError('Historical output anchor, publication, or authority changed.')
+    if output_key is not None or binding.verification_mode == 'accepted-file.v1':
+        port = source_port(registry, binding.tool_name, binding.source_port, result=stored.result)
+        if output_key is not None and not any(output_key == member.field_name for member in port.members):
+            raise AuthorityError('Historical member is not part of its atomic semantic output.')
     if binding.verification_mode == 'accepted-file.v1':
-        port = source_port(registry, binding.tool_name, binding.source_port)
         try:
             from agent.tools._file_identity import pins
             if pins([stored.result[port.members[0].field_name]])[0]['sha256'] != binding.manifest_sha256:
@@ -280,17 +296,24 @@ def validate_binding(binding, *, store=None, registry=None, integrity=False):
             raise AuthorityError('Accepted file is unavailable.') from exc
     elif integrity:
         from .verification_authority import _load_context
-        _load_context(store, binding.run_id, 'historical_verified_sources.v1')
-    return stored
+        _load_context(store, binding.run_id, 'historical_verified_sources.v1', state=state, registry=registry)
+    return accepted, authority
 
 
-def resolve(reference):
-    from .registry import build_default_tool_registry
-    registry = build_default_tool_registry()
+def resolve(reference, *, registry=None, integrity=False):
+    return _resolve(reference, registry, {}, integrity)
+
+
+def _resolve(reference, registry, verified, integrity=False):
+    if registry is None:
+        from .registry import build_default_tool_registry
+        registry = build_default_tool_registry()
     port = source_port(registry, reference.binding.tool_name, reference.binding.source_port)
     if reference.output_key not in {m.field_name for m in port.members}:
         raise AuthorityError('Historical member is not part of its atomic semantic output.')
-    stored = validate_binding(reference.binding, registry=registry)
+    if reference.binding not in verified:
+        verified[reference.binding] = validate_binding(reference.binding, registry=registry, integrity=integrity)
+    stored = verified[reference.binding]
     value = stored.result[reference.output_key]
     if reference.binding.verification_mode == 'scientific-authority.v2' and isinstance(value, str):
         # Some ports expose only the path. Keep the accepted pin for that member,
@@ -382,24 +405,26 @@ def merge_context(target, source):
     target.validate_anchors = validate
 
 
-def import_plan_sources(plan, context, store, *, steps=None):
+def import_plan_sources(plan, context, store, registry, *, steps=None):
     from .verification_authority import _load_context
     bindings = dict.fromkeys(ref.binding for step in (() if plan is None else plan.steps)
                              if steps is None or step.step_id in steps
                              for ref in step.arguments.values() if isinstance(ref, PriorOutputRef))
     grouped = {}
     for binding in bindings:
-        validate_binding(binding, store=store)
+        accepted, _ = validated_output(binding, store=store, registry=registry)
         if binding.verification_mode == 'scientific-authority.v2':
-            grouped.setdefault(binding.run_id, set()).add(binding.step_id)
-    for run_id, selected in grouped.items():
-        _load_context(store, run_id, 'historical_verified_sources.v1', steps=selected, context=context)
+            _, selected = grouped.setdefault(binding.run_id, (accepted[2], set()))
+            selected.add(binding.step_id)
+    for run_id, (state, selected) in grouped.items():
+        _load_context(store, run_id, 'historical_verified_sources.v1', steps=selected,
+                      context=context, state=state, registry=registry)
     if bindings:
         previous = context.validate_anchors
         def validate():
             previous()
             for binding in bindings:
-                validate_binding(binding, store=store)
+                validate_binding(binding, store=store, registry=registry)
         context.validate_anchors = validate
 
 
@@ -496,13 +521,17 @@ def companion_output_bindings(binding, store, registry):
     name = _companion_port(binding.tool_name, binding.source_port, registry)
     if not name:
         return ()
-    # Older training results exposed only model parameters.
-    if (binding.tool_name, binding.source_port) not in _COMPANION_PORTS or binding.tool_name == 'train_rdi_model':
-        stored = validate_binding(binding, store=store, registry=registry)
-        port = source_port(registry, binding.tool_name, name)
-        if any(stored.result.get(m.field_name) is None for m in port.members):
-            return ()
-    return (bind_output(store, registry, binding.run_id, binding.step_id, name),)
+    accepted, authority = validated_output(binding, store=store, registry=registry)
+    stored, _, state = accepted
+    port = source_port(registry, binding.tool_name, name)
+    # Earlier publications may lack the companion. A failed Run only
+    # supplies views independently eligible for recovery.
+    if any(stored.result.get(m.field_name) is None for m in port.members):
+        return ()
+    if (state.lifecycle_status is not RunLifecycleStatus.SUCCEEDED
+            and (binding.step_id, name) not in failed_step_inputs(state, registry)):
+        return ()
+    return (_binding(binding.run_id, stored, port, registry, authority, binding.accepted_step_sha256),)
 
 
 def _selected_fields(state, selections):
@@ -543,7 +572,7 @@ def recoverable_publications(state, selections, store, registry):
         try:
             stored, planned, _ = _accepted_step(store, state.run_id, step_id, state=state)
             if failed:
-                ports = [source_port(registry, stored.tool_name, name) for name in members]
+                ports = [source_port(registry, stored.tool_name, name, result=stored.result) for name in members]
             else:
                 spec = registry.get(stored.tool_name)
                 ports = [matches[0] for field in members
@@ -593,15 +622,15 @@ def qualified_dependencies_for_locator(locator, store, registry, *, through_reus
     found, visited, walking = {}, set(), set()
     executor = PlanExecutor(registry)
 
-    def walk(run_id, step_id, output_key, anchor, state=None):
-        key = (run_id, step_id, output_key)
+    def walk(accepted, output_key, *, anchor=None, binding=None):
+        stored, _, state = accepted
+        key = (state.run_id, stored.step_id, output_key)
         if key in walking or len(walking) >= 64:
             raise AuthorityError('Cyclic or excessive accepted argument lineage.')
         if key in visited:
             return
-        accepted = _accepted_step(store, run_id, step_id, state=state)
-        stored, _, state = accepted
-        binding = _optional_member_binding(accepted, output_key, anchor, store, registry)
+        if binding is None:
+            binding = _optional_member_binding(accepted, output_key, anchor, store, registry)
         if binding is not None:
             found[binding] = None
             if not through_reusable:
@@ -624,18 +653,18 @@ def qualified_dependencies_for_locator(locator, store, registry, *, through_reus
             raise AuthorityError('Accepted argument lineage differs from resolved source identity.')
         for argument in references:
             if isinstance(argument, PriorOutputRef):
-                validate_binding(argument.binding, store=store, registry=registry)
-                found[argument.binding] = None
-                if through_reusable:
-                    parent = argument.binding
-                    walk(parent.run_id, parent.step_id, argument.output_key, parent.accepted_step_sha256)
-            elif isinstance(argument, StepOutputRef):
-                walk(run_id, argument.step_id, argument.output_key, None, state)
+                parent = argument.binding
+                source, _ = validated_output(parent, store=store, registry=registry, output_key=argument.output_key)
+                walk(source, argument.output_key, binding=parent)
+            else:
+                source = _accepted_step(store, state.run_id, argument.step_id, state=state)
+                walk(source, argument.output_key)
         walking.remove(key)
         visited.add(key)
 
     with prior_output_store(store):
-        walk(locator.run_id, locator.step_id, locator.output_key, locator.accepted_step_sha256, run)
+        root = _accepted_step(store, locator.run_id, locator.step_id, state=run)
+        walk(root, locator.output_key, anchor=locator.accepted_step_sha256)
     return tuple(found)
 
 
@@ -712,29 +741,29 @@ def validate_active_outputs(locators, store, registry):
     executor = PlanExecutor(registry)
 
     def checked_binding(binding):
-        validate_binding(binding, store=store, registry=registry)
+        accepted, authority = validated_output(binding, store=store, registry=registry)
         if binding.verification_mode == 'accepted-file.v1':
-            walk_step(binding.run_id, binding.step_id)
+            walk_step(binding.run_id, binding.step_id, accepted)
             return
         if (binding.run_id, binding.step_id) not in loaded:
             _load_context(store, binding.run_id, 'historical_verified_sources.v1',
-                          steps={binding.step_id}, context=context)
+                          steps={binding.step_id}, context=context, state=accepted[2], registry=registry)
             loaded.add((binding.run_id, binding.step_id))
-        _, authority, _, _ = _accepted(store, binding.run_id, binding.step_id)
         check(tool_kind(binding.tool_name, registry), authority.record['publication_path'],
               authority.record['manifest_sha256'])
 
-    def walk_step(run_id, step_id):
+    def walk_step(run_id, step_id, accepted=None):
         key = (run_id, step_id)
         if key in walking:
             raise AuthorityError('Cyclic accepted output dependency closure.')
         if key in walked:
             return
         walking.add(key)
-        state = store.load(run_id)
-        if state.lifecycle_status is not RunLifecycleStatus.SUCCEEDED:
-            raise AuthorityError('Historical source run is not terminal successful.')
-        stored, _, _ = _accepted_step(store, run_id, step_id, state=state)
+        if accepted is None:
+            accepted = _accepted_step(store, run_id, step_id)
+            if accepted[2].lifecycle_status is not RunLifecycleStatus.SUCCEEDED:
+                raise AuthorityError('Historical source run is not terminal successful.')
+        stored, _, state = accepted
         unit = executor.recorded_unit({step.step_id: step for step in state.plan.steps}, stored)
         step = unit[0]
         recorded = recorded_registry(registry, step)
@@ -747,11 +776,11 @@ def validate_active_outputs(locators, store, registry):
                 else:
                     checked_binding(argument.binding)
             elif isinstance(argument, StepOutputRef):
-                source = _accepted_step(store, run_id, argument.step_id)
+                source = _accepted_step(store, run_id, argument.step_id, state=state)
                 binding = _optional_member_binding(source, argument.output_key, None, store, registry)
                 if binding is not None:
                     checked_binding(binding)
-                walk_step(run_id, argument.step_id)
+                walk_step(run_id, argument.step_id, source)
         reader = executor if recorded is registry else PlanExecutor(recorded)
         resolved = reader.resolve_unit(unit,
             {source.step_id: source.result for source in state.steps if source.result is not None},

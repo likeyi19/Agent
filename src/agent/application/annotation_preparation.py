@@ -716,9 +716,8 @@ def preparer(sessions, interaction, admitted, *, requirement_bindings=None, bind
                     break
                 source = arguments.get('path')
             if isinstance(source, PriorOutputRef):
-                from agent.orchestration.prior_outputs import resolve, validate_binding
-                validate_binding(source.binding, integrity=True)
-                source = resolve(source)
+                from agent.orchestration.prior_outputs import resolve
+                source = resolve(source, integrity=True)
             from .native_raw_handoff import gene_annotation_component
             resource, chosen, reason, observations, assembly = gene_annotation_component(receipt, source,
                 source_sha256=None if 'activity_source_path' in values else values.get('input_sha256'),

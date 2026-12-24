@@ -207,8 +207,6 @@ class TaskModel:
             d=declaration_dict(FragmentsDeclaration(source='source.0',species='human',assembly='hg38'))
             if self.preference is not None:d['resource_preference']=dict(literal=self.preference,evidence=self.preference)
             return json.dumps(dict(turn_schema_version=1,decision=dict(kind='request_roles',target='run_snapatac2',required_roles=[],roles=[],arguments=[],fragments=d)))
-        if 'output_selection_schema_version' in data:
-            return json.dumps(dict(outputs=[dict(name='matrix',step_id='matrix',output_key='manifest_path'),dict(name='dataset',step_id='matrix',output_key='matrix_path')]))
         raise AssertionError('Unexpected provider call: '+str(data.keys()))
 
 
@@ -235,12 +233,13 @@ class TaskPlanner(LLMPlanner):
         class Model:
             model_id = 'fixture/candidate'
             def complete(self, **kwargs):
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps)))
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, retain=[],
+                    products=[dict(name='dataset', step_id=steps[-1]['step_id'], product='dataset', use=[])])))
         super().__init__(Model())
 
-    def acquire_candidate(self, request, registry):
+    def acquire_candidate(self, request, registry, **kwargs):
         self.calls += 1
-        return super().acquire_candidate(request, registry)
+        return super().acquire_candidate(request, registry, **kwargs)
 
 
 def task_application(inputs):
@@ -355,7 +354,8 @@ def test_llm_planner_recovery_path_resolves_inputs_before_reservation(inputs):
         def complete(self,*,prompt,response_schema):
             data=json.loads(prompt)
             if 'semantic_prompt_version' in data:
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+                    products=[dict(name='dataset',step_id='matrix',product='dataset',use=[])],steps=[
                     dict(step_id='import',tool='run_snapatac2',sources=[
                         dict(target='function_name',source=dict(kind='registered_choice',choice='pp.import_fragments')),
                         dict(target='dataset',source=dict(kind='input',input='input_path')),
@@ -518,12 +518,12 @@ def test_fastq_reuses_genome_and_independent_whitelist_without_qc_or_regions(inp
                     if port in ('reference','whitelist','read1','read2','barcode')]),
                 semantic_step('import','run_snapatac2','pp.import_fragments',[output_source('map','fragments')]),
                 semantic_step('tsse','run_snapatac2','metrics.tsse',[output_source('import')])])
-        def acquire_candidate(self,request,registry):
+        def acquire_candidate(self,request,registry,**kwargs):
             assert request.inputs['reference_path']==str(inputs.fasta)
             assert request.inputs['reference_sha256']==pin(inputs.fasta)['sha256']
             assert request.inputs['whitelist_path']==str(white)
             assert not any('bundle' in key or 'qc_reference' in key for key in request.inputs)
-            return super().acquire_candidate(request,registry)
+            return super().acquire_candidate(request,registry,**kwargs)
     from pathlib import Path
     app=ResearchAgentApplication(inputs.root/'fastq-workspace',planner=Planner());app.sessions.create('research')
     owner=LocalResourceAdmission(app._workspace,approved_source_roots=(inputs.root,))
@@ -850,8 +850,6 @@ def test_exact_component_answers_finish_preparation_and_restart_without_science(
                 response['decision']['arguments']=[dict(tool='run_snapatac2',native_function='pp.import_fragments',
                     argument='kwargs',members=[dict(name='min_num_fragments',kind='number',literal='7',evidence='min_num_fragments=7')])]
                 return json.dumps(response)
-            if 'output_selection_schema_version' in value:
-                return json.dumps(dict(outputs=[dict(name='dataset', step_id='tsse', output_key='matrix_path')]))
             if 'dialogue_schema_version' in value:
                 return json.dumps(dict(support='supported',paragraphs=[dict(text='The test executor withheld science.',kind='limitation',citations=[],comparisons=[])]))
             return super().complete(prompt=prompt,response_schema=response_schema)

@@ -255,10 +255,9 @@ def test_normal_interpreter_compiler_clarification_and_exact_kwargs(source,nativ
             v=json.loads(prompt)
             if 'turn_schema_version' in v:
                 return json.dumps(dict(turn_schema_version=1,decision=decisions[v['utterance']]))
-            if 'output_selection_schema_version' in v:
-                return json.dumps(dict(outputs=[dict(name='matches',step_id='matches',output_key='manifest_path')]))
             if 'schema_version' in response_schema.get('properties',{}):
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[dict(step_id='matches',tool=owner.TOOL,
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan', retain=[],
+                products=[dict(name='matches',step_id='matches',product='matches',use=[])], steps=[dict(step_id='matches',tool=owner.TOOL,
                     sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))],control_dependencies=[])])))
             raise RuntimeError('Optional prose is outside simulated integration qualification')
     profile=PlanningModelProfile('test','scripted','scripted/native-motif');root=tmp_path/'work'

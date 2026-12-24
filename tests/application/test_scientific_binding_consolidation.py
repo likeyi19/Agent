@@ -98,7 +98,7 @@ def test_qualitative_field_and_omitted_optional_have_different_behavior(tmp_path
     rejected=app.submit_turn('session','bad','',expected_generation=0,
         clarification_choice=dict(question_turn_id='task',handle=first.clarification_choices[0]['handle']),
         parameter_overrides=[dict(setting('kwargs',{'base':2},'pp.log1p'),step_id='scale')])
-    assert rejected.status=='failed' and rejected.error.code=='INTERACTIVE_TURN_CONFLICT'
+    assert rejected.status=='failed' and rejected.error.code=='PREPARATION_QUESTION_STALE'
     assert not executor.plans
 
 
@@ -158,7 +158,7 @@ def test_natural_value_for_repeated_operation_uses_existing_plan_selection(tmp_p
     assert final.error.code=='TEST_SCIENCE_WITHHELD',final.to_dict()
     assert 'kwargs' not in executor.plans[0].steps[0].arguments
     assert dict(executor.plans[0].steps[1].arguments['kwargs'])=={'max_value':5}
-    assert len(model.calls)==count+1  # Output selection, never a second plan/interpretation.
+    assert len(model.calls) == count  # The scientific and delivery decisions are already bound.
     app._application.sessions.load('session')
 
 
@@ -196,8 +196,11 @@ def test_retained_native_settings_do_not_become_package_wide_defaults():
     retained=_research_intent(capture,request)['retained_parameters']
     assert _with_retained(build_default_tool_registry(),{},retained)=={'run_snapatac2__tl_spectral__kwargs':{'n_comps':5}}
     from dataclasses import replace
-    with pytest.raises(IntentError,match='ambiguous_parameter'):
-        _research_intent(capture,replace(request,arguments=(ExplicitArgument('run_snapatac2','kwargs',{'n_comps':8},native_function='tl.spectral'),)))
+    replacement = ExplicitArgument('run_snapatac2', 'kwargs', {'n_comps': 8}, native_function='tl.spectral')
+    corrected = replace(request, arguments=(replacement,))
+    assert not _research_intent(capture, corrected).get('retained_parameters')
+    assert _bind_arguments(build_default_tool_registry(), capture.utterance, {}, corrected.arguments) == {
+        'run_snapatac2__tl_spectral__kwargs': {'n_comps': 8}}
 
 
 def test_complete_structured_value_is_recovered_from_the_unique_original_object():
@@ -213,9 +216,9 @@ def test_reference_recheck_binds_only_the_captured_upload_operand():
     from agent.application.scientific_preparation import resume_admission
     from agent.application.session_state import SessionConflictError
 
-    operand = dict(step_id='init', tool_name='initialize_epizoo_species_model', argument='genome_resource_id',
+    operand = dict(step_id='init', native_function=None, tool_name='initialize_epizoo_species_model', argument='genome_resource_id',
                    applicability={'reference_upload': {'kind':'genome'}})
-    previous = SimpleNamespace(turn_id='question', base_generation=0, base_revision_id=None,
+    previous = SimpleNamespace(turn_id='question', preparation=None, base_generation=0, base_revision_id=None,
         admitted={'preparation_result':dict(status='NEEDS_INPUT', requirements=[operand]),'inputs':{'species':'Danio rerio'}},
         prerequisite=None)
     setting = dict(step_id='init', tool='initialize_epizoo_species_model', argument='genome_resource_id',
@@ -262,6 +265,6 @@ def test_model_operations_keep_different_explicit_batch_sizes():
     from types import SimpleNamespace
     admitted = dict(inputs=inputs,arguments=[asdict(d) for d in chosen.arguments])
     source = SimpleNamespace(utterance=text,admitted=admitted,submission=None,preparation=None)
-    rows = parameter_projection(admitted, (), registry, interaction=source)
+    rows, _ = parameter_projection(admitted, (), registry, interaction=source)
     assert {r['tool']:r['value'] for r in rows} == {
         'initialize_epizoo_species_model':16,'posttrain_epizoo_model':1}

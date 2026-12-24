@@ -16,7 +16,7 @@ from .session_state import SessionError, SessionConflictError, digest
 VERSION = 2
 
 
-PREPARATION_OUTPUT_FIELDS = frozenset({'preparation_result', 'native_resource_bindings',
+PREPARATION_OUTPUT_FIELDS = frozenset({'preparation_result', 'native_resource_bindings', 'cluster_followup',
     'choices', 'resource_options', 'scientific_selection', 'scientific_declarations', 'scientific_explicit_focus'})
 
 def origin_record(interactions, record):
@@ -26,6 +26,27 @@ def origin_record(interactions, record):
     return origin.preparation
 
 
+def inherited_answers(previous, candidate, history, context=None):
+    """Keep answers only while their operation and data ancestry still match."""
+    from agent.orchestration.semantic_compiler import SemanticContextSource
+
+    def source_key(source):
+        if isinstance(source, SemanticContextSource) and source.handle is not None and context:
+            return SemanticContextSource(source.target_port, binding=context.binding(source.handle))
+        return source
+
+    def scopes(plan):
+        return {s.step_id: (s.tool_name, {v.target_port: source_key(v) for v in s.sources})
+                for s in plan.steps}
+
+    old, new = scopes(previous), scopes(candidate)
+    changed = {step for step in old if old[step] != new.get(step)}
+    return tuple((answer, req) for answer, req in history
+                 if answer['step_id'] not in changed
+                 and changed.isdisjoint(req.get('source_steps', ()))
+                 and not (answer['kind'] == 'scope' and answer['value'] in changed))
+
+
 def candidate_for(interactions, record):
     if record['candidate_origin'] is None:
         return None
@@ -33,6 +54,40 @@ def candidate_for(interactions, record):
     if origin is None or origin.preparation is None or 'candidate' not in origin.preparation:
         raise SessionError('Canonical candidate is unavailable.')
     return candidate_from_record(origin.preparation['candidate'])
+
+
+def amendments(interactions, interaction):
+    """Semantic changes along the same exact chain as deterministic answers."""
+    changes = []
+    by_id = interactions if isinstance(interactions, Mapping) else {i.turn_id:i for i in interactions}
+    while interaction.preparation and interaction.preparation['previous']:
+        record = interaction.preparation
+        if record.get('amendment'):
+            changes.append(interaction)
+        interaction = by_id[record['previous']]
+    return reversed(changes)
+
+
+def amended_products(candidate, interactions, interaction):
+    """A presentation edit leaves the immutable scientific candidate intact."""
+    from agent.orchestration.semantic_compiler import PlannedProduct
+    products = {p.name:p for p in candidate.products}
+    retained = dict.fromkeys(candidate.retain)
+    for turn in amendments(interactions, interaction):
+        record = turn.preparation
+        if record['candidate_origin'] != interaction.preparation['candidate_origin'] or 'candidate' in record:
+            continue  # A later scientific plan already incorporates these instructions.
+        change = record['amendment']
+        for name in change.get('omit', ()):
+            products.pop(name, None)
+            retained.pop(name, None)
+        for item in change.get('products', ()):
+            product = PlannedProduct(**dict(item, use=tuple(item['use'])))
+            products[product.name] = product
+        retained.update(dict.fromkeys(change.get('retain', ())))
+    if tuple(products.values()) == candidate.products and tuple(retained) == candidate.retain:
+        return candidate
+    return replace(candidate, products=tuple(products.values()), retain=tuple(retained))
 
 
 def head(interactions, task_id):
@@ -931,9 +986,11 @@ def continued_admission(interactions, record, request_id):
             raise SessionError('Scope answer requires one originating declaration.')
         rows[0]['step_id'] = answer['value']
     from .source_observations import apply_source_choices
-    from agent.orchestration.registry import build_default_tool_registry
-    admitted = apply_source_choices(admitted, record['answers'], requirements, build_default_tool_registry(),
+    admitted = apply_source_choices(admitted, record['answers'], requirements, None,
         captured_group=previous.snapshot.get('dialogue', {}).get('source_view', {}).get('registered_input'))
+    if withdrawn := record.get('amendment', {}).get('withdraw'):
+        from .structured_parameters import withdraw_requirements
+        withdraw_requirements(admitted, previous, interactions, withdrawn)
     admitted['request_id'] = request_id
     return admitted
 
@@ -943,34 +1000,12 @@ def argument_origin(interactions, interaction):
     by_id = {i.turn_id: i for i in interactions}
     while interaction is not None and interaction.preparation is not None:
         record = interaction.preparation
-        if not record['previous'] or ('resume' not in record and 'authorization' not in record and (not record['answers'] or any(
+        if not record['previous'] or ('resume' not in record and 'authorization' not in record and not record.get('amendment') and (not record['answers'] or any(
                 a['provenance'] not in ('exact_submission', 'interpreted_resource', 'interpreted_parameter') or a['kind'] not in ('scope', 'scalar', 'resource')
                 for a in record['answers']))):
             break
         interaction = by_id[record['previous']]
     return interaction
-
-
-def scalar_bindings(interactions, record):
-    """Replay only the selected task's exact predecessor chain."""
-    bound = {}
-    for answer, _ in active_answers(interactions, record, bindings_only=True):
-        if answer['kind'] == 'resource' and answer['value'].get('argument') == answer['argument'] and 'value' in answer['value']:
-            values = bound.setdefault(answer['step_id'], {})
-            value = _serialize(answer['value']['value'])
-            if answer['argument'] == 'kwargs' and 'kwargs' in values:
-                values['kwargs'].update(value)
-            else:
-                values[answer['argument']] = value
-            continue
-        if answer['kind'] != 'scalar':
-            continue
-        values = bound.setdefault(answer['step_id'], {})
-        if answer['member'] is None:
-            values[answer['argument']] = _serialize(answer['value'])
-        else:
-            values.setdefault(answer['argument'], {})[answer['member']] = _serialize(answer['value'])
-    return bound
 
 
 def validate_record(session_id, interaction, preceding):
@@ -981,8 +1016,11 @@ def validate_record(session_id, interaction, preceding):
     if record is None:
         return
     required = {'version','task_id','task_origin','candidate_origin','candidate_id','previous','answers'}
-    if record.get('version') not in (1, VERSION) or set(record) - required - ({'task','candidate','contract_identity','source_pins','declarations','resume','authorization'} if record.get('version') == 2 else {'task','candidate','contract_identity'}) or not required <= set(record):
+    if record.get('version') not in (1, VERSION) or set(record) - required - ({'task','candidate','contract_identity','source_pins','declarations','resume','authorization','amendment'} if record.get('version') == 2 else {'task','candidate','contract_identity'}) or not required <= set(record):
         raise SessionError('Invalid scientific preparation record.')
+    if 'amendment' in record:
+        if not record['previous'] or not interaction.utterance.strip() or not isinstance(record['amendment'], Mapping):
+            raise SessionError('A task change requires a researcher instruction.')
     if 'task' in record:
         if (record['task_origin'] != interaction.turn_id or record['previous'] is not None
                 or record['task_id'] != digest(dict(session=session_id, origin=interaction.turn_id))
@@ -1018,7 +1056,8 @@ def validate_record(session_id, interaction, preceding):
             raise SessionError('Preparation binding head changed.')
         if record['version'] < previous.preparation['version']:
             raise SessionError('Preparation record version cannot be downgraded.')
-        if previous.preparation['candidate_origin'] is not None and record['version'] >= 2:
+        if (previous.preparation['candidate_origin'] is not None and record['version'] >= 2
+                and not (record.get('amendment', {}).get('replan') is True and 'candidate' in record)):
             if ('candidate' in record or record['candidate_origin'] != previous.preparation['candidate_origin']
                     or record['candidate_id'] != previous.preparation['candidate_id']):
                 raise SessionError('Preparation cannot replace its immutable candidate.')
@@ -1066,7 +1105,8 @@ def validate_record(session_id, interaction, preceding):
             if result is None or answer['question_version'] != result['question_version']:
                 raise SessionError('Preparation answer question changed.')
             matches = [r for r in result['requirements'] if r['requirement_id'] == answer['requirement_id']]
-            if len(matches) != 1 or any(answer[k] != matches[0].get(k) for k in ('step_id','argument','member','kind')):
+            if (len(matches) != 1 or any(answer[k] != matches[0].get(k) for k in ('step_id','argument','member','kind'))
+                    or answer['kind'] in ('resource', 'scalar') and matches[0]['candidate_id'] != previous.preparation['candidate_id']):
                 raise SessionError('Preparation answer scope changed.')
             if answer['question_turn_id'] != previous.turn_id:
                 raise SessionError('Answer question identity changed.')
@@ -1152,6 +1192,7 @@ def active_answers(interactions, record, *, bindings_only=False):
         seen.add(ref)
         chain.append(by_id[ref].preparation)
     active = {}
+    candidate = None
     for row in reversed(chain):
         for change in row.get('declarations', ()):
             paths = source_identities(change['scope']['sources'])
@@ -1177,6 +1218,8 @@ def active_answers(interactions, record, *, bindings_only=False):
             active = {key: value for key, value in active.items() if not affected(value[1])
                       or (value[0]['kind'] == 'resource' and change['value'] is not None
                           and value[0]['value'].get('coordinates', {}).get(change['member']) == change['value'])}
+        if withdrawn := row.get('amendment', {}).get('withdraw'):
+            active = {k:v for k,v in active.items() if v[0]['requirement_id'] not in withdrawn}
         for answer in row['answers']:
             question_turn = by_id[answer['question_turn_id']]
             requirement = next(r for r in observation(question_turn)['requirements']
@@ -1203,25 +1246,37 @@ def active_answers(interactions, record, *, bindings_only=False):
                         source['parent'] == answer['argument'] or source['port'] == requirement['port']):
                     del active[key]
             active[(answer['step_id'], answer['argument'], answer.get('member'))] = (answer, requirement)
-    if bindings_only:
-        # Accepting a displayed value keeps its original authority, including
-        # omission when execution computes the default from other settings.
-        def accepted(answer, req):
-            details = req.get('applicability', {})
-            if not details.get('training_review'):
-                return False
-            previous = details['previous_value']
-            if (rule := details.get('automatic_warmup')) and (steps := active.get((answer['step_id'], 'steps', None))):
-                from agent.tools.analysis.cell_representation import warmup_default
-                previous = warmup_default(steps[0]['value'], **rule)
-            return previous == answer['value']
-        return tuple((answer, req) for answer, req in active.values() if not accepted(answer, req))
-    return tuple(active.values())
+        # Answers on the replanning turn address the preceding question too.
+        # Retire them here so reusing an ID on a later plan cannot revive them.
+        if 'candidate' in row:
+            if candidate is not None and active:
+                kept = inherited_answers(candidate_from_record(candidate), candidate_from_record(row['candidate']),
+                                         active.values())
+                active = {(a['step_id'], a['argument'], a.get('member')): (a, req) for a, req in kept}
+            candidate = row['candidate']
+    history = tuple(active.values())
+    return binding_answers(history) if bindings_only else history
 
 
-def resource_bindings(interactions, record):
+def binding_answers(history):
+    steps_by_id = {a['step_id']: (a, req) for a, req in history if a['argument'] == 'steps' and a.get('member') is None}
+    # Accepting a displayed value keeps its original authority, including
+    # omission when execution computes the default from other settings.
+    def accepted(answer, req):
+        details = req.get('applicability', {})
+        if not details.get('training_review'):
+            return False
+        previous = details['previous_value']
+        if (rule := details.get('automatic_warmup')) and (steps := steps_by_id.get(answer['step_id'])):
+            from agent.tools.analysis.cell_representation import warmup_default
+            previous = warmup_default(steps[0]['value'], **rule)
+        return previous == answer['value']
+    return tuple((answer, req) for answer, req in history if not accepted(answer, req))
+
+
+def resource_bindings(interactions, record, *, history=None):
     result = {}
-    for answer, _ in active_answers(interactions, record):
+    for answer, _ in active_answers(interactions, record) if history is None else history:
         if answer['kind'] == 'resource' and answer['provenance'] in ('exact_submission', 'interpreted_resource'):
             result.setdefault(answer['step_id'], {})[answer['argument']] = _serialize(answer['value'])
     return result
@@ -1415,6 +1470,10 @@ def parameter_value(interaction, requirement, grounding, registry=None):
     if len(values) != 1:
         raise SessionError('Parameter declaration has no single registered operand.')
     value, = values.values()
+    return answer_value(requirement, value)
+
+
+def answer_value(requirement, value):
     if requirement.get('member') is not None:
         value = value[requirement['member']]
     if (question_mode(requirement) != 'confirm' and requirement.get('choices')

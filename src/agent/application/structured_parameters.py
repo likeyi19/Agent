@@ -194,15 +194,100 @@ def merge_decision(decision, interaction, registry):
     return replace(decision, arguments=previous + explicit)
 
 
-def explicit_records(admitted, interactions, *, interaction=None):
+def requirement_scope(row):
+    return {k:row[k] for k in ('tool', 'argument', 'native_function', 'step_id', 'port', 'source', 'member')
+            if row.get(k) is not None}
+
+
+def _declaration_offers(row):
+    """Address a supplied value by its scientific scope, including individual native keywords."""
+    from .session_state import digest
+    scope = requirement_scope(row)
+    if row['argument'] == 'function_name':
+        scope['native_function'] = row['value']
+    members = ()
+    if row['argument'] == 'kwargs':
+        members = row.get('value') or [m['name'] for m in row.get('members', ())]
+    for member in members or (None,):
+        item = scope if member is None else dict(scope, member=member)
+        yield 'declaration.' + digest(item)[:20], item
+
+
+def applicable_argument(row, withdrawn):
+    """Keep the original declaration or its surviving, still grounded keyword members."""
+    removed = {item.get('member') for key, item in _declaration_offers(row) if key in withdrawn}
+    if not removed:
+        return row
+    if None in removed:
+        return None
+    if 'value' in row:
+        value = {k:v for k,v in row['value'].items() if k not in removed}
+        return dict(row, value=value) if value else None
+    members = [m for m in row['members'] if m['name'] not in removed]
+    return dict(row, members=members) if members else None
+
+
+def pending_requirements(previous, interactions):
+    """Offer scientific scopes without private input values or paths."""
     from .dialogue_execution import _parameter_records
-    found = {}
-    for record in _parameter_records(admitted, interactions, interaction=interaction):
+    from .preparation_state import active_answers
+    admitted = previous.admitted
+    offers = {}
+    if admitted.get('implementation_evidence'):
+        offers['implementation'] = dict(tool=admitted['tool'], package=admitted['implementation_evidence'])
+    for index, row in enumerate(admitted.get('requested_parameters', ())):
+        offers[f'field.{index}'] = (dict(tool=admitted['tool'], argument=row) if isinstance(row, str)
+                                    else requirement_scope(row))
+    for record in _parameter_records(admitted, interactions, interaction=previous):
         for row in record.get('arguments', ()):
-            if row.get('origin') == 'structured':
-                key = argument_identity(ExplicitArgument(**_serialize(row)))
-                found.setdefault(key, _serialize(row))
-    return list(found.values())
+            offers.update(_declaration_offers(row))
+    for answer, requirement in active_answers(interactions, previous.preparation):
+        if answer['kind'] == 'scalar':
+            offers[answer['requirement_id']] = dict(requirement_scope(answer), tool=requirement['tool_name'],
+                                                    native_function=requirement['native_function'])
+    return offers
+
+
+def withdraw_requirements(admitted, previous, interactions, withdrawn):
+    """Apply the interpreted delta to the continuing admission. Preserve prior evidence."""
+    from agent.orchestration.historical_evaluation import declaration_registry
+    from .dialogue_execution import parameter_record_owners, _bind_arguments
+    from .preparation_state import argument_origin
+    from .turn_decisions import _scientific_arguments
+
+    if 'implementation' in withdrawn:
+        admitted.pop('implementation_evidence')
+    if 'requested_parameters' in admitted:
+        admitted['requested_parameters'] = [row for i, row in enumerate(admitted['requested_parameters'])
+                                            if f'field.{i}' not in withdrawn]
+    if not any(key.startswith('declaration.') for key in withdrawn):
+        return
+    registry = declaration_registry()
+    # One flat request input may represent several declarations. Rebuild only
+    # affected ports from surviving declarations with their own grounding text.
+    affected = set()
+    survivors = []
+    for record, owner in parameter_record_owners(previous.admitted, interactions, interaction=previous):
+        for row in record.get('arguments', ()):
+            key = input_key(registry, dict(requirement_scope(row), value=None))
+            kept = applicable_argument(row, withdrawn)
+            if kept is not row:
+                affected.add(key)
+            if kept:
+                survivors.append((key, kept, owner))
+    if 'arguments' in admitted:
+        admitted['arguments'] = [kept for row in admitted['arguments']
+                                 if (kept := applicable_argument(row, withdrawn)) is not None]
+    for key in affected:
+        admitted['inputs'].pop(key, None)
+    for key, row, owner in reversed(survivors):
+        if key in affected:
+            source = argument_origin(interactions, owner)
+            values = _bind_arguments(registry, source.utterance, {}, _scientific_arguments([_serialize(row)]))
+            if row['argument'] == 'kwargs':
+                admitted['inputs'].setdefault(key, {}).update(values[key])
+            else:
+                admitted['inputs'].update(values)
 
 
 def bound_records(admitted, interactions, registry, *, current_utterance=None, interaction=None):
@@ -213,11 +298,18 @@ def bound_records(admitted, interactions, registry, *, current_utterance=None, i
     """
     from .dialogue_execution import parameter_record_owners, _parameter_input
     from .turn_decisions import _scientific_arguments, admit_scientific_argument
-    rows = explicit_records(admitted, interactions, interaction=interaction)
+    records = parameter_record_owners(admitted, interactions, interaction=interaction)
+    structured = {}
+    for record, _ in records:
+        for row in record.get('arguments', ()):
+            if row.get('origin') == 'structured':
+                key = argument_identity(ExplicitArgument(**_serialize(row)))
+                structured.setdefault(key, _serialize(row))
+    rows = list(structured.values())
     fields = ('tool', 'argument', 'native_function', 'port', 'source', 'step_id')
     explicit = {tuple(row.get(k) for k in fields): row['value'] for row in rows}
     found = set()
-    for record, original in parameter_record_owners(admitted, interactions, interaction=interaction):
+    for record, original in records:
         from .preparation_state import argument_origin
         original = argument_origin(interactions, original)
         source = record
@@ -254,15 +346,18 @@ def bound_records(admitted, interactions, registry, *, current_utterance=None, i
     return rows
 
 
-def parameter_projection(admitted, interactions, registry, *, interaction=None):
-    """Shared effective request rows; literal declarations retain their owners."""
-    rows=bound_records(admitted,interactions,registry,interaction=interaction,
-        current_utterance=None if interaction is None else interaction.utterance)
+def parameter_projection(admitted, interactions, registry, *, interaction=None, rows=None):
+    """Project explicit declarations and task-bound answers from one clarification history."""
+    if rows is None:
+        rows = bound_records(admitted, interactions, registry, interaction=interaction,
+            current_utterance=None if interaction is None else interaction.utterance)
     member_scopes = {}
+    prepared = ()
     if interaction is not None and interaction.preparation is not None:
         from .preparation_state import active_answers, candidate_for
         record = interaction.preparation
         answers = active_answers(interactions, record, bindings_only=True)
+        prepared = prepared_values(answers, registry)
         member_scopes = {requirement['step_id']: answer['value'] for answer, requirement in answers
                          if answer['kind'] == 'scope' and answer['member'] is not None}
         correction_turns = {i.turn_id for i in interactions if (i.submission or {}).get(
@@ -303,22 +398,32 @@ def parameter_projection(admitted, interactions, registry, *, interaction=None):
                 projected.append(setting)
         else:
             projected.append(entry)
-    return tuple(projected)
+    return tuple(projected), prepared
 
 
-def preparation_parameter_values(interaction, interactions, registry):
+def scalar_bindings(prepared, history):
+    """Only direct answers enter the compiler. Resource owners apply their own settings."""
+    direct = {(a['step_id'], a['argument']) for a, _ in history
+              if a['kind'] == 'scalar' or (a['kind'] == 'resource'
+              and a['value'].get('argument') == a['argument'] and 'value' in a['value'])}
+    bound = {}
+    for row in prepared:
+        if (row['step_id'], row['argument']) in direct:
+            bound.setdefault(row['step_id'], {})[row['argument']] = _serialize(row['value'])
+    return bound
+
+
+def prepared_values(answers, registry):
     """Exact task-addressed owner vocabulary, separate from original literals."""
-    if interaction is None or interaction.preparation is None:return ()
-    from .preparation_state import active_answers
-    values={};record=interaction.preparation
-    for answer,requirement in active_answers(interactions,record, bindings_only=True):
+    values = {}
+    for answer, requirement in answers:
         # Intake roles/declarations precede candidate selection and retain their
         # own admission validation; only operation parameter answers enter here.
         if answer['kind'] not in ('resource','scalar'):continue
         if answer['kind']=='resource':
             offer=answer['value']
             if isinstance(offer,Mapping) and 'parameter_change' in offer:
-                if offer not in requirement.get('offers', ()) or requirement['candidate_id'] != record['candidate_id']:
+                if offer not in requirement.get('offers', ()):
                     raise IntentError('invalid_reference')
                 tool = registry.get(requirement['tool_name'])
                 for name, value in offer['parameter_change'].items():
@@ -338,7 +443,6 @@ def preparation_parameter_values(interaction, interactions, registry):
             value=_serialize(offer['value'])
         elif answer['kind']=='scalar':value=_serialize(answer['value'])
         else:continue
-        if requirement['candidate_id']!=record['candidate_id']:raise IntentError('invalid_reference')
         key=(requirement['step_id'],requirement['tool_name'],requirement['native_function'],requirement['argument'])
         member=requirement.get('member')
         row=values.setdefault(key,dict(step_id=key[0],tool=key[1],native_function=key[2],argument=key[3]))
@@ -403,23 +507,7 @@ def bind_plan(plan, rows, inputs, registry, admitted):
     return plan
 
 
-def prepared_resource_values(plan, admitted, interactions, registry, *, interaction=None):
-    """Final assertion of the exact current task's owner-resolved vocabulary."""
-    values={}
-    from agent.orchestration.native_parameters import resolved_parameter
-    for row in preparation_parameter_values(interaction,interactions,registry):
-        step,value=resolved_parameter(plan.steps,row,registry,admitted,row['value'])
-        actual=_serialize(step.arguments.get(row['argument']))
-        value = project_species_parameter(registry, step.tool_name, row['argument'], value, actual)
-        if ((row['argument']=='kwargs' and (not isinstance(actual,dict) or any(actual.get(k)!=v for k,v in value.items())))
-                or (row['argument']!='kwargs' and actual!=value)
-                or (row['argument']!='function_name' and step.arguments.get('function_name')!=row.get('native_function'))):
-            raise IntentError('planning_failed')
-        values[(step.step_id,row['argument'])]=value
-    return values
-
-
-def check_plan(plan, rows, inputs, registry, admitted, *, prepared_values=None):
+def check_plan(plan, rows, inputs, registry, admitted):
     for row in rows:
         edited = [s.arguments.get('operation_overrides',{}).get(row.get('step_id')) for s in plan.steps
                   if s.tool_name=='annotate_scATAC_cell_types' and row.get('step_id') in s.arguments.get('operation_overrides',{})]
@@ -433,9 +521,6 @@ def check_plan(plan, rows, inputs, registry, admitted, *, prepared_values=None):
             continue
         from agent.orchestration.native_parameters import resolved_parameter
         selected, expected = resolved_parameter(plan.steps,row,registry,admitted,effective_value(row,rows,inputs,registry))
-        key = (selected.step_id,row['argument'])
-        if key in (prepared_values or {}):
-            expected = prepared_values[key]
         actual = _serialize(selected.arguments.get(row['argument']))
         if row['argument'] == 'kwargs':
             if not isinstance(actual, dict) or any(actual.get(k) != v for k, v in expected.items()):
@@ -456,25 +541,29 @@ def project_species_parameter(registry, tool, name, declared, planned):
 
 def assert_parameter_projection(plan, rows, registry, admitted, *, prepared_values=()):
     """Final admission asserts the same rows consumed by compiler binding."""
-    from agent.orchestration.native_parameters import resolved_parameter
-    authorized=set()
-    for row in (*rows,*prepared_values):
-        step,expected=resolved_parameter(plan.steps,row,registry,admitted,row['value'],prepared_values=prepared_values)
-        actual=_serialize(step.arguments.get(row['argument']))
-        expected = project_species_parameter(registry, step.tool_name, row['argument'], expected, actual)
-        if step.tool_name == 'annotate_scATAC_cell_types' and row['argument'] == 'tissue' and actual != expected:
-            from agent.tools.analysis.unified_annotation import tissue_scope
-            from agent.tools.data.scatac_reference import standardized_scope_mappings
-            label = standardized_scope_mappings()['tissues'].get(actual, actual)
-            if isinstance(actual, str) and tissue_scope(expected, {actual: label},
-                    species=step.arguments.get('species')) == actual:
-                expected = actual
-        if (row['argument']=='kwargs' and (not isinstance(actual,dict) or any(actual.get(k)!=v for k,v in expected.items()))
-                or row['argument']!='kwargs' and actual!=expected):
-            raise IntentError('planning_failed')
-        authorized.add((step.step_id,row['argument']))
-    from agent.orchestration.native_parameters import assert_native_parameter_scopes
-    assert_native_parameter_scopes(plan.steps,(*rows,*prepared_values),registry,admitted)
+    from agent.orchestration.native_parameters import resolved_parameter, assert_native_parameter_scopes
+    authorized = set()
+    for prepared, settings in ((False, rows), (True, prepared_values)):
+        for row in settings:
+            step, expected = resolved_parameter(plan.steps, row, registry, admitted, row['value'],
+                                                prepared_values=() if prepared else prepared_values)
+            if (prepared and row['argument'] != 'function_name'
+                    and step.arguments.get('function_name') != row.get('native_function')):
+                raise IntentError('planning_failed')
+            actual=_serialize(step.arguments.get(row['argument']))
+            expected = project_species_parameter(registry, step.tool_name, row['argument'], expected, actual)
+            if step.tool_name == 'annotate_scATAC_cell_types' and row['argument'] == 'tissue' and actual != expected:
+                from agent.tools.analysis.unified_annotation import tissue_scope
+                from agent.tools.data.scatac_reference import standardized_scope_mappings
+                label = standardized_scope_mappings()['tissues'].get(actual, actual)
+                if isinstance(actual, str) and tissue_scope(expected, {actual: label},
+                        species=step.arguments.get('species')) == actual:
+                    expected = actual
+            if (row['argument']=='kwargs' and (not isinstance(actual,dict) or any(actual.get(k)!=v for k,v in expected.items()))
+                    or row['argument']!='kwargs' and actual!=expected):
+                raise IntentError('planning_failed')
+            authorized.add((step.step_id, row['argument']))
+    assert_native_parameter_scopes(plan.steps, (*rows, *prepared_values), registry, admitted)
     return authorized
 
 
@@ -483,7 +572,7 @@ def catalog(registry, tool_name=None, function=None):
     from .dialogue_execution import scientific_parameters
     names = [tool_name] if tool_name else registry.names()
     tools = []
-    parameters = scientific_parameters(registry)
+    parameters = scientific_parameters(registry, names)
     for name in names:
         tool = registry.get(name)
         specs = {**tool.required_arguments, **tool.optional_arguments}

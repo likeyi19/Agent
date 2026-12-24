@@ -4,7 +4,7 @@ Identity and access live here; observation decoding and statistics live with the
 scientific owner. Optional figure delivery uses the existing composer and pins.
 """
 from agent.schemas import StepOutputRef, PriorOutputRef
-from agent.orchestration.prior_outputs import accepted_step_digest, validate_binding
+from agent.orchestration.prior_outputs import accepted_step_digest, validated_output
 from agent.orchestration.verification_authority import _accepted_step
 
 from agent.tools._file_identity import snapshots
@@ -23,61 +23,71 @@ def _input_step(state, stored, planned, argument):
 
 def dependency(store, run_id, step_id, argument):
     stored, planned, current = _accepted_step(store, run_id, step_id)
-    planned = _input_step(current, stored, planned, argument)
+    parent, _, run = _dependency(store, current, stored, _input_step(current, stored, planned, argument), argument)
+    return run.run_id, parent.step_id
+
+
+def _dependency(store, current, stored, planned, argument, registry=None):
     ref = planned.arguments.get(argument)
     if isinstance(ref, StepOutputRef):
         if ref.step_id not in planned.depends_on:
             raise ValueError('Scientific dependency is not declared.')
-        source_run, source_step, output = run_id, ref.step_id, ref.output_key
+        accepted = _accepted_step(store, current.run_id, ref.step_id, state=current)
     elif isinstance(ref, PriorOutputRef):
-        validate_binding(ref.binding, store=store)
-        source_run, source_step, output = ref.binding.run_id, ref.binding.step_id, ref.output_key
+        accepted, _ = validated_output(ref.binding, store=store, registry=registry, output_key=ref.output_key)
     else:
         raise ValueError('Reading requires recorded scientific source lineage.')
-    source, _, state = _accepted_step(store, source_run, source_step)
-    if (state.lifecycle_status.value != 'SUCCEEDED'
-            or source.result[output] != stored.resolved_arguments[argument]):
+    if accepted[0].result[ref.output_key] != stored.resolved_arguments[argument]:
         raise ValueError('Accepted scientific dependency changed.')
-    return source_run, source_step
+    return accepted
 
 
-def analysis_lineage(store, run_id, step_id, *, cell_axis=False):
-    """The recorded cell-analysis chain, shared by source and method readers."""
-    stored, planned, state = _accepted_step(store, run_id, step_id)
-    lineage = [(run_id, stored, planned)]
-    seen = {(run_id, step_id)}
-    while True:
-        descriptor = describe(stored.tool_name, stored.result)
-        if stored.tool_name in ('annotate_scATAC_cell_types','predict_cell_types') or (cell_axis and stored.tool_name == 'impute_accessibility'):
-            argument = 'input_path'
-        elif descriptor and descriptor['preserves_cell_identity' if cell_axis else 'preserves_counts'] and stored.tool_name != 'annotate_scATAC_cell_types':
-            argument = descriptor['input_argument']
-            if stored.result['source_identity']['sha256'] != stored.resolved_arguments.get('input_sha256', stored.result['source_identity']['sha256']):
-                raise ValueError('Accepted native input digest changed.')
-        else:
-            break
-        if not isinstance(_input_step(state, stored, planned, argument).arguments.get(argument), (StepOutputRef, PriorOutputRef)):
-            break
-        parent_run, parent_step = dependency(store, run_id, step_id, argument)
-        parent, parent_plan, state = _accepted_step(store, parent_run, parent_step)
-        # Inspection passes the original file through; it neither constructs
-        # a new scientific matrix nor terminates that file's native ancestry.
-        if parent.tool_name=='inspect_scATAC' or (cell_axis and describe(parent.tool_name,parent.result) is None):
-            break
-        if (parent_run, parent_step) in seen:
+def _lineages(store, accepted, *, counts=True, cells=True, registry=None):
+    """Follow the common input once. Each axis ends at its own transformation."""
+    count_path, cell_path, seen = [], [], set()
+    while counts or cells:
+        stored, planned, state = accepted
+        key = state.run_id, stored.step_id
+        if key in seen:
             raise ValueError('Cyclic accepted scientific lineage.')
-        run_id, step_id = parent_run, parent_step
-        seen.add((run_id, step_id))
-        stored, planned = parent, parent_plan
-        lineage.append((run_id, stored, planned))
-    return tuple(lineage)
+        seen.add(key)
+        descriptor = describe(stored.tool_name, stored.result)
+        if counts:
+            count_path.append(accepted)
+        if cells and (descriptor or not cell_path):
+            cell_path.append(accepted)
+        if not descriptor:
+            break
+        counts = counts and descriptor['preserves_counts']
+        cells = cells and descriptor['preserves_cell_identity']
+        if not counts and not cells:
+            break
+        if stored.tool_name.startswith('run_'):
+            sha = stored.result['source_identity']['sha256']
+            if sha != stored.resolved_arguments.get('input_sha256', sha):
+                raise ValueError('Accepted native input digest changed.')
+        argument = descriptor['input_argument']
+        entry = _input_step(state, stored, planned, argument)
+        if not isinstance(entry.arguments.get(argument), (StepOutputRef, PriorOutputRef)):
+            break
+        accepted = _dependency(store, state, stored, entry, argument, registry)
+        if accepted[0].tool_name == 'inspect_scATAC':
+            break  # Inspection passes through the supplied file.
+    return count_path, cell_path
 
 
-def observation_choices(store, registry, run_id, step_id):
+def analysis_lineage(store, run_id, step_id, *, cell_axis=False, state=None):
+    """The recorded cell-analysis chain, shared by source and method readers."""
+    accepted = _accepted_step(store, run_id, step_id, state=state)
+    counts, cells = _lineages(store, accepted, counts=not cell_axis, cells=cell_axis)
+    return tuple((run.run_id, step, plan) for step, plan, run in (cells if cell_axis else counts))
+
+
+def observation_choices(store, registry, run_id, step_id, *, lineage=None):
     """Recorded observation operands along the exact accepted cell lineage."""
     from .structured_parameters import operation_arguments
     choices, seen = [], set()
-    for source_run, step, _ in analysis_lineage(store, run_id, step_id, cell_axis=True):
+    for source_run, step, _ in lineage or analysis_lineage(store, run_id, step_id, cell_axis=True):
         tool = registry.get(step.tool_name)
         arguments = operation_arguments(step)
         for name, spec in (*tool.required_arguments.items(), *tool.optional_arguments.items()):
@@ -125,7 +135,6 @@ def observation_input(store, registry, choice, *, axis):
 def accepted_parent_source(store, registry, source):
     """The exact input of a producer that declares a dataset lineage port."""
     from agent.orchestration.prior_outputs import source_port
-    from agent.orchestration.verification_authority import _accepted
 
     binding = source.binding
     producer = source_port(registry, binding.tool_name, binding.source_port)
@@ -133,15 +142,21 @@ def accepted_parent_source(store, registry, source):
         return None
     semantic = registry.get(binding.tool_name).semantic_planning
     port = next(p for p in semantic.consumer_ports if p.name == producer.lineage_from_port)
-    validate_binding(binding, store=store, registry=registry)
-    stored, authority, _, _ = _accepted(store, binding.run_id, binding.step_id, registry=registry)
+    (stored, _, _), authority = validated_output(binding, store=store, registry=registry)
     path = stored.resolved_arguments.get(port.members[0].field_name)
     return next((pin for pin in authority.record['historical_sources'] if pin['path'] == path), None)
 
 
-def original_source(store, run_id, step_id, *, cell_axis=False):
+def original_source(store, run_id, step_id, *, cell_axis=False, state=None):
     """Follow only exact accepted source identities."""
-    run_id, stored, _ = analysis_lineage(store, run_id, step_id,cell_axis=cell_axis)[-1]
+    accepted = _accepted_step(store, run_id, step_id, state=state)
+    counts, cells = _lineages(store, accepted, counts=not cell_axis, cells=cell_axis)
+    return _source(store, (cells if cell_axis else counts)[-1], cell_axis)
+
+
+def _source(store, accepted, cell_axis, registry=None):
+    from agent.orchestration.verification_authority import _step_authority
+    stored, planned, run = accepted
     if stored.tool_name in ('predict_cell_types','impute_accessibility','extract_cell_embeddings'):
         from agent.tools.analysis.cell_representation import OWNERS
         manifest, _ = OWNERS[stored.tool_name].load(stored.result['manifest_path'], stored.result['manifest_sha256'])
@@ -157,8 +172,7 @@ def original_source(store, run_id, step_id, *, cell_axis=False):
         return None
     descriptor = describe(stored.tool_name, stored.result)
     if descriptor and stored.tool_name.startswith('run_'):
-        from agent.orchestration.verification_authority import _accepted
-        _accepted(store, run_id, stored.step_id)
+        _step_authority(store, stored, planned, run, registry)
         if descriptor['preserves_cell_identity' if cell_axis else 'preserves_counts']:
             identity = stored.result['source_identity']
             if identity['sha256'] != stored.resolved_arguments.get('input_sha256', identity['sha256']):
@@ -166,8 +180,7 @@ def original_source(store, run_id, step_id, *, cell_axis=False):
             return dict(path=stored.resolved_arguments['input_path'], sha256=identity['sha256'])
         return result_file(stored.tool_name, stored.result)
     if stored.result.get('matrix_path') and stored.result.get('matrix_sha256'):
-        from agent.orchestration.verification_authority import _accepted
-        _accepted(store, run_id, stored.step_id)
+        _step_authority(store, stored, planned, run, registry)
         return dict(path=stored.result['matrix_path'], sha256=stored.result['matrix_sha256'])
     return None
 
@@ -294,20 +307,21 @@ def evaluation_plots(sessions, selected, views, confusion_input=None):
     return tuple(projections), before
 
 
-def handoff(store, run_id, step_id, *, include_inherited_coordinates=False, accepted=None):
+def handoff(store, run_id, step_id, *, include_inherited_coordinates=False, accepted=None, lineages=None, registry=None):
     """Transient accepted cell result, with produced slots and count ancestry.
 
     Each ancestor is an accepted execution. No fields are discovered to grant
     scientific capability, and no upstream algorithm or publication is replayed.
     """
-    from agent.orchestration.verification_authority import _accepted
-    stored, _, run = accepted or _accepted_step(store, run_id, step_id)
+    from agent.orchestration.verification_authority import _step_authority
+    accepted = accepted or _accepted_step(store, run_id, step_id)
+    stored, planned, run = accepted
     if stored.tool_name in EVALUATIONS:
         file = evaluation_layout(stored)
         if not file:
             return None
         if stored.tool_name != 'evaluate_cell_clustering':
-            _accepted(store, run_id, step_id, state=run)
+            _step_authority(store, stored, planned, run, registry)
         return dict(file=file, coordinates=None,
                     groups=None, source=None, path_field='layout_path' if stored.tool_name == 'evaluate_cell_clustering'
                     else 'manifest_path', preserves_counts=False, preserves_cell_identity=False)
@@ -315,18 +329,20 @@ def handoff(store, run_id, step_id, *, include_inherited_coordinates=False, acce
     if descriptor is None:
         return None
     if stored.tool_name.startswith('run_'):
-        _, authority, _, _ = _accepted(store, run_id, step_id, state=run)
+        _, authority, _, _ = _step_authority(store, stored, planned, run, registry)
         if authority.record['resources']['result_metadata'] != stored.result:
             raise ValueError('Accepted native result metadata changed.')
+    counts, cells = lineages or _lineages(store, accepted, registry=registry,
+        cells=include_inherited_coordinates or descriptor['coordinates'] is not None)
     grouping = None
-    for parent_run, parent, _ in analysis_lineage(store, run_id, step_id):
+    for parent, plan, state in counts:
         if unresolved_grouping(parent.tool_name, parent.result):
             break
         item = describe(parent.tool_name, parent.result)
         if item and item['grouping']:
-            if parent.tool_name.startswith('run_'):
-                _accepted(store, parent_run, parent.step_id)
-            grouping = dict(run_id=parent_run, step_id=parent.step_id,
+            if parent is not stored and parent.tool_name.startswith('run_'):
+                _step_authority(store, parent, plan, state, registry)
+            grouping = dict(run_id=state.run_id, step_id=parent.step_id,
                 accepted_step_sha256=accepted_step_digest(parent), field=item['grouping'],
                 **result_file(parent.tool_name, parent.result))
             break
@@ -335,21 +351,29 @@ def handoff(store, run_id, step_id, *, include_inherited_coordinates=False, acce
         from agent.tools.analysis.peak_h5ad import scientific_properties
         written = set(stored.result.get('result_slots', ()))
         file = result_file(stored.tool_name, stored.result)
-        for parent_run, parent, _ in analysis_lineage(store, run_id, step_id, cell_axis=True)[1:]:
+        for parent, plan, state in cells[1:]:
             parent_descriptor = describe(parent.tool_name, parent.result)
             slot = parent_descriptor.get('coordinates') if parent_descriptor else None
             if slot:
                 key = 'obsm.' + slot
                 if key not in written and scientific_properties(file['path'], (key,)).get(key):
-                    _accepted(store, parent_run, parent.step_id)
+                    _step_authority(store, parent, plan, state, registry)
                     descriptor = dict(descriptor, coordinates=slot,
                                       coordinate_method=parent_descriptor['coordinate_method'])
-                    coordinate_origin = dict(run_id=parent_run, step_id=parent.step_id)
+                    coordinate_origin = dict(run_id=state.run_id, step_id=parent.step_id)
                     break
             written.update(parent.result.get('result_slots', ()))
-    source = original_source(store, run_id, step_id)
+    source = _source(store, counts[-1], False, registry)
+    cell_source = None
+    if descriptor['coordinates']:
+        terminal = cells[-1][0]
+        view = describe(terminal.tool_name, terminal.result)
+        if counts[-1] is cells[-1] and view['preserves_counts'] == view['preserves_cell_identity']:
+            cell_source = source
+        else:
+            cell_source = _source(store, cells[-1], True, registry)
     return dict(**descriptor, file=result_file(stored.tool_name, stored.result), source=source, groups=grouping,
-        cell_source=original_source(store,run_id,step_id,cell_axis=True) if descriptor['coordinates'] else None,
+        cell_source=cell_source,
         **({'coordinate_origin': coordinate_origin} if coordinate_origin else {}))
 
 
@@ -381,7 +405,7 @@ def _files(sessions, run, step, output_key=None):
     elif result_file(step.tool_name, result) is not None:
         files['result'] = dict(**result_file(step.tool_name, result), role='computational_assignment')
     try:
-        original = original_source(sessions._application.run_store, run.run_id, step.step_id)
+        original = original_source(sessions._application.run_store, run.run_id, step.step_id, state=run)
     except (ValueError, OSError, KeyError):
         original = None  # Missing lineage limits association, not independent facts.
     if original is not None:
@@ -450,7 +474,7 @@ def _identity(sessions, run, step, file, files, *, associate):
         # Figure association follows the accepted cell axis through changes to X.
         # The overlay still validates the identities and order of every cell.
         try:
-            origin = original_source(sessions._application.run_store, run.run_id, step.step_id, cell_axis=True)
+            origin = original_source(sessions._application.run_store, run.run_id, step.step_id, cell_axis=True, state=run)
         except (ValueError, OSError, KeyError):
             origin = None
     return dict(artifact_sha256=file['sha256'], accepted_step_sha256=accepted_step_digest(step),

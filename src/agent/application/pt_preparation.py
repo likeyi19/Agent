@@ -61,9 +61,7 @@ def reference_choice(arguments, selected, answered, registry):
         if answer['handle'] == 'pt.remove':
             return
         independent = [f for i, f in enumerate(filters) if i not in proposal['excluded_predicates']]
-        if independent:
-            parent['filters'] = independent
-        else:
+        if not independent:
             arguments['input_path'] = parent['input_path']
         return source.step_id, independent, proposal['pt_exclusion']
     frame = observation_frame(observed, (condition, *(f['field'] for f in filters)))
@@ -89,24 +87,39 @@ def reference_choice(arguments, selected, answered, registry):
             exclusion_sha256=identity, excluded_predicates=excluded)), bindings=arguments)
 
 
-def apply_choice(analysis, changes):
-    """Apply only the confirmed change to an exclusive predicate producer."""
+def independently_needed(producer, operations, changes, products):
+    """Only the training edges being redirected stop consuming this population."""
+    return producer in products or any(producer in op.dependencies and op.step_id not in changes
+                                       for op in operations)
+
+
+def apply_choice(analysis, changes, products):
+    """Change the training reference without changing a separately requested population."""
+    if not changes:
+        return analysis
+    steps = {op.step_id: op for op in analysis.operations}
     for consumer, (producer, remaining) in changes.items():
-        step = next(op for op in analysis.operations if op.step_id == producer)
-        if any(producer in op.dependencies and op.step_id != consumer for op in analysis.operations):
-            raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED',
-                'Apply the shared population filters separately, then select the intended PT reference.')
+        parent, fit = steps[producer], steps[consumer]
+        keep = independently_needed(producer, steps.values(), {consumer}, products)
         if remaining:
-            analysis = replace(analysis, operations=tuple(
-                replace(op, arguments=dict(op.arguments, filters=remaining)) if op.step_id == producer else op
-                for op in analysis.operations))
+            if not keep:
+                steps[producer] = replace(parent, arguments=dict(parent.arguments, filters=remaining))
+            else:
+                # The requested subset and the training population have different cells.
+                key = consumer + '.reference'
+                while key in steps:
+                    key += '_'
+                arguments = {k: v for k, v in parent.arguments.items() if k not in ('criteria', 'selections')}
+                steps[key] = replace(parent, step_id=key, arguments=dict(arguments, filters=remaining))
+                source = replace(fit.arguments['input_path'], step_id=key)
+                steps[consumer] = replace(fit, arguments=dict(fit.arguments, input_path=source),
+                    dependencies=tuple(key if d == producer else d for d in fit.dependencies))
         else:
-            analysis = replace(analysis, operations=tuple(
-                replace(op, arguments=dict(op.arguments, input_path=step.arguments['input_path']),
-                        dependencies=tuple(dict.fromkeys(
-                            d for d in (*op.dependencies, *step.dependencies) if d != producer)))
-                if op.step_id == consumer else op for op in analysis.operations if op.step_id != producer))
-    return analysis
+            steps[consumer] = replace(fit, arguments=dict(fit.arguments, input_path=parent.arguments['input_path']),
+                dependencies=tuple(dict.fromkeys(d for d in (*fit.dependencies, *parent.dependencies) if d != producer)))
+            if not keep:
+                del steps[producer]
+    return replace(analysis, operations=tuple(steps.values()))
 
 
 def reference_binding(admitted, operations, changes, registry):

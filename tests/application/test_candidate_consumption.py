@@ -260,9 +260,9 @@ def test_real_execution_acceptance_installs_only_the_selected_upload_guard(sourc
     events = []
     validate = LocalResourceAdmission.validate_plan
     consume = LocalResourceAdmission.validate_group_consumer
-    def check_plan(self, submission, plan):
+    def check_plan(self, submission, plan, **kwargs):
         events.append('validate_plan')
-        result = validate(self, submission, plan)
+        result = validate(self, submission, plan, **kwargs)
         if variant == 'changed_before_consumption':
             Path(records[1].source_path).write_bytes(b'Changed after acceptance check')
         return result
@@ -280,27 +280,28 @@ def test_real_execution_acceptance_installs_only_the_selected_upload_guard(sourc
         events.append('reserved_and_verified_before_dispatch')
         raise StoppedBeforeScience()
     class StoppedBeforeScience(BaseException): pass
-    class Model:
-        def complete(self, *, prompt, response_schema):
-            assert 'output_selection_schema_version' in json.loads(prompt)
-            events.append('output_selection')
-            return json.dumps(dict(outputs=[dict(name='inspected cells', step_id='inspect', output_key='n_cells')]))
+    from agent.orchestration.active_context import ActivePlanningContext
+    from agent.orchestration.semantic_compiler import SemanticPlanCandidate, SemanticPlanStep, PlannedProduct
+    candidate = SemanticPlanCandidate((SemanticPlanStep('inspect', 'inspect_scATAC'),),
+        (PlannedProduct('inspect', 'n_cells', 'inspected cells'),))
+    context = ActivePlanningContext('session', None, 0, (), task=dict(product_uses=[]),
+                                    parameter_utterance=item.utterance)
     monkeypatch.setattr(LocalResourceAdmission, 'validate_plan', check_plan)
     monkeypatch.setattr(LocalResourceAdmission, 'validate_group_consumer', check_consumer)
     monkeypatch.setattr(_native_process, 'call', lambda *a, **k: pytest.fail('Native dispatch prohibited'))
     def run():
-        return dialogue_execution.execute(sessions, item, value, Model(), prepared_plan=prepared)
+        return dialogue_execution.execute(sessions, item, value, prepared=(prepared, context, candidate))
     if variant == 'selected':
         with pytest.raises(StoppedBeforeScience):
             result = run()
             pytest.fail(repr((result, events)))
-        assert events == ['output_selection', 'validate_plan', 'validate_group_consumer', 'reserved_and_verified_before_dispatch']
+        assert events == ['validate_plan', 'validate_group_consumer', 'reserved_and_verified_before_dispatch']
     else:
         result = run()
         assert result.status == 'failed' and not sessions.load('session').revisions
         if variant == 'wrong_consumer_path':
             assert result.error.code == 'MULTI_INPUT_SOURCE_MISMATCH'
-            assert events == ['output_selection', 'validate_plan'] and not sessions.load('session').turns
+            assert events == ['validate_plan'] and not sessions.load('session').turns
         else:
             assert 'validate_group_consumer' in events
             assert 'consumption_rejected:LOCAL_RESOURCE_INTEGRITY_INVALID' in events

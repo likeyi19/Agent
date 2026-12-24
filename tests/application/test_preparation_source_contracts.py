@@ -89,19 +89,20 @@ def accepted_annotation_context(tmp_path, monkeypatch):
         source_identity=dict(sha256=pin(original), declarations=facts))
     other_metadata = dict(matrix_path=str(other), matrix_sha256=pin(other),
         source_identity=dict(declarations=facts))
-    state = SimpleNamespace(lifecycle_status=SimpleNamespace(value='SUCCEEDED'))
+    state = SimpleNamespace(run_id='run', lifecycle_status=SimpleNamespace(value='SUCCEEDED'))
     rows = {}
     for step, metadata, parent in (
             ('quality', original_metadata, None), ('counts', counts_metadata, 'quality'),
             ('unrelated', other_metadata, None)):
         parent_ref = StepOutputRef(parent, 'matrix_path') if parent else '/external-input.h5ad'
         parent_path = str(original) if parent else parent_ref
-        stored = SimpleNamespace(tool_name='run_snapatac2', result=metadata,
-            resolved_arguments={'input_path': parent_path}, verification=SimpleNamespace(artifact_authority=True))
+        stored = SimpleNamespace(step_id=step, tool_name='run_snapatac2', result=metadata,
+            resolved_arguments={'input_path': parent_path}, verification=SimpleNamespace(artifact_authority=dict(
+                files=[dict(path=metadata['matrix_path'], sha256=metadata['matrix_sha256'])])))
         planned = SimpleNamespace(arguments={'input_path': parent_ref}, depends_on=() if parent is None else (parent,))
         rows[step] = (stored, planned, state)
 
-    def accepted_step(store, run_id, step_id):
+    def accepted_step(store, run_id, step_id, *, state=None):
         assert run_id == 'run'
         return rows[step_id]
 
@@ -288,9 +289,9 @@ class Model:
                 source=dict(kind='step_port',step='inspect',source_port='dataset') if self.inspect else dict(kind='input',input='input_path')
                 steps=[dict(step_id='annotation',tool='annotate_scATAC_cell_types',control_dependencies=[],sources=[dict(target='source',source=source)])]
                 if self.inspect:steps.insert(0,dict(step_id='inspect',tool='inspect_scATAC',sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))],control_dependencies=[]))
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps)))
-        if 'output_selection_schema_version' in value:
-            return json.dumps(dict(outputs=[dict(name='result',step_id='method' if self.finite else 'annotation',output_key='matrix_path' if self.finite else 'hierarchy_path')]))
+            product = dict(name='result', step_id='method' if self.finite else 'annotation',
+                           product='dataset' if self.finite else 'hierarchy', use=[])
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,products=[product],retain=[])))
         raise AssertionError(list(value))
 
 

@@ -32,12 +32,12 @@ class CompletionModel(ScriptedModel):
             'output_selection_schema_version', 'dialogue_schema_version')
                       if key in payload), 'unknown')
         self.phases.append(phase)
-        if phase == 'output_selection_schema_version':
-            self.calls.append(payload)
-            return json.dumps(dict(outputs=[dict(name='cells', step_id='inspect', output_key='n_cells'),
-                dict(name='features', step_id='inspect', output_key='n_features'),
-                dict(name='sparse', step_id='inspect', output_key='x_is_sparse'),
-                dict(name='source_file', step_id='inspect', output_key='input_path')]))
+        if phase == 'semantic_prompt_version':
+            plan = json.loads(super().complete(prompt=prompt, response_schema=response_schema))
+            step, = plan['decision']['steps']
+            plan['decision']['products'] = [dict(name=label,step_id=step['step_id'],product=key,use=[])
+                for label,key in [('cells','n_cells'),('features','n_features'),('sparse','x_is_sparse'),('source_file','dataset')]]
+            return json.dumps(plan)
         if phase == 'dialogue_schema_version':
             assert payload['focus'] == 'completion'
             assert all(t['completion_role'] == 'created_by_this_run' for t in payload['evidence']['targets'])
@@ -97,7 +97,11 @@ def test_completion_reuses_r5_and_never_revokes_scientific_success(tmp_path, fai
         assert all(c['source']['revision_id'] == view.revision_id for c in scientific['citations'])
     else:
         assert scientific is None and view.response.error is not None
-        assert view.response.error.code in view.response.text
+        if failure == 'provider':
+            assert view.response.error.code == 'PROVIDER_FAILURE'
+            assert view.response.text and 'Private provider failure' not in view.response.text
+        else:
+            assert view.response.error.code in view.response.text
     assert calls == ['inspect_scATAC']
     assert models[0].phases.count('dialogue_schema_version') == 1
     before = files(facade._application)
@@ -159,7 +163,7 @@ def test_simple_completion_groups_aliases_and_exposes_exact_fields(tmp_path):
     facade, source, calls, models = service(tmp_path, explain=False)
     view = submit(facade, source)
     assert view.response.scientific['availability']=='generated' and 'two cells' in view.response.text
-    assert len(models[0].phases) == 4 and calls == ['inspect_scATAC']
+    assert models[0].phases == ['turn_schema_version','semantic_prompt_version','dialogue_schema_version'] and calls == ['inspect_scATAC']
     revision = facade.revision('session', view.revision_id)
     assert len(revision.outputs) == 4 and len(revision.result_groups) == 1
     group = revision.result_groups[0]
@@ -742,3 +746,95 @@ def test_generic_figure_delivery_recognizes_existing_native_inventory(tmp_path,m
     assert 'requested visualization is available in the result view' in (view.response.text + ' '.join((view.response.scientific or {}).get('limitations', ())))
     assert 'has not been produced' not in view.response.text
     assert calls==['inspect_scATAC']
+
+
+@pytest.mark.parametrize('train, infer, finish, last_field', [
+    ('train_cell_type_classifier', 'predict_cell_types', 'evaluate_cell_predictions', 'manifest_path'),
+    ('train_rdi_model', 'infer_reference_embeddings', 'map_query_data', 'analysis_path'),
+])
+def test_distinct_products_follow_data_edges_instead_of_step_order(train, infer, finish, last_field):
+    from agent.application.dialogue_execution import planned_outputs
+    from agent.orchestration.registry import scientific_products
+    from agent.orchestration.semantic_compiler import PlannedProduct, SemanticPlanCandidate, SemanticPlanStep
+    from agent.orchestration import build_default_tool_registry
+    from agent.schemas import AgentPlan, PlanStep, StepOutputRef
+
+    model = PlanStep('train', train, {})
+    prediction = PlanStep('infer', infer, dict(trained_model_path=StepOutputRef('train', 'manifest_path'),
+        trained_model_sha256=StepOutputRef('train', 'manifest_sha256')), ('train',))
+    operand = 'reference_path' if finish == 'map_query_data' else 'input_path'
+    final = PlanStep('finish', finish, {operand: StepOutputRef('infer', 'analysis_path')}, ('infer',))
+    plan = AgentPlan('p', 'r', 'fixture', (final, model, prediction))
+    registry = build_default_tool_registry()
+    fields = {op.step_id: scientific_products(registry.get(op.tool_name), op.arguments) for op in plan.steps}
+    assert not any(key.endswith('_sha256') for outputs in fields.values() for key in outputs.values())
+    assert prediction.arguments['trained_model_path'].step_id == model.step_id
+    assert final.arguments[operand].step_id == prediction.step_id
+    products = []
+    for op in (model, prediction, final):
+        delivery = registry.get(op.tool_name).scientific_delivery
+        key, label = delivery.complete_output or (last_field, 'Evaluation')
+        port, = [name for name, value in fields[op.step_id].items() if value == key]
+        products.append(PlannedProduct(op.step_id, port, label))
+    candidate = SemanticPlanCandidate(tuple(SemanticPlanStep(op.step_id,op.tool_name)
+                                           for op in plan.steps), tuple(products))
+    selections, retained = planned_outputs(candidate, dict(product_uses=[]), plan, registry, None)
+    assert [(s.step_id, s.output_key) for s in selections] == [
+        ('train','model_path'), ('infer','analysis_path'), ('finish',last_field)]
+    assert not retained
+
+
+def test_intermediate_matrix_requires_an_explicit_retention_choice():
+    from agent.application.dialogue_execution import planned_outputs
+    from agent.orchestration.registry import scientific_products
+    from agent.orchestration.semantic_compiler import PlannedProduct, SemanticPlanCandidate, SemanticPlanStep
+    from agent.orchestration import build_default_tool_registry
+    from agent.orchestration.executor import retain_plan_outputs
+    from agent.schemas import AgentPlan, PlanStep, StepOutputRef
+
+    graph = PlanStep('graph', 'run_scanpy', dict(function_name='pp.neighbors'))
+    layout = PlanStep('layout', 'run_scanpy', dict(function_name='tl.umap',
+        input_path=StepOutputRef('graph', 'matrix_path')), ('graph',))
+    plan = AgentPlan('p', 'r', 'fixture', (graph, layout))
+    registry = build_default_tool_registry()
+    assert layout.arguments['input_path'].step_id == graph.step_id
+    assert all(scientific_products(registry.get(op.tool_name), op.arguments)['dataset'] == 'matrix_path'
+               for op in plan.steps)
+    steps = tuple(SemanticPlanStep(op.step_id, op.tool_name) for op in plan.steps)
+    for include_graph in (False, True):
+        products = [PlannedProduct(layout.step_id, 'dataset', 'UMAP', ('visualization_coordinates',))]
+        if include_graph:
+            products.append(PlannedProduct(graph.step_id, 'dataset', 'Neighbors'))
+        selected, _ = planned_outputs(SemanticPlanCandidate(steps, tuple(products)),
+            dict(product_uses=['visualization_coordinates']), plan, registry, None)
+        actual = retain_plan_outputs(plan, selected)
+        assert bool(actual.steps[0].materialize) == include_graph
+        assert actual.steps[1].materialize
+
+
+def test_prepared_product_availability_and_named_base_retention():
+    from types import SimpleNamespace
+    from agent.application.dialogue_execution import planned_outputs
+    from agent.orchestration import build_default_tool_registry
+    from agent.orchestration.semantic_compiler import PlannedProduct, SemanticPlanCandidate, SemanticPlanStep
+    from agent.schemas import AgentPlan, PlanStep
+
+    registry = build_default_tool_registry()
+    original = SemanticPlanStep('original', 'run_snapatac2')
+    remaining = SemanticPlanStep('remaining', 'run_snapatac2')
+    roles = ('visualization_labels', 'comparison_result')
+    products = (PlannedProduct(original.step_id, 'fragments', 'Fragments'),
+                PlannedProduct(remaining.step_id, 'dataset', 'Counts', roles))
+    reference = SimpleNamespace(name='Reference')
+    candidate = SemanticPlanCandidate((original, remaining), products, (reference.name,))
+    base = SimpleNamespace(outputs=(reference,))
+    def resolve(function):
+        step = PlanStep(remaining.step_id, remaining.tool_name, dict(function_name=function))
+        return planned_outputs(candidate, dict(product_uses=roles), AgentPlan('p', 'r', 'fixture', (step,)),
+                               registry, base)
+
+    (result,), retained = resolve('pp.import_fragments')
+    assert (result.step_id, result.output_key, result.use) == (remaining.step_id, 'matrix_path', roles)
+    assert retained == (reference,)
+    with pytest.raises(ValueError, match='cannot supply the requested product'):
+        resolve('pp.make_fragment_file')

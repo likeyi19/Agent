@@ -1,7 +1,6 @@
 """Small interaction adapter above the existing Planner, sessions and executor."""
 from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
-import re
 import logging
 
 from agent.schemas.orchestration import _serialize
@@ -11,7 +10,7 @@ from .session_state import Interaction, SessionConflictError, digest
 from .turn_context import snapshot, public_context
 from .preparation_state import captured_owner as captured_source_owner
 from agent.orchestration.planning_diagnostics import log_operation_event
-from .turn_decisions import (Execute, ExecuteCandidate, Navigate, Clarify, Answer, ParameterAnswer, RequestRoles, RoleAnswer, RequestResources, ResourceAnswer, IntentError, DeclarationGroundingError, interpret, clauses,
+from .turn_decisions import (Execute, ExecuteCandidate, ContinueTask, Navigate, Clarify, Answer, ParameterAnswer, RequestRoles, RoleAnswer, RequestResources, ResourceAnswer, IntentError, DeclarationGroundingError, interpret,
                              resolve_relation)
 
 logger = logging.getLogger(__name__)
@@ -174,38 +173,14 @@ def _outcome(sessions, interaction, answerer=None):
     return TurnOutcome(admitted.get('kind', 'pending'), interaction.status)
 
 
-NAVIGATION = re.compile(r'(?:use|go back to|switch back to|switch to) (?:the )?(?:parent|previous|earlier|previously active) version|go back one version|(?:use|switch back to) the version i was using before', re.I)
-
-
 def admit(sessions, interaction, decision):
-    captured = _serialize(interaction.snapshot)
-    parts = clauses(interaction.utterance)
-    rid = resolve_relation(decision.relation, captured, interaction.utterance)
-    if not parts or not all(NAVIGATION.fullmatch(p) for p in parts):
-        raise IntentError('unsupported_intent')
-    return dict(kind='navigate', revision_id=rid)
+    return dict(kind='navigate', revision_id=resolve_relation(decision.relation, interaction.snapshot))
 
 
-class _AdmittedPlanner:
-    """Delegate unchanged planning/recovery, then check effects before execution."""
-    def __init__(self, delegate, accept, prepare=lambda plan: plan):
-        self.delegate, self.accept, self.prepare = delegate, accept, prepare
-
-    def plan(self, request, registry):
-        plan = self.prepare(self.delegate.plan(request, registry))
-        return self.accept(request, plan) or plan
-
-    def __getattr__(self, name):
-        if name not in ('plan_with_recovery', 'plan_with_diagnostics'): raise AttributeError(name)
-        method = getattr(self.delegate, name)  # Preserve absence for legacy planners.
-        def delegated(request, registry, **kwargs):
-            result = method(request, registry, **kwargs)
-            plan = self.prepare(result.attempt.plan if name == 'plan_with_recovery' else result.plan)
-            plan = self.accept(request, plan) or plan
-            if name == 'plan_with_recovery':
-                return replace(result, attempt=replace(result.attempt, plan=plan))
-            return replace(result, plan=plan)
-        return delegated
+def _execute_prepared(sessions, interaction, admitted, prepared):
+    from .dialogue_execution import execute
+    state = _update(sessions, interaction.turn_id, admitted=admitted, status='admitted')
+    return execute(sessions, interaction, admitted, prepared=prepared, state=state)
 
 
 def _prepare_research(sessions, interaction, admitted, *, record=None, intake_needs=None, intake_owner=None):
@@ -214,12 +189,17 @@ def _prepare_research(sessions, interaction, admitted, *, record=None, intake_ne
     from .interactive_schemas import ClientError
     recoverable = record is not None and record['candidate_id'] is not None and (
         record['answers'] or record.get('authorization') or record.get('resume'))
-    if recoverable:
-        # The answer ledger precedes compilation. Admission stays immutable
-        # once published with its preparation outcome.
-        _update(sessions, interaction.turn_id, preparation=record)
+    # Corrections can supersede a declaration without adding a scalar answer.
+    # Publish the continuation once, including the head check, before compilation.
+    if (record is not None and record['candidate_origin'] is not None
+            and not record.get('amendment', {}).get('replan')):
+        # A changed objective must acquire its new candidate before publication.
+        state = _update(sessions, interaction.turn_id, preparation=record)
+    else:
+        state = sessions.load(sessions_id(sessions))
     try:
-        admitted, pending, error, plan = prepare(sessions, interaction, admitted, record=record, intake_needs=intake_needs, intake_owner=intake_owner)
+        admitted, pending, error, prepared = prepare(sessions, state, interaction, admitted,
+            record=record, intake_needs=intake_needs, intake_owner=intake_owner)
     except SessionConflictError:
         raise
     except Exception as exc:
@@ -238,10 +218,13 @@ def _prepare_research(sessions, interaction, admitted, *, record=None, intake_ne
         _update(sessions, interaction.turn_id, admitted=admitted, status='failed')
         return admitted, None, TurnOutcome('execute', 'failed', text=error.message, error=error)
     result = admitted.get('preparation_result', {})
-    if plan is not None:
+    if prepared is not None:
         from .cluster_refinement import defer_bound_pairing
-        admitted, plan = defer_bound_pairing(admitted, plan)
-        return admitted, plan, None
+        plan, context, candidate = prepared
+        followup, plan = defer_bound_pairing(context.task, plan)
+        if followup:
+            admitted = dict(admitted, cluster_followup=followup)
+        return admitted, (plan, context, candidate), None
     if result.get('status') == 'NEEDS_INPUT':
         _update(sessions, interaction.turn_id, admitted=admitted, prerequisite=pending, status='clarification')
         names = tuple(r['step_id'] + '.' + r['argument'] for r in result['requirements'])
@@ -296,12 +279,12 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
             if current != state:
                 raise SessionConflictError('Retry context changed.')
             return replace(current, interactions=(*current.interactions[:-1], interaction))
-        sessions._store._update(session_id, restart, retry_turn_id=turn_id)
+        captured_state = sessions._store._update(session_id, restart, retry_turn_id=turn_id)
         state = replace(state, interactions=state.interactions[:-1])
         if existing.admitted:
             return _retry_admitted(sessions, interaction, existing, answerer)
         from .responses import conversation_language
-        return _respond_captured(sessions, state, interaction, _serialize(existing.snapshot),
+        return _respond_captured(sessions, state, captured_state, interaction, _serialize(existing.snapshot),
             submission, execution_inputs, input_sets, reference_resources, interpreter, answerer,
             conversation_language(state.interactions))
     if existing is not None:
@@ -333,13 +316,12 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
         input_sets = tuple(input_sets) + discover(reference_resources, session_id)
     sessions._input_sets = input_sets
     try:
-        tool_names = {}
-        captured = snapshot(sessions, state, tool_names=tool_names)
+        captured = snapshot(sessions, state)
         captured['scientific_focus'] = _serialize(state.scientific_focus)
         if (submission or {}).get('profile_id'):
             captured['retry_context_sha256'] = retry_context(submission, input_sets)
         from .scientific_dialogue import capture as dialogue_capture
-        captured['dialogue'] = dialogue_capture(sessions, state, captured, predecessor_turn_id, tool_names=tool_names,
+        captured['dialogue'] = dialogue_capture(sessions, state, captured, predecessor_turn_id,
             selected_results=(submission or {}).get('selected_results', ()))
         captured['dialogue']['prerequisite_capture_version'] = 2
         if (submission or {}).get('resume_task_id'):
@@ -403,29 +385,20 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
                 or current.scientific_focus != state.scientific_focus):
             raise SessionConflictError('Interaction capture raced with another turn.')
         return replace(current, interactions=current.interactions+(interaction,))
-    sessions._store._update(session_id, capture)
-    return _respond_captured(sessions, state, interaction, captured, submission, execution_inputs,
+    captured_state = sessions._store._update(session_id, capture)
+    return _respond_captured(sessions, state, captured_state, interaction, captured, submission, execution_inputs,
         input_sets, reference_resources, interpreter, answerer, inherited_language)
 
 
 def _retry_admitted(sessions, interaction, previous, model):
     """Reuse the exact admitted task and, when present, its candidate and answers."""
     admitted = _serialize(previous.admitted)
-    sid = sessions_id(sessions)
     if admitted.get('operation') == 'plan':
-        from .dialogue_execution import execute
-        if interaction.preparation and admitted.get('preparation_result', {}).get('status') == 'READY':
-            # Output selection can fail in durable planning before reservation.
-            # Keep that failed Run intact and recompile the same candidate.
-            admitted['request_id'] = 'turn-' + digest(dict(session=sid, turn=interaction.turn_id,
-                                                        attempt=len(interaction.failed_attempts)))
-            admitted.pop('preparation_result')
         admitted, plan, outcome = _prepare_research(sessions, interaction, admitted,
                                                    record=previous.preparation)
         if outcome is not None:
             return outcome
-        _update(sessions, interaction.turn_id, admitted=admitted, status='admitted')
-        return execute(sessions, interaction, admitted, model, prepared_plan=plan)
+        return _execute_prepared(sessions, interaction, admitted, plan)
     _update(sessions, interaction.turn_id, admitted=admitted, status='admitted',
             prerequisite=previous.prerequisite)
     return _answer_admitted(sessions, interaction, admitted, model)
@@ -443,7 +416,7 @@ def _answer_admitted(sessions, interaction, admitted, model):
     return result
 
 
-def _respond_captured(sessions, state, interaction, captured, submission, execution_inputs,
+def _respond_captured(sessions, state, captured_state, interaction, captured, submission, execution_inputs,
                       input_sets, reference_resources, interpreter, answerer, inherited_language):
     session_id, generation = state.session_id, state.generation
     turn_id, utterance = interaction.turn_id, interaction.utterance
@@ -452,29 +425,26 @@ def _respond_captured(sessions, state, interaction, captured, submission, execut
         return cluster_refinement.confirm(sessions, interaction, state)
     if (submission or {}).get('resume_task_id'):
         from .scientific_preparation import resume
-        return resume(sessions, interaction, submission['resume_task_id'], interpreter)
+        return resume(sessions, interaction, submission['resume_task_id'])
     try:
         from .visualization_selection import typed_answer as select_coloring
         selected_plot = select_coloring(sessions, interaction, state, answerer)
         if selected_plot is not None:
             return selected_plot
         from .scientific_preparation import typed_answer
-        scalar_admitted = typed_answer(sessions, interaction)
-        interaction = next(i for i in sessions.load(session_id).interactions if i.turn_id == turn_id)
-        if scalar_admitted is not None:
+        scalar_admitted = typed_answer(sessions, interaction, captured_state)
+        if scalar_admitted is not None and not utterance.strip():
             admitted, answer_record, needs, owner = scalar_admitted
             if admitted.get('native_failure'):
                 from .dialogue_execution import execute as execute_request
                 from .preparation_state import question
                 admitted=dict(admitted,preparation_result=question(answer_record,interaction,(),status='READY'))
                 _update(sessions,turn_id,preparation=answer_record,admitted=admitted,status='admitted')
-                return execute_request(sessions,interaction,admitted,interpreter)
-            admitted, prepared_plan, outcome = _prepare_research(sessions, interaction, admitted, record=answer_record, intake_needs=needs, intake_owner=owner)
+                return execute_request(sessions,interaction,admitted)
+            admitted, prepared, outcome = _prepare_research(sessions, interaction, admitted, record=answer_record, intake_needs=needs, intake_owner=owner)
             if outcome is not None:
                 return outcome
-            _update(sessions, turn_id, admitted=admitted, status='admitted')
-            from .dialogue_execution import execute as execute_request
-            return execute_request(sessions, interaction, admitted, interpreter, prepared_plan=prepared_plan)
+            return _execute_prepared(sessions, interaction, admitted, prepared)
     except Exception as exc:
         log_operation_event(logger, 'turn.boundary_failed', context=(session_id, turn_id),
                             stage='exact_preparation', error=exc)
@@ -486,17 +456,17 @@ def _respond_captured(sessions, state, interaction, captured, submission, execut
         try:
             admitted = prepare_result_edit(sessions, interaction)
             _update(sessions, turn_id, admitted=admitted, status='admitted')
-            return execute_request(sessions, interaction, admitted, interpreter)
+            return execute_request(sessions, interaction, admitted)
         except ParameterEditUnavailable as exc:
             _update(sessions, turn_id, status='failed')
             return TurnOutcome('execute', 'failed', text=str(exc))
-    prepared_plan = None
+    prepared = None
     decision = None
     diagnostic_context = (session_id, turn_id)
     diagnostic_stage = 'preparation'
     try:
         visible = public_context(captured)
-        context, _ = sessions.planning_context_for_interaction(session_id, turn_id, integrity=False)
+        context, _ = sessions.planning_context_for_interaction(session_id, turn_id, integrity=False, state=captured_state)
         from .scientific_dialogue import public as dialogue_public
         visible['dialogue'] = dialogue_public(captured, state, sessions._application.registry,
                                               sessions=sessions, utterance=utterance,
@@ -571,10 +541,20 @@ def _respond_captured(sessions, state, interaction, captured, submission, execut
         from .annotation_groups import public_choices
         visible['dialogue']['annotation_group_results'] = public_choices(sessions, interaction)
         if 'preparation' in captured:
-            from .preparation_state import intake_context, choices as preparation_choices
+            from .preparation_state import intake_context
             _, pending_task = intake_context(interaction, state.interactions)
-            visible['dialogue']['pending_preparation'] = dict(task_id=pending_task.preparation['task_id'],
-                choices=[_serialize(c) for c in preparation_choices(pending_task)])
+            from .scientific_preparation import pending_plan
+            from .dialogue_execution import effective_origin, retention_choices
+            origin = effective_origin(pending_task, state.interactions)
+            from .structured_parameters import pending_requirements
+            pending_public.update(objective=origin.utterance,
+                requirements=pending_requirements(pending_task, state.interactions),
+                retainable=retention_choices(interaction, context) if context else [],
+                **{k:_serialize(origin.admitted[k]) for k in ('delivery','comparison','visualization')
+                   if k in origin.admitted},
+                **pending_plan(pending_task, state.interactions, sessions._application.registry, context))
+            if scalar_admitted is not None:
+                pending_public['selected'] = _serialize(submission['clarification_choice'])
         if context is not None and context.items:
             visible['dialogue']['planning_context'] = list(context.public_items())
         settings = (submission or {}).get('parameter_overrides', ())
@@ -594,13 +574,10 @@ def _respond_captured(sessions, state, interaction, captured, submission, execut
                 'The researcher selected these exact accepted results through the interface. '
                 'Their identities are already resolved. Use them for the current task; do not guess another result.')
         diagnostic_stage = 'interpretation'
-        scoped_admitted = None
         from .resource_continuation import selected_answer
         from .guidance_selection import selected_candidate
         correction = pending_public and pending_public.get('correction')
-        if scoped_admitted is not None:
-            decision = Execute(scoped_admitted['tool'])
-        elif not correction:
+        if scalar_admitted is None and not correction:
             decision = selected_candidate(interaction) or selected_answer(interaction, state.interactions)
         if decision is None:
             from .structured_parameters import resolve_sources
@@ -616,7 +593,10 @@ def _respond_captured(sessions, state, interaction, captured, submission, execut
             if not isinstance(decision, (answer_kind[pending_public['handle']], Clarify)):
                 raise IntentError('invalid_prerequisite')
         from .structured_parameters import merge_decision
-        if scoped_admitted is None:
+        if scalar_admitted is not None:
+            if not isinstance(decision, ContinueTask):
+                raise IntentError('invalid_prerequisite')
+        else:
             decision = merge_decision(decision, interaction, sessions._application.registry)
         if chosen_groups:
             if isinstance(decision, (Execute, RequestRoles, RequestResources)):
@@ -636,7 +616,7 @@ def _respond_captured(sessions, state, interaction, captured, submission, execut
         if isinstance(decision, RequestResources) or isinstance(decision, RequestRoles) and decision.required_roles:
             raise IntentError('invalid_decision')
         if interaction.base_revision_id is None:
-            if not (isinstance(decision, (ExecuteCandidate, Clarify, ParameterAnswer, RequestRoles, RoleAnswer, RequestResources, ResourceAnswer))
+            if not (isinstance(decision, (ExecuteCandidate, ContinueTask, Clarify, ParameterAnswer, RequestRoles, RoleAnswer, RequestResources, ResourceAnswer))
                     or isinstance(decision, Execute)
                     or isinstance(decision, Answer) and (decision.intent == 'guidance'
                         or decision.scientific.target.output.startswith('source.'))):
@@ -661,58 +641,55 @@ def _respond_captured(sessions, state, interaction, captured, submission, execut
                                    for model in visible['dialogue'].get('sequence_models', ()))
                 decision = Clarify(decision.reason, conditions)
             return _terminal(sessions, interaction, decision)
-        if scoped_admitted is not None:
-            admitted = scoped_admitted
-        elif isinstance(decision, RequestResources):
-            from .resource_continuation import request
-            admitted = request(sessions, interaction, decision, input_sets)
-            return _prepare_research(sessions, interaction, admitted)[2]
-        elif isinstance(decision, ResourceAnswer):
-            from .scientific_preparation import interpreted_resource
-            admitted, answer_record = interpreted_resource(sessions, interaction, decision)
-            admitted, prepared_plan, outcome = _prepare_research(sessions, interaction, admitted, record=answer_record)
+        if isinstance(decision, ContinueTask) or (
+                isinstance(decision, (RoleAnswer, ResourceAnswer, ParameterAnswer)) and 'preparation' in captured):
+            from . import scientific_preparation as science
+            needs, owner = (), None
+            if isinstance(decision, ContinueTask):
+                if scalar_admitted is not None:
+                    admitted, record, needs, owner = scalar_admitted
+                elif decision.amendment and pending_public and pending_public.get('operations'):
+                    from . import preparation_state as records
+                    records.validate_exact_submission(state.interactions, interaction, pending_task)
+                    record = records.record_answers(pending_task, interaction, {}, provenance='interpreted_parameter')
+                    admitted = records.continued_admission(state.interactions, record,
+                        'turn-' + digest(dict(session=session_id, turn=turn_id)))
+                else:
+                    raise IntentError('invalid_prerequisite')
+            elif isinstance(decision, RoleAnswer):
+                if captured_source_owner(interaction, state.interactions) in {'fastq','bam','fragments','annotation'}:
+                    admitted, record, needs, owner = science.interpreted_source(sessions, interaction, decision)
+                else:
+                    admitted, record = science.interpreted_roles(sessions, interaction, decision)
+            elif isinstance(decision, ResourceAnswer):
+                admitted, record = science.interpreted_resource(sessions, interaction, decision)
+            else:
+                admitted, record = science.interpreted_parameters(sessions, interaction, decision)
+            if decision.amendment is not None:
+                record = science.amend_task(state, interaction, record, decision.amendment, pending_public)
+                if decision.amendment['withdraw']:
+                    from .structured_parameters import withdraw_requirements
+                    withdraw_requirements(admitted, pending_task, state.interactions, decision.amendment['withdraw'])
+            admitted, prepared, outcome = _prepare_research(sessions, interaction, admitted,
+                record=record, intake_needs=needs, intake_owner=owner)
             if outcome is not None:
                 return outcome
-            _update(sessions, turn_id, admitted=admitted, status='admitted')
-            from .dialogue_execution import execute as execute_request
-            return execute_request(sessions, interaction, admitted, interpreter, prepared_plan=prepared_plan)
-        elif isinstance(decision, (RequestRoles, RoleAnswer)) and (
-                decision.fastq is not None or decision.bam is not None or decision.fragments is not None or decision.annotation is not None or isinstance(decision, RoleAnswer) and captured_source_owner(interaction, state.interactions) in {'fastq', 'bam', 'fragments', 'annotation'}):
-            from .scientific_preparation import source_admission, interpreted_source
-            if isinstance(decision, RoleAnswer):
-                admitted, answer_record, needs, owner = interpreted_source(sessions, interaction, decision)
-            else:
+            return _execute_prepared(sessions, interaction, admitted, prepared)
+        elif isinstance(decision, RequestRoles):
+            if any((decision.fastq, decision.bam, decision.fragments, decision.annotation)):
+                from .scientific_preparation import source_admission
                 admitted, needs = source_admission(sessions, interaction, decision)
                 owner = next(field for field in ('fastq','bam','fragments','annotation') if field in admitted)
-                answer_record = None
-            admitted, prepared_plan, outcome = _prepare_research(sessions, interaction, admitted,
-                record=answer_record, intake_needs=needs, intake_owner=owner)
-            if outcome is not None:
-                return outcome
-            _update(sessions, turn_id, admitted=admitted, status='admitted')
-            from .dialogue_execution import execute as execute_request
-            return execute_request(sessions, interaction, admitted, interpreter, prepared_plan=prepared_plan)
-        elif isinstance(decision, RequestRoles):
+                admitted, prepared, outcome = _prepare_research(sessions, interaction, admitted,
+                    intake_needs=needs, intake_owner=owner)
+                if outcome is not None:
+                    return outcome
+                return _execute_prepared(sessions, interaction, admitted, prepared)
             from .dialogue_execution import admit_role_request
             admitted = admit_role_request(sessions, interaction, decision)
             return _prepare_research(sessions, interaction, admitted)[2]
-        elif isinstance(decision, RoleAnswer):
-            if 'preparation' in captured:
-                from .scientific_preparation import interpreted_roles
-                admitted, answer_record = interpreted_roles(sessions, interaction, decision)
-                admitted, prepared_plan, outcome = _prepare_research(sessions, interaction, admitted, record=answer_record)
-                if outcome is not None:
-                    return outcome
-                _update(sessions, turn_id, admitted=admitted, status='admitted')
-                from .dialogue_execution import execute as execute_request
-                return execute_request(sessions, interaction, admitted, interpreter, prepared_plan=prepared_plan)
+        elif isinstance(decision, (RoleAnswer, ResourceAnswer)):
             raise IntentError('invalid_prerequisite')
-        elif isinstance(decision, ParameterAnswer) and 'preparation' in captured:
-            from .scientific_preparation import interpreted_parameters
-            admitted, answer_record = interpreted_parameters(sessions, interaction, decision)
-            admitted, prepared_plan, outcome = _prepare_research(sessions, interaction, admitted, record=answer_record)
-            if outcome is not None:
-                return outcome
         elif isinstance(decision, ParameterAnswer):
             from .dialogue_execution import admit_parameters
             admitted = admit_parameters(sessions, interaction, decision, execution_inputs=execution_inputs)
@@ -737,7 +714,7 @@ def _respond_captured(sessions, state, interaction, captured, submission, execut
             if decision.target == 'annotate_scATAC_cell_types':
                 from .annotation_preparation import admit as admit_annotation
                 admitted, needs = admit_annotation(sessions, interaction, decision, input_sets)
-                admitted, prepared_plan, outcome = _prepare_research(sessions, interaction, admitted,
+                admitted, prepared, outcome = _prepare_research(sessions, interaction, admitted,
                     intake_needs=needs, intake_owner='annotation')
                 if outcome is not None:
                     return outcome
@@ -749,15 +726,15 @@ def _respond_captured(sessions, state, interaction, captured, submission, execut
         else:
             admitted = admit(sessions, interaction, decision)
         if admitted.get('tool') == 'merge_clusters':
-            _update(sessions, turn_id, admitted=admitted, status='admitted')
-            return cluster_refinement.review(sessions, session_id, turn_id, None, answerer)
-        if admitted.get('kind') == 'execute' and admitted.get('operation') == 'plan' and 'native_failure' not in admitted and prepared_plan is None:
+            state = _update(sessions, turn_id, admitted=admitted, status='admitted')
+            return cluster_refinement.review(sessions, state, replace(interaction, admitted=admitted), None, answerer)
+        if admitted.get('kind') == 'execute' and admitted.get('operation') == 'plan' and 'native_failure' not in admitted and prepared is None:
             try:
-                admitted, prepared_plan, preparation_outcome = _prepare_research(sessions, interaction, admitted)
+                admitted, prepared, preparation_outcome = _prepare_research(sessions, interaction, admitted)
             except Exception:
-                # Retain exact admitted intent when context validation or
-                # candidate acquisition fails before a preparation observation.
-                _update(sessions, turn_id, admitted=admitted)
+                # A guidance selection is admitted only after its subjects qualify.
+                if not isinstance(decision, ExecuteCandidate):
+                    _update(sessions, turn_id, admitted=admitted)
                 raise
             if preparation_outcome is not None:
                 return preparation_outcome
@@ -799,12 +776,10 @@ def _respond_captured(sessions, state, interaction, captured, submission, execut
             except (ValueError, TypeError, KeyError):
                 pass  # An unsafe or unsupported objective stays an ordinary clarification.
             else:
-                admitted, prepared_plan, outcome = _prepare_research(sessions, interaction, admitted)
+                admitted, prepared, outcome = _prepare_research(sessions, interaction, admitted)
                 if outcome is not None:
                     return outcome
-                _update(sessions, turn_id, admitted=admitted, status='admitted')
-                from .dialogue_execution import execute as execute_request
-                return execute_request(sessions, interaction, admitted, interpreter, prepared_plan=prepared_plan)
+                return _execute_prepared(sessions, interaction, admitted, prepared)
         if (reason in {'invalid_decision', 'invalid_reference', 'invalid_prerequisite',
                        'unsupported_intent', 'unavailable_context'}
                 and getattr(exc, 'diagnostic_reason', None) != 'incompatible_scientific_reference'):
@@ -825,7 +800,7 @@ def _respond_captured(sessions, state, interaction, captured, submission, execut
     if isinstance(decision, Answer) and decision.intent == 'guidance' and captured.get('prerequisite'):
         changes['prerequisite'] = {k: _serialize(v) for k, v in captured['prerequisite'].items()
                                    if k != 'predecessor_turn_id'}
-    _update(sessions, turn_id, **changes)
+    state = _update(sessions, turn_id, **changes)
     try:
         if isinstance(decision, Answer):
             return _answer_admitted(sessions, interaction, admitted, answerer)
@@ -835,7 +810,7 @@ def _respond_captured(sessions, state, interaction, captured, submission, execut
             return TurnOutcome('navigate', 'activated')
         if admitted.get('operation') == 'plan':
             from .dialogue_execution import execute as execute_request
-            return execute_request(sessions, interaction, admitted, interpreter, prepared_plan=prepared_plan)
+            return execute_request(sessions, interaction, admitted, prepared=prepared, state=state)
         raise IntentError('unsupported_intent')
     except Exception:
         _update(sessions, turn_id, status='failed')

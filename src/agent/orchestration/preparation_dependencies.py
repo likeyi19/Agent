@@ -78,3 +78,10 @@ def operation_dependencies(step_id, operations):
         seen.add(current)
         pending.extend(producers(by_id[current].arguments))
     return sorted(seen)
+
+
+def requirement_sources(steps, operations, registry):
+    """Give all questions on one operation the same data ancestry."""
+    return {step: dict(source_dependencies=tuple(operation_sources(step, operations, registry)),
+                       source_steps=tuple(operation_dependencies(step, operations)))
+            for step in set(steps)}

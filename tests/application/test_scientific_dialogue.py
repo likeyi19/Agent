@@ -30,8 +30,6 @@ class Model:
         if 'turn_schema_version' in value:
             choice = self.decision(value) if callable(self.decision) else self.decision
             return json.dumps(dict(turn_schema_version=1, decision=choice))
-        if 'output_selection_schema_version' in value:
-            return json.dumps(dict(outputs=[dict(name='inspection',step_id='inspect',output_key='n_cells')]))
         assert value['dialogue_schema_version'] == 4
         if self.started: self.started.set()
         if self.release: assert self.release.wait(10)
@@ -248,8 +246,11 @@ def test_new_science_routes_to_existing_planner_and_executor(app, tmp_path):
             value=json.loads(prompt)
             if 'semantic_prompt_version' in value:
                 self.calls.append(value)
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[dict(
-                    step_id='inspect',tool='inspect_scATAC',sources=[],control_dependencies=[])])))
+                assert 'n_cells' in value['products']['inspect_scATAC']['choices']
+                step = dict(step_id='inspect', tool='inspect_scATAC', sources=[], control_dependencies=[])
+                product = dict(name='inspection', step_id=step['step_id'], product='n_cells', use=[])
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step],
+                    products=[product], retain=[])))
             return super().complete(prompt=prompt,response_schema=response_schema)
     model = ScientificModel(dict(kind='execute_plan',target='inspect_scATAC'))
     class Planner(LLMPlanner):

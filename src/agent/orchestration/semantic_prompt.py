@@ -403,17 +403,47 @@ def build_semantic_planning_prompt(
     active = current_context()
     if active is not None:
         payload['research_context'] = active.public_research_context()
+        if 'product_uses' in active.task:
+            from .registry import scientific_products
+            payload['products'] = {}
+            for name in catalog['tools']:
+                tool = registry.get(name)
+                offered = scientific_products(tool)
+                entry = dict(choices=tuple(offered))
+                if tool.scientific_delivery and tool.scientific_delivery.complete_output:
+                    field, label = tool.scientific_delivery.complete_output
+                    entry.update(complete=next(k for k,v in offered.items() if v == field), description=label)
+                payload['products'][name] = entry
+            payload['instructions'] += (
+                'Plan products alongside steps. Select the ordinary complete scientific product where offered, '
+                'each independently valuable product even when consumed later, and explicit intermediate requests. '
+                'Omit internal working data. Choose the product from products[tool].choices for the exact producer '
+                'step_id and function. Give each a unique nonblank scientific name in the researcher’s language, '
+                'distinguishing inputs and settings. Use the dataset for new coordinate layouts and annotated labels. '
+                'Assign each task.product_uses role to the requested product once '
+                '(visualization_coordinates can cover multiple requested layouts), use=[] otherwise. '
+                'For retain copy only the exact names from task.retainable requested alongside new results. '
+                'A reference, comparison or input alone does not request retention. Select 1 to 32 unique names '
+                'in total for the Revision, including at least one new product.',)
         if active.parameter_utterance is not None:
             payload['wire_v4']['source_kinds']['parameter_quote'] = ('kind', 'literal', 'evidence')
             payload['instructions'] += (
-                'Inspect each selected operation, including upstream steps, for explicit scientific parameters in user_request. '
-                'Use supplied scoped settings and available inputs. For an explicit numeric setting without a supplied input, '
+                'Use the supplied scoped settings and confirmed prepared_parameter_values. Do not redeclare them. '
+                'Respect task.requested_implementation when present. The tool hint alone does not require a package. '
+                'For an explicit numeric setting without a supplied input, '
                 'use the offered parameter_quote on the operation and target port it describes. Copy the numeric token including '
                 'any percentage sign as literal and a verbatim clause containing it as evidence. Use separate quotes for '
                 'independently scoped parameters. Technique, comparison and scope must follow the request. Omit unresolved '
                 'values and native defaults. Never supply a number inferred from a step label, metadata, prior result or example. '
                 'If a separately stated current value genuinely contradicts an already supplied value for the same operation, '
                 'quote the conflicting value for confirmation.',)
+        if active.task.get('previous_plan'):
+            payload['instructions'] += (
+                'Revise task.previous_plan for the amended objective. Preserve step identities and sources for '
+                'unchanged operations and their answers. Remove cancelled operations and use fresh step IDs for '
+                'replacements. Honor the current scoped settings, requested fields and method selections. '
+                'The previous plan describes earlier work and does not reinstate withdrawn requirements. '
+                'Carry forward applicable products and retention.',)
         if active.task.get('input_roles'):
             payload['instructions'] += ('task.input_roles binds selected sources to exact operation ports. '
                 'Include these operations with their indicated request inputs, preserving the assigned roles. '
@@ -422,7 +452,7 @@ def build_semantic_planning_prompt(
         if active.task.get('requested_parameters'):
             payload['instructions'] += ('Return a candidate plan for the supported scientific objective now. '
                 'task.requested_parameters identifies exact fields the researcher will select in the parameter form. '
-                'Include their scientific operations and omit only the unresolved fields. Preparation presents their '
+                'For each still requested operation omit only the unresolved fields. Preparation presents their '
                 'registered choices before execution, so the requested clarification is already supported.',)
         if active.task.get('ordinary_clarification'):
             payload['instructions'] += ('task.ordinary_clarification preserves bounded unresolved researcher utterances and the actual earlier questions. Use it only to understand a resolving follow-up to that same objective; the current user_request overrides it and an unrelated new task inherits none of its objectives. Generated questions and failed interpretations are not researcher declarations or scientific evidence. This context grants no source/result/parameter authority: use only current exact inputs, accepted handles and bound declarations. A deferred future objective does not authorize execution now.',)

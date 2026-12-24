@@ -13,8 +13,9 @@ import hashlib
 import json
 from pathlib import Path
 from typing import Mapping, TypeAlias
+from types import MappingProxyType
 from enum import Enum
-from agent.schemas.orchestration import freeze_json_mapping, _serialize, _freeze_plan_arguments
+from agent.schemas.orchestration import _serialize, _freeze_plan_arguments
 
 from agent.schemas import AgentPlan, AgentRequest, PlanStep, StepOutputRef
 from agent.schemas.prior_output import PriorOutputBinding
@@ -25,7 +26,6 @@ from .registry import (
     SemanticProducerPortSpec,
     ToolRegistry,
     UnknownToolError,
-    build_default_tool_registry,
     _semantic_result_fits_argument as _result_types_fit_argument,
 )
 
@@ -175,10 +175,27 @@ class SemanticPlanStep:
 
 
 @dataclass(frozen=True)
+class PlannedProduct:
+    """Scientific result of a named operation, independent of its storage."""
+    step_id: str
+    product: str
+    name: str
+    use: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        _nonempty(self.step_id, 'step_id')
+        _nonempty(self.product, 'product')
+        _nonempty(self.name, 'name')
+        _unique_strings(self.use, 'use')
+
+
+@dataclass(frozen=True)
 class SemanticPlanCandidate:
     """Provider-independent semantic DAG selected by a planner."""
 
     steps: tuple[SemanticPlanStep, ...]
+    products: tuple[PlannedProduct, ...] = ()
+    retain: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.steps, tuple):
@@ -190,9 +207,16 @@ class SemanticPlanCandidate:
         step_ids = tuple(step.step_id for step in self.steps)
         if len(set(step_ids)) != len(step_ids):
             raise ValueError("Semantic plan step IDs must be unique.")
+        if any(p.step_id not in step_ids for p in self.products):
+            raise ValueError('Product has no producer in this plan.')
+        titles = tuple(p.name for p in self.products) + self.retain
+        _unique_strings(titles, 'result names')
+        if len(titles) > 32:
+            raise ValueError('Too many selections for one Revision.')
 
 
 class AnalysisDisposition(str, Enum):
+    RESOLVED = 'RESOLVED'  # Symbolic operands only, pending owner preparation.
     COMPLETE = 'COMPLETE'  # Compiler completeness, never application READY.
     NEEDS_INPUT = 'NEEDS_INPUT'
     INVALID = 'INVALID'
@@ -247,6 +271,7 @@ class CandidateAnalysis:
     requirements: tuple[ScientificRequirement, ...] = ()
     blocked_checks: tuple[tuple[str, tuple[str, ...]], ...] = ()
     error: SemanticPlanCompileError | None = None
+    blocked_lineages: tuple = ()
 
     @property
     def candidate_id(self):
@@ -261,13 +286,16 @@ def candidate_record(candidate):
         if isinstance(source, SemanticContextSource):
             fields.pop('binding' if source.binding is None else 'handle')
         return dict(kind=type(source).__name__, **fields)
-    return dict(version=1, steps=[dict(step_id=step.step_id, tool_name=step.tool_name,
+    record = dict(version=1, steps=[dict(step_id=step.step_id, tool_name=step.tool_name,
         sources=[source_record(source) for source in step.sources],
         control_dependencies=list(step.control_dependencies)) for step in candidate.steps])
+    if candidate.products:
+        record.update(products=[asdict(p) for p in candidate.products], retain=list(candidate.retain))
+    return record
 
 
 def candidate_from_record(record):
-    if set(record) != {'version', 'steps'} or type(record['version']) is not int or record['version'] != 1:
+    if set(record) not in ({'version', 'steps'}, {'version','steps','products','retain'}) or type(record['version']) is not int or record['version'] != 1:
         raise ValueError('Unsupported semantic candidate record.')
     if any(set(row) != {'step_id','tool_name','sources','control_dependencies'} for row in record['steps']):
         raise ValueError('Invalid canonical candidate step.')
@@ -280,7 +308,9 @@ def candidate_from_record(record):
         return kinds[source['kind']](**fields)
     return SemanticPlanCandidate(tuple(SemanticPlanStep(row['step_id'], row['tool_name'],
         tuple(read_source(source) for source in row['sources']),
-        tuple(row['control_dependencies'])) for row in record['steps']))
+        tuple(row['control_dependencies'])) for row in record['steps']),
+        tuple(PlannedProduct(**dict(p, use=tuple(p['use']))) for p in record.get('products', ())),
+        tuple(record.get('retain', ())))
 
 
 def candidate_identity(candidate):
@@ -776,7 +806,6 @@ def _analyze_candidate(
     *,
     planner_name: str = "semantic-compiler-contract",
     bindings: Mapping[str, Mapping[str, object]] | None = None,
-    prepare_inputs=None,
     resolve_ports=None,
 ) -> CandidateAnalysis:
     """The shared source, graph, operand and requirement passes."""
@@ -1199,7 +1228,7 @@ def _analyze_candidate(
                 raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Selected sources name conflicting native functions.')
             arguments.setdefault('function_name', next(iter(functions)))
 
-    from .native_parameters import bind_structured_parameters, quoted_parameters, required_thresholds
+    from .native_parameters import bind_structured_parameters, quoted_parameters
     parameter_questions = {}
     try:
         selected = {step.step_id: (step.tool_name, states[step.step_id].arguments) for step in candidate.steps}
@@ -1381,7 +1410,6 @@ def _analyze_candidate(
         )
 
     requirements = []
-    blocked_checks = []
     candidate_id = candidate_identity(canonical_candidate)
     # Supplied values and function output availability are independently checkable
     # even if another operation has absent scalars or owner-managed inputs.
@@ -1412,7 +1440,9 @@ def _analyze_candidate(
     # Semantic types identify objects; scientific owners describe their contents.
     # This pass is pure even for future outputs and precedes all materialization.
     from .scientific_inputs import OperationPreparationContext, ScientificDiagnostic, validate_input_properties
-    selected={step.step_id:(step.tool_name,dict(states[step.step_id].arguments)) for step in candidate.steps}
+    sources = {step.step_id: (step.tool_name, MappingProxyType(states[step.step_id].arguments))
+               for step in candidate.steps}
+    selected = MappingProxyType(sources)
     for step in candidate.steps:
         tool=registry.get(step.tool_name)
         scientific_context=OperationPreparationContext(tool,step.step_id,registry,selected,{}, {},[],None,None,{},observe_existing=False)
@@ -1420,43 +1450,9 @@ def _analyze_candidate(
             validate_input_properties(states[step.step_id].arguments,scientific_context)
         except ScientificDiagnostic as exc:
             raise SemanticPlanCompileError(exc.code,str(exc),diagnostic_fields=dict(step_id=step.step_id,tool_name=tool.name)) from exc
-    for step in _semantic_order(candidate):
+    for step in ordered:
         tool = registry.get(step.tool_name)
         state = states[step.step_id]
-        application_inputs = tool.application_inputs
-        if prepare_inputs is not None and not deferred_preparation:
-            # An owner may fill absent settings from a selected, verified parent.
-            # Existing explicit settings retain the ordinary conflict checks.
-            selection = tool.selected_scientific_contract(state.arguments).selection
-            application_inputs = application_inputs.union(
-                key for key in selection.get('inherited_parameters', ()) if key not in state.arguments)
-            prepared = prepare_inputs(tool, dict(state.arguments),
-                {selected.step_id: (selected.tool_name, dict(states[selected.step_id].arguments))
-                 for selected in candidate.steps}, step_id=step.step_id)
-            changed = {key for key in set(state.arguments) | set(prepared)
-                       if (key in state.arguments) != (key in prepared) or state.arguments.get(key) != prepared.get(key)}
-            observation_inputs = {name for name in changed if name not in state.arguments
-                                  and (spec := (tool.required_arguments.get(name)
-                                                or tool.optional_arguments.get(name))) is not None
-                                  and spec.planning is not None and spec.planning.observation_source is not None}
-            if not changed <= application_inputs | observation_inputs:
-                raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Preparation changed a non-owned scientific operand.')
-            for name in changed:
-                value = prepared.get(name)
-                if not isinstance(value, StepOutputRef):
-                    continue
-                producer = semantic_steps.get(value.step_id)
-                channels = [ch for ch in contract.step_output_channels if producer is not None
-                    and ch.producer_tool_name == producer.tool_name and ch.consumer_tool_name == step.tool_name
-                    and any(m.argument_name == name and m.output_key == value.output_key for m in ch.members)]
-                if not channels:
-                    raise SemanticPlanCompileError('WRONG_SOURCE_PORT', 'Materialized dependency has no authoritative source channel.')
-                catalog = registry.get(producer.tool_name).native_functions
-                producer_args = states[producer.step_id].arguments
-                if catalog and catalog.output_available and producer_args.get('function_name') is not None:
-                    if not catalog.output_available(producer_args, value.output_key):
-                        raise SemanticPlanCompileError('WRONG_SOURCE_PORT', 'Materialized dependency cannot be published by this function.')
-            state.arguments = prepared
         if tool.native_functions is not None:
             # Check conflicts with explicit kwargs after request binding,
             # independent of source order.
@@ -1472,35 +1468,6 @@ def _analyze_candidate(
                 if name in kwargs and kwargs[name] != value:
                     _raise_compile('EXPLICIT_PARAMETER_CONFLICT',
                         'A registered native choice conflicts with supplied native kwargs.')
-        from .scientific_inputs import missing_contract_ports
-        missing = sorted(set(tool.required_arguments).difference(state.arguments)
-                         | set(missing_contract_ports(tool, state.arguments)))
-        for name in missing:
-            argument = tool.required_arguments.get(name, tool.optional_arguments.get(name))
-            port = next((p.name for p in tool.semantic_planning.consumer_ports
-                         if any(m.field_name == name for m in p.members)), name) if tool.semantic_planning else name
-            kind = ('application' if name in application_inputs or name == 'output_dir' else
-                    'scalar' if argument and argument.planning and argument.planning.scientific_parameter else 'external_input')
-            requirements.append(ScientificRequirement(candidate_id, step.step_id, step.tool_name,
-                state.arguments.get('function_name'), port, name, kind,
-                choices=tuple(argument.choices) if argument else ()))
-        try:
-            registry.validate_arguments(step.tool_name, state.arguments, require_complete=False)
-        except ValueError as exc:
-            raise SemanticPlanCompileError('INVALID_COMPILED_ARGUMENTS',
-                f'Compiled arguments are invalid for {step.tool_name!r}.',
-                diagnostic_fields={'step_id': step.step_id, 'tool_name': step.tool_name}) from exc
-        from .native_parameters import missing_clustering_parameters
-        for condition in missing_clustering_parameters(tool, state.arguments):
-            requirements.append(ScientificRequirement(candidate_id, step.step_id, step.tool_name,
-                condition['native_function'], condition['argument'], condition['argument'], 'scalar', member=condition['member']))
-        try:
-            missing_thresholds = required_thresholds(tool, state.arguments)
-        except ScientificDiagnostic as exc:
-            raise SemanticPlanCompileError(exc.code, str(exc),
-                diagnostic_fields=dict(step_id=step.step_id, tool_name=step.tool_name)) from exc
-        for name in missing_thresholds:
-            parameter_questions.setdefault((step.step_id, name, None), ())
         for (consumer, name, member), choices in parameter_questions.items():
             if consumer == step.step_id:
                 requirement = ScientificRequirement(candidate_id, step.step_id, step.tool_name,
@@ -1508,9 +1475,6 @@ def _analyze_candidate(
                     choices=tuple(choices))
                 if not any(row.requirement_id == requirement.requirement_id for row in requirements):
                     requirements.append(requirement)
-        step_requirements = tuple(r.requirement_id for r in requirements if r.step_id == step.step_id)
-        if step_requirements:
-            blocked_checks.append((step.step_id + ':complete_arguments', step_requirements))
     if deferred_preparation:
         from .native_parameters import kwarg_scope_id, parameter_matches
         for index, row in enumerate(settings):
@@ -1525,35 +1489,147 @@ def _analyze_candidate(
                 requirements.append(ScientificRequirement(candidate_id, scope, row['tool'],
                     row.get('native_function'), row['argument'], row['argument'], 'scope', member=member,
                     choices=tuple(step.step_id for step in matches)))
-    for consumer, target, producer, port in blocked_lineages:
+    operations = tuple(AnalyzedOperation(step.step_id, step.tool_name, states[step.step_id].arguments,
+        tuple(dict.fromkeys((*states[step.step_id].dependencies, *step.control_dependencies,
+            *(v.step_id for v in states[step.step_id].arguments.values() if isinstance(v, StepOutputRef))))))
+        for step in ordered)
+    return CandidateAnalysis(canonical_candidate, AnalysisDisposition.RESOLVED,
+        operations, tuple(requirements), blocked_lineages=tuple(blocked_lineages))
+
+
+def prepare_analysis(analysis, registry, prepare_inputs=None, contract=None):
+    """Finish already resolved operations in dependency order, without rebinding the DAG."""
+    if analysis.error:
+        return analysis
+    try:
+        return _prepare_operations(analysis, registry, prepare_inputs, contract)
+    except SemanticPlanCompileError as exc:
+        return CandidateAnalysis(analysis.candidate, AnalysisDisposition.INVALID, error=exc)
+
+
+def _prepare_operations(analysis, registry, prepare_inputs, contract):
+    from .native_parameters import missing_clustering_parameters, required_thresholds
+    from .scientific_inputs import ScientificDiagnostic, missing_contract_ports
+    from agent.schemas import PriorOutputRef
+
+    candidate_id = analysis.candidate_id
+    requirements = [replace(r, candidate_id=candidate_id) for r in analysis.requirements]
+    if any(r.kind == 'scope' for r in requirements):
+        prepare_inputs = None
+    operations = {op.step_id: op for op in analysis.operations}
+    sources = {key: (op.tool_name, op.arguments) for key, op in operations.items()}
+    selected = MappingProxyType(sources)
+    for step in analysis.operations:
+        tool = registry.get(step.tool_name)
+        application_inputs = tool.application_inputs
+        arguments = {k: v if isinstance(v, (StepOutputRef, PriorOutputRef)) else _serialize(v)
+                     for k, v in step.arguments.items()}
+        if prepare_inputs is not None:
+            # An owner may fill absent settings from a selected, verified parent.
+            # Existing explicit settings retain the ordinary conflict checks.
+            selection = tool.selected_scientific_contract(arguments).selection
+            application_inputs = application_inputs.union(
+                key for key in selection.get('inherited_parameters', ()) if key not in arguments)
+            prepared = prepare_inputs(tool, dict(arguments), selected, step_id=step.step_id)
+            changed = {key for key in set(arguments) | set(prepared)
+                       if (key in arguments) != (key in prepared) or arguments.get(key) != prepared.get(key)}
+            observation_inputs = {name for name in changed if name not in arguments
+                                  and (spec := (tool.required_arguments.get(name)
+                                                or tool.optional_arguments.get(name))) is not None
+                                  and spec.planning is not None and spec.planning.observation_source is not None}
+            if not changed <= application_inputs | observation_inputs:
+                raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Preparation changed a non-owned scientific operand.')
+            for name in changed:
+                value = prepared.get(name)
+                if not isinstance(value, StepOutputRef):
+                    continue
+                producer = operations.get(value.step_id)
+                if contract is None:
+                    contract = build_semantic_compiler_contract(registry)
+                channels = [ch for ch in contract.step_output_channels if producer is not None
+                    and ch.producer_tool_name == producer.tool_name and ch.consumer_tool_name == step.tool_name
+                    and any(m.argument_name == name and m.output_key == value.output_key for m in ch.members)]
+                if not channels:
+                    raise SemanticPlanCompileError('WRONG_SOURCE_PORT', 'Materialized dependency has no authoritative source channel.')
+                catalog = registry.get(producer.tool_name).native_functions
+                producer_args = operations[producer.step_id].arguments
+                if catalog and catalog.output_available and producer_args.get('function_name') is not None:
+                    if not catalog.output_available(producer_args, value.output_key):
+                        raise SemanticPlanCompileError('WRONG_SOURCE_PORT', 'Materialized dependency cannot be published by this function.')
+            arguments = prepared
+            sources[step.step_id] = (step.tool_name, MappingProxyType(prepared))
+            extra = (v.step_id for v in prepared.values() if isinstance(v, StepOutputRef))
+            operations[step.step_id] = replace(step, arguments=prepared,
+                dependencies=tuple(dict.fromkeys((*step.dependencies, *extra))))
+            if changed:
+                try:
+                    registry.validate_arguments(step.tool_name, prepared, require_complete=False)
+                except ValueError as exc:
+                    raise SemanticPlanCompileError('INVALID_COMPILED_ARGUMENTS',
+                        f'Compiled arguments are invalid for {step.tool_name!r}.',
+                        diagnostic_fields={'step_id': step.step_id, 'tool_name': step.tool_name}) from exc
+        missing = sorted(set(tool.required_arguments).difference(arguments)
+                         | set(missing_contract_ports(tool, arguments)))
+        for name in missing:
+            argument = tool.required_arguments.get(name, tool.optional_arguments.get(name))
+            port = next((p.name for p in tool.semantic_planning.consumer_ports
+                         if any(m.field_name == name for m in p.members)), name) if tool.semantic_planning else name
+            kind = ('application' if name in application_inputs or name == 'output_dir' else
+                    'scalar' if argument and argument.planning and argument.planning.scientific_parameter else 'external_input')
+            requirements.append(ScientificRequirement(candidate_id, step.step_id, step.tool_name,
+                arguments.get('function_name'), port, name, kind,
+                choices=tuple(argument.choices) if argument else ()))
+        for condition in missing_clustering_parameters(tool, arguments):
+            requirements.append(ScientificRequirement(candidate_id, step.step_id, step.tool_name,
+                condition['native_function'], condition['argument'], condition['argument'], 'scalar', member=condition['member']))
+        try:
+            missing_thresholds = required_thresholds(tool, arguments)
+        except ScientificDiagnostic as exc:
+            raise SemanticPlanCompileError(exc.code, str(exc),
+                diagnostic_fields=dict(step_id=step.step_id, tool_name=step.tool_name)) from exc
+        for name in missing_thresholds:
+            requirements.append(ScientificRequirement(candidate_id, step.step_id, step.tool_name,
+                arguments.get('function_name'), name, name, 'scalar'))
+    operations = tuple(operations.values())
+    if prepare_inputs is not None:
+        _semantic_order(SemanticPlanCandidate(tuple(SemanticPlanStep(op.step_id, op.tool_name,
+            control_dependencies=op.dependencies) for op in operations)))
+    unique = {}
+    for requirement in requirements:
+        unique.setdefault(requirement.requirement_id, requirement)
+    requirements = tuple(unique.values())
+    blocked_checks = []
+    for step in operations:
+        missing = tuple(r.requirement_id for r in requirements if r.step_id == step.step_id)
+        if missing:
+            blocked_checks.append((step.step_id + ':complete_arguments', missing))
+    for consumer, target, producer, port in analysis.blocked_lineages:
         dependencies = tuple(r.requirement_id for r in requirements if r.step_id == producer and r.port == port)
         if not dependencies:
             raise SemanticPlanCompileError('BROKEN_BRANCH_LINEAGE', 'Required source lineage is unavailable.')
         blocked_checks.append((consumer + ':lineage:' + target, dependencies))
-    operations = tuple(AnalyzedOperation(step.step_id, step.tool_name, states[step.step_id].arguments,
-        tuple(dict.fromkeys((*states[step.step_id].dependencies, *step.control_dependencies,
-            *(v.step_id for v in states[step.step_id].arguments.values() if isinstance(v, StepOutputRef))))))
-        for step in candidate.steps)
-    # Preparation hooks may add exact dependencies. Check these without making a plan.
-    _semantic_order(SemanticPlanCandidate(tuple(SemanticPlanStep(op.step_id, op.tool_name,
-        control_dependencies=op.dependencies) for op in operations)))
-    from .preparation_dependencies import operation_sources, operation_dependencies
-    requirements = [replace(r,
-        source_dependencies=tuple(operation_sources(r.step_id, operations, registry)),
-        source_steps=tuple(operation_dependencies(r.step_id, operations)))
-        for r in requirements]
-    return CandidateAnalysis(canonical_candidate, AnalysisDisposition.NEEDS_INPUT if requirements else AnalysisDisposition.COMPLETE,
-        operations, tuple(requirements), tuple(blocked_checks))
+    return CandidateAnalysis(analysis.candidate, AnalysisDisposition.NEEDS_INPUT if requirements else AnalysisDisposition.COMPLETE,
+        operations, requirements, tuple(blocked_checks))
+
+
+def resolve_candidate(request, candidate, registry, contract=None, *, bindings=None, resolve_ports=None):
+    """Resolve the proposed graph, leaving owner preparation to the caller."""
+    try:
+        return _analyze_candidate(request, candidate, registry,
+            contract or build_semantic_compiler_contract(registry), bindings=bindings, resolve_ports=resolve_ports)
+    except SemanticPlanCompileError as exc:
+        return CandidateAnalysis(candidate, AnalysisDisposition.INVALID, error=exc)
 
 
 def analyze_candidate(request, candidate, registry, contract=None, *, bindings=None, prepare_inputs=None, resolve_ports=None):
     """Analyze a candidate without ever constructing an executable AgentPlan."""
-    try:
-        return _analyze_candidate(request, candidate, registry,
-            contract or build_semantic_compiler_contract(registry), bindings=bindings, prepare_inputs=prepare_inputs,
-            resolve_ports=resolve_ports)
-    except SemanticPlanCompileError as exc:
-        return CandidateAnalysis(candidate, AnalysisDisposition.INVALID, error=exc)
+    analysis = resolve_candidate(request, candidate, registry, contract, bindings=bindings, resolve_ports=resolve_ports)
+    result = prepare_analysis(analysis, registry, prepare_inputs, contract)
+    if not result.requirements:
+        return result
+    from .preparation_dependencies import requirement_sources
+    scopes = requirement_sources((r.step_id for r in result.requirements), result.operations, registry)
+    return replace(result, requirements=tuple(replace(r, **scopes[r.step_id]) for r in result.requirements))
 
 
 def compile_semantic_plan(request, candidate, registry, contract, *,
@@ -1570,6 +1646,8 @@ def compile_semantic_plan(request, candidate, registry, contract, *,
 def compile_analysis(request, analysis, registry, *, planner_name='semantic-compiler-contract'):
     if analysis.error is not None:
         raise analysis.error
+    if analysis.disposition is AnalysisDisposition.RESOLVED:
+        raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Scientific preparation has not completed.')
     if analysis.disposition is not AnalysisDisposition.COMPLETE:
         first = analysis.requirements[0]
         missing = [r.argument for r in analysis.requirements if r.step_id == first.step_id]

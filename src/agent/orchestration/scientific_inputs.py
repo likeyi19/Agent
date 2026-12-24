@@ -4,6 +4,23 @@ from dataclasses import dataclass, field
 from typing import Callable, Mapping
 
 
+def _unsafe_fact_field(field):
+    return field == 'path' or field.endswith('_path') or field in {
+        'workspace_root', 'authority_payload', 'api_key', 'credentials',
+        'provider_endpoint', 'base_url', 'provider_prompt',
+    }
+
+
+def _unsafe_fact_value(value):
+    """Omit a whole unsafe field; never rewrite or reinterpret scientific values."""
+    if isinstance(value, Mapping):
+        return any(_unsafe_fact_field(k) or _unsafe_fact_value(child) for k, child in value.items())
+    if isinstance(value, (tuple, list)):
+        return any(_unsafe_fact_value(child) for child in value)
+    return isinstance(value, str) and (value.startswith(('/', '~/', 'file://'))
+        or len(value) > 2 and value[0].isalpha() and value[1:3] in (':\\', ':/'))
+
+
 def population_dependent(name):
     """Native prerequisites whose meaning depends on the fitted cell population."""
     return name.startswith(('graph.', 'graph_slot.', 'obsp.')) or name == 'uns.paga'
@@ -108,6 +125,12 @@ class OperationPreparationContext:
         properties.update(contract.outputs.get(port.name, {}))
         return properties
 
+    def source_facts(self, source):
+        if source == self.admitted.get('primary_source'):
+            return self.admitted.get('primary_facts', {})
+        view = self.admitted.get('scientific_context')
+        return {} if view is None else view.source_facts(source, self.selected)
+
     def coordinate_context(self, source, *, observe=True, reference_roles=(), report_conflicts=False):
         """Use the task's exact source scope and the selected producer's declarations."""
         from agent.schemas import PriorOutputRef, StepOutputRef
@@ -140,8 +163,7 @@ class OperationPreparationContext:
             accepted = accepted_scientific_context(source, self.registry, store=store,
                                                    reference_roles=reference_roles)
         inherited = accepted.get('coordinates', {})
-        session_context = self.admitted.get('scientific_context')
-        known = {} if session_context is None else session_context.source_facts(source, self.selected)
+        known = self.source_facts(source)
         scoped = known | self.admitted.get('source_coordinates', {})
         values = inherited | scoped | planned
         species_claims.extend(row['species'] for row in (scoped, inherited) if row.get('species') is not None)

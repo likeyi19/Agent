@@ -86,16 +86,6 @@ class ScriptedModel:
                           'inspect_scATAC': 'processed_inspection'}[self.target]
             return json.dumps(dict(selection_schema_version=1,
                 decision=dict(kind='select', capability_ids=[capability])))
-        if 'output_selection_schema_version' in data:
-            if self.output_callback is not None:
-                self.output_callback()
-            outputs = ([dict(name='matrix', step_id='adopt', output_key='manifest_path'),
-                        dict(name='matrix_h5ad', step_id='adopt', output_key='matrix_path')]
-                       if self.target == ADOPT else
-                       [dict(name='fragments', step_id='import', output_key='manifest_path')]
-                       if self.target == IMPORT_FRAGMENTS else
-                       [dict(name='inspection', step_id='inspect', output_key='n_cells')])
-            return json.dumps(dict(outputs=outputs))
         if self.target == ADOPT:
             sources = [dict(target=target, source=dict(kind='input', input=key))
                        for target, key in (
@@ -115,7 +105,13 @@ class ScriptedModel:
             step = dict(step_id='import', tool=IMPORT_FRAGMENTS, sources=sources, control_dependencies=[])
         else:
             step = dict(step_id='inspect', tool='inspect_scATAC', sources=[], control_dependencies=[])
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step])))
+        if self.output_callback is not None:
+            self.output_callback()
+        results = {ADOPT: [('matrix','matrix'),('matrix_h5ad','dataset')],
+                   IMPORT_FRAGMENTS: [('fragments','fragments')], 'inspect_scATAC': [('inspection','n_cells')]}
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step], retain=[],
+            products=[dict(name=label, step_id=step['step_id'], product=port, use=[])
+                      for label,port in results[self.target]])))
 
 
 def service_for(tmp_path, *, target=ADOPT, output_callback=None, registry=None,
@@ -352,9 +348,8 @@ def test_inspection_source_drift_cannot_activate_or_recover_revision(local_sourc
     assert service.submit_turn('analysis', 'inspect', utterance,
         expected_generation=0, registered_input=binding) == view
     assert calls == ['inspect_scATAC'] and len(models) == 1
-    assert [next(k for k in ('turn_schema_version','semantic_prompt_version','output_selection_schema_version')
-        if k in prompt) for prompt in models[0].calls]==[
-            'turn_schema_version','semantic_prompt_version','output_selection_schema_version']
+    assert any('semantic_prompt_version' in prompt for prompt in models[0].calls)
+    assert not any('output_selection_schema_version' in prompt for prompt in models[0].calls)
 
 
 def interrupted_inspection_service(source, tmp_path, monkeypatch):
@@ -672,7 +667,7 @@ print(json.dumps(retry.to_dict()))
     assert json.loads(child.stdout) == view.to_dict()
 
 
-def test_source_drift_during_output_selection_stops_before_science(local_source, tmp_path, monkeypatch):
+def test_source_drift_during_planning_stops_before_science(local_source, tmp_path, monkeypatch):
     source, declarations = local_source
     service, models = service_for(tmp_path, output_callback=lambda: source.write_bytes(b'Changed during planning.\n'))
     calls = count_science(monkeypatch)

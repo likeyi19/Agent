@@ -220,10 +220,9 @@ def test_qc_result_edit_uses_native_defaults_without_refitting(native,sample):
             payload=json.loads(prompt)
             if 'turn_schema_version' in payload:
                 return json.dumps(dict(turn_schema_version=1,decision=dict(kind='execute_plan',target='run_snapatac2')))
-            if 'output_selection_schema_version' in payload:
-                return json.dumps(dict(outputs=[dict(name='filtered',step_id='filter',output_key='matrix_path')]))
             if 'semantic_prompt_version' in payload:
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[dict(step_id='filter',
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan', retain=[],
+                products=[dict(name='filtered',step_id='filter',product='dataset',use=[])], steps=[dict(step_id='filter',
                     tool='run_snapatac2',control_dependencies=[],sources=[
                         dict(target='function_name',source=dict(kind='registered_choice',choice='pp.filter_cells')),
                         dict(target='dataset',source=dict(kind='input',input='input_path')),

@@ -350,14 +350,19 @@ class RegisteredInputGroup:
         return None if self.attachment_candidates and not self.roles else self.attribution()
 
 
-def _group_roles(values, member_count):
+def _group_roles(values, member_count, registry=None):
     if not isinstance(values, (tuple, list)) or len(values) > max(member_count, MAX_GROUP_MEMBERS):
         raise ValueError('Invalid roles.')
+    # Persisted groups carry data only. Check consumer eligibility against
+    # the active Registry when binding the group or projecting its fields.
+    sources = {f'source.{i}' for i in range(member_count)}
     roles = []
     for role in values:
         if (not isinstance(role, Mapping) or set(role) != {'tool', 'port', 'source'}
-                or (role['tool'], role['port']) not in source_ports()
-                or role['source'] not in {f'source.{i}' for i in range(member_count)}):
+                or any(type(v) is not str or not v.strip() for v in role.values())
+                or role['source'] not in sources
+                or registry is not None and (not registry.contains(role['tool'])
+                    or role['port'] not in registry.get(role['tool']).source_input_types)):
             raise ValueError('Unsupported source role.')
         roles.append(dict(role))
     if len({(r['tool'], r['port'], r['source']) for r in roles}) != len(roles):
@@ -367,7 +372,7 @@ def _group_roles(values, member_count):
 
 def _group_port(registry, tool_name, port_name):
     """One reviewed source port, including atomic path/digest bundles."""
-    if (tool_name, port_name) not in source_ports(registry):
+    if not registry.contains(tool_name) or port_name not in registry.get(tool_name).source_input_types:
         raise _fail('MULTI_INPUT_ROLE_INVALID')
     spec = registry.get(tool_name)
     ports = [p for p in spec.semantic_planning.consumer_ports if p.name == port_name]
@@ -520,7 +525,7 @@ def source_field_inputs(registry, binding, roles, choices):
         raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
     try:
         selected = _group_roles([dict(tool=r.tool, port=r.port, source=r.source)
-                                if isinstance(r, InputRole) else r for r in roles], len(binding.members))
+                                if isinstance(r, InputRole) else r for r in roles], len(binding.members), registry)
         if not isinstance(choices, (tuple, list)) or len(choices) > len(binding.members):
             raise ValueError('Invalid captured observation offers.')
         by_source = {}
@@ -588,12 +593,11 @@ def _group_declarations(registry):
                         declarations.setdefault(member.input_name, []).append(arguments[fields[member.name]])
     # Reuse the typed parameter owner's reviewed scalar domain for downstream
     # consumers. A scalar declaration never authorizes another file/path role.
-    from .dialogue_execution import _parameter_input, scientific_parameters
-    for parameter in scientific_parameters(registry):
-        name, argument = _parameter_input(registry, parameter['tool'], parameter['argument'])
+    from .dialogue_execution import parameter_inputs
+    for _, _, name, argument in parameter_inputs(registry):
         if name not in aliases and argument not in declarations.get(name, ()):
             declarations.setdefault(name, []).append(argument)
-    return aliases, declarations
+    return declarations
 
 
 def role_sources(roles, members, registry):
@@ -634,11 +638,12 @@ def role_sources(roles, members, registry):
     return resolved
 
 
-def plan_source_path(value, steps, *, retain_counts=False, group_column=None):
-    from agent.orchestration.registry import build_default_tool_registry
+def plan_source_path(value, steps, registry, *, retain_counts=False, group_column=None):
+    from agent.schemas import StepOutputRef
     from .source_observations import count_preserving_sources, identity_source
+    if not isinstance(value, StepOutputRef):
+        return value
     selected = {s.step_id: (s.tool_name, s.arguments) for s in steps}
-    registry = build_default_tool_registry()
     if retain_counts and value is not None:
         value = tuple(count_preserving_sources(value, selected, registry, group_column=group_column))[-1]
     return identity_source(value, selected, registry)
@@ -647,14 +652,14 @@ def plan_source_path(value, steps, *, retain_counts=False, group_column=None):
 def group_role_inputs(binding, roles, registry):
     """Pure exact role replay; content qualification stays with scientific owners."""
     try:
-        roles = _group_roles(roles, len(binding.members))
+        roles = _group_roles(roles, len(binding.members), registry)
         if roles and not binding.attachment_candidates and {r['source'] for r in roles} != {f'source.{i}' for i in range(len(binding.members))}:
             raise ValueError('Unassigned selected input.')
-        aliases, declarations = _group_declarations(registry)
         values = _serialize(binding.execution_inputs)
         existing = {m.input_name for _, source in role_sources(binding.roles, binding.members, registry)
                     for m in source.members}
         companions = {key: value for key, value in values.items() if key not in existing}
+        declarations = _group_declarations(registry) if companions else {}
         if set(companions) - set(declarations):
             raise ValueError('Unsupported companion input or substituted dataset path.')
         for key, value in companions.items():
@@ -717,7 +722,7 @@ def validate_group_roles(binding, roles, registry, required_roles, *, complete=F
         if not isinstance(roles, (tuple, list)):
             raise ValueError('Invalid scientific role associations.')
         values = _group_roles([dict(tool=r.tool, port=r.port, source=r.source)
-                              if isinstance(r, InputRole) else r for r in roles], len(binding.members))
+                              if isinstance(r, InputRole) else r for r in roles], len(binding.members), registry)
         if not {(r['tool'], r['port']) for r in values} <= set(required):
             raise ValueError('Unoffered required scientific role.')
         role_sources(values, binding.members, registry)
@@ -1702,7 +1707,7 @@ class LocalResourceAdmission:
         by_id = {getattr(s, 'step_id', None): s for s in (plan.steps if plan is not None else steps)}
 
         def source_path(value):
-            return plan_source_path(value, tuple(by_id.values()))
+            return plan_source_path(value, by_id.values(), registry)
 
         def role_path(step, port):
             name = port.members[0].field_name
@@ -1710,7 +1715,7 @@ class LocalResourceAdmission:
             if step.tool_name == 'annotate_scATAC_cell_types' and port.name == 'source':
                 planned = by_id.get(step.step_id)
                 if planned is not None and isinstance(value := planned.arguments.get(name), StepOutputRef):
-                    return plan_source_path(value, by_id.values(), retain_counts=True,
+                    return plan_source_path(value, by_id.values(), registry, retain_counts=True,
                                             group_column=arguments.get('group_column'))
             return source_path(arguments.get(name))
 
@@ -1752,7 +1757,7 @@ class LocalResourceAdmission:
                             and reference.step_id in planned.depends_on and source_path(reference) == actual)
                         if not inspection and not inspected_source and actual not in authorized.get((step.tool_name, port.name), set()):
                             raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
-                    elif (not resolved and (step.tool_name, port.name) in source_ports(registry) and member == port.members[0]
+                    elif (not resolved and port.name in registry.get(step.tool_name).source_input_types and member == port.members[0]
                             and type(actual) is str):
                         # Unassigned dataset consumers must use explicit semantic
                         # dependencies, never an unregistered literal companion.

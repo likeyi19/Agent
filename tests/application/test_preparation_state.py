@@ -49,7 +49,9 @@ def test_candidate_stored_once_restart_exact_answer_chain(store):
     interaction = replace(interaction,preparation=record)
     store._update('session',lambda s:replace(s,interactions=(*s.interactions,interaction)))
     saved = FileSessionStore(store.root).load('session')
-    assert owner.scalar_bindings(saved.interactions,record) == {'peaks':{'effective_genome_size':100}}
+    from agent.application.structured_parameters import prepared_values, scalar_bindings
+    history = owner.active_answers(saved.interactions, record, bindings_only=True)
+    assert scalar_bindings(prepared_values(history, None), history) == {'peaks':{'effective_genome_size':100}}
     assert owner.candidate_for(saved.interactions,record) == owner.candidate_for(saved.interactions,origin.preparation)
     assert sum('candidate' in i.preparation for i in saved.interactions) == 1
     assert 'task' not in record
@@ -58,7 +60,7 @@ def test_candidate_stored_once_restart_exact_answer_chain(store):
 
 
 def test_resource_answer_resolves_only_its_exact_parameter_consumer(store):
-    from agent.application.structured_parameters import prepared_resource_values, check_plan
+    from agent.application.structured_parameters import parameter_projection, assert_parameter_projection, check_plan
     from agent.application.turn_decisions import IntentError
     from agent.orchestration import build_default_tool_registry
     from agent.schemas import AgentPlan, PlanStep
@@ -84,22 +86,25 @@ def test_resource_answer_resolves_only_its_exact_parameter_consumer(store):
     registry = build_default_tool_registry()
     plan = AgentPlan('plan', 'continued', 'fixture', (PlanStep('annotation', 'annotate_scATAC_cell_types',
                                                             dict(species='Human')),))
-    values = prepared_resource_values(plan, answer.admitted, state.interactions, registry, interaction=answer)
+    _, prepared = parameter_projection(answer.admitted, state.interactions, registry, interaction=answer)
     row = dict(tool='annotate_scATAC_cell_types', argument='species', value='人类')
-    check_plan(plan, [row], answer.admitted['inputs'], registry, answer.admitted, prepared_values=values)
-    assert values == {('annotation', 'species'): 'Human'}
+    assert prepared == (dict(step_id='annotation', tool=row['tool'], argument='species',
+                             native_function=None, value='Human'),)
+    assert assert_parameter_projection(plan, [row], registry, answer.admitted,
+                                       prepared_values=prepared) == {('annotation', 'species')}
     assert answer.admitted['inputs']['species'] == origin.admitted['inputs']['species'] == '人类'
     assert origin == state.interactions[0] and not state.turns and not state.revisions
     with pytest.raises(IntentError, match='planning_failed'):
-        check_plan(plan, [row], answer.admitted['inputs'], registry, answer.admitted)
+        check_plan(plan, [row], answer.admitted["inputs"], registry, answer.admitted)
     for changed in (dict(species='Mouse'), dict(species='Human', function_name='unexpected')):
         invalid = replace(plan, steps=(replace(plan.steps[0], arguments=changed),))
         with pytest.raises(IntentError):
-            prepared_resource_values(invalid, answer.admitted, state.interactions, registry, interaction=answer)
+            assert_parameter_projection(invalid, [row], registry, answer.admitted, prepared_values=prepared)
     sibling = replace(plan, steps=(replace(plan.steps[0], step_id='other'),))
     with pytest.raises(IntentError, match='invalid_reference'):
-        prepared_resource_values(sibling, answer.admitted, state.interactions, registry, interaction=answer)
-    assert prepared_resource_values(plan, origin.admitted, state.interactions, registry, interaction=origin) == {}
+        assert_parameter_projection(sibling, [row], registry, answer.admitted, prepared_values=prepared)
+    _, original = parameter_projection(origin.admitted, state.interactions, registry, interaction=origin)
+    assert not original
     for key, value in [('question_version', 'stale'), ('step_id', 'other'),
                        ('value', dict(offer, value='Mouse'))]:
         forged = dict(answer.preparation, answers=[dict(answer.preparation['answers'][0], **{key: value})])
@@ -258,7 +263,7 @@ def test_scope_projection_does_not_retarget_an_unanswered_independent_declaratio
             native_function='pp.scale', argument='kwargs')])))
     admitted = dict(arguments=[dict(a, step_id='one'), dict(b, step_id='two')])
     current = SimpleNamespace(turn_id='now', admitted=admitted, preparation=dict(previous='before', answers=[
-        dict(kind='scope', step_id='@declaration', question_turn_id='before', requirement_id='req', value='one')]))
+        dict(kind='scope', member=None, step_id='@declaration', question_turn_id='before', requirement_id='req', value='one')]))
     projected = _parameter_records(admitted, [previous, current], interaction=current)
     assert projected[1]['arguments'][0]['step_id'] == 'one'
     assert 'step_id' not in projected[1]['arguments'][1]
@@ -426,7 +431,7 @@ def test_unicode_accepted_source_anchor_invalidates_only_its_dependent_answer():
 
 
 def test_final_assertion_checks_canonical_scalar_answer_without_original_declaration(store):
-    from agent.application.structured_parameters import preparation_parameter_values,assert_parameter_projection
+    from agent.application.structured_parameters import parameter_projection, assert_parameter_projection
     from agent.application.dialogue_execution import _check_parameter_plan
     from agent.application.turn_decisions import IntentError
     from agent.orchestration import build_default_tool_registry,AgentPlan
@@ -436,7 +441,7 @@ def test_final_assertion_checks_canonical_scalar_answer_without_original_declara
     record=owner.answer_question((origin,),answer,values=values)
     answer=replace(answer,preparation=record,admitted=dict(inputs={},arguments=[]))
     registry=build_default_tool_registry();chain=(origin,answer)
-    rows=preparation_parameter_values(answer,chain,registry)
+    _, rows = parameter_projection(answer.admitted, chain, registry, interaction=answer)
     assert rows[0]['value']==100 and rows[0]['step_id']=='peaks'
     plan=AgentPlan('plan','request','test',(PlanStep('peaks','call_scATAC_peaks',dict(effective_genome_size=100)),))
     assert assert_parameter_projection(plan,(),registry,answer.admitted,prepared_values=rows)=={('peaks','effective_genome_size')}
@@ -447,7 +452,7 @@ def test_final_assertion_checks_canonical_scalar_answer_without_original_declara
 
 
 def test_canonical_kwargs_member_merges_without_losing_explicit_keys():
-    from agent.application.structured_parameters import preparation_parameter_values,assert_parameter_projection
+    from agent.application.structured_parameters import parameter_projection, assert_parameter_projection
     from agent.orchestration import build_default_tool_registry,AgentPlan
     from agent.schemas import PlanStep
     from agent.application.turn_decisions import IntentError
@@ -460,7 +465,8 @@ def test_canonical_kwargs_member_merges_without_losing_explicit_keys():
     # The reducer consumes an already validated canonical answer, independent of UI transport.
     ledger=owner.record_answers(origin,answer,{req['requirement_id']:0.5},provenance='exact_submission')
     answer=replace(answer,preparation=ledger)
-    registry=build_default_tool_registry();prepared=preparation_parameter_values(answer,(origin,answer),registry)
+    registry = build_default_tool_registry()
+    _, prepared = parameter_projection({}, (origin, answer), registry, interaction=answer, rows=())
     rows=(dict(step_id='cluster',tool='run_scanpy',native_function='tl.leiden',argument='kwargs',value=dict(random_state=0)),)
     plan=AgentPlan('plan','r','test',(PlanStep('cluster','run_scanpy',dict(input_path='/source.h5ad',output_dir='/out',function_name='tl.leiden',kwargs=dict(random_state=0,resolution=0.5))),))
     registry.validate_arguments(plan.steps[0].tool_name,plan.steps[0].arguments)

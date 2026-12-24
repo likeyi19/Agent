@@ -680,9 +680,8 @@ def bind_operation(tool_name, function, arguments, receipt, *, step_id, bindings
             if port == 'gene_anno' and qualify_source:
                 source = args.get('input_path')
                 if isinstance(source, PriorOutputRef):
-                    from agent.orchestration.prior_outputs import resolve, validate_binding
-                    validate_binding(source.binding, integrity=True)
-                    source = resolve(source)
+                    from agent.orchestration.prior_outputs import resolve
+                    source = resolve(source, integrity=True)
                 component, chosen, reason, observations, assembly = gene_annotation_component(receipt, source,
                     source_sha256=args.get('input_sha256'), supplied=args.get(path_key),
                     supplied_sha256=args.get(sha_key), explicit=port in receipt.get('component_selections', {}))

@@ -27,6 +27,7 @@ SETTINGS = dict(method='epiagent', species='human', assembly='hg38', matrix_sema
 class Proposal(Replay):
     target = TRAIN
     subset = False
+    keep_subset = False
     current = False
     arguments = ()
 
@@ -45,10 +46,14 @@ class Proposal(Replay):
                 steps.append(dict(step_id='population', tool=SUBSET, sources=sources, control_dependencies=[]))
                 sources = [dict(target='dataset', source=dict(kind='step_port', step='population', source_port='dataset'))]
             steps.append(dict(step_id='fit', tool=self.target, sources=sources, control_dependencies=[]))
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps)))
-        if 'output_selection_schema_version' in value:
-            return json.dumps(dict(outputs=[dict(name='trained', step_id='fit', output_key='model_path')],
-                **({'retain': []} if value['output_selection_schema_version'] == 2 else {})))
+            products = [dict(name='trained', step_id=steps[-1]['step_id'],
+                             product=value['products'][self.target]['complete'], use=[])]
+            if self.keep_subset:
+                assert 'Keep the subset' in value['user_request']
+                subset, = [op for op in steps if op['tool'] == SUBSET]
+                assert 'dataset' in value['products'][SUBSET]['choices']
+                products.append(dict(name='Requested cells', step_id=subset['step_id'], product='dataset', use=[]))
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[], products=products, steps=steps)))
         return super().complete(prompt=prompt, response_schema=response_schema)
 
 
@@ -499,7 +504,8 @@ def test_mixed_condition_selection(lab,role,mode):
 def test_reference_role_is_local_to_removed_producer(lab):
     from types import SimpleNamespace
     from agent.application.pt_preparation import apply_choice, reference_binding
-    from agent.orchestration.scientific_inputs import ScientificDiagnostic
+    from agent.orchestration.semantic_compiler import AnalyzedOperation, CandidateAnalysis, AnalysisDisposition
+    from agent.schemas import StepOutputRef
 
     app, _, _, path = lab
     registry = app._application.registry
@@ -525,7 +531,53 @@ def test_reference_role_is_local_to_removed_producer(lab):
     fit.arguments['input_path'] = str(other)
     assert reference_binding(admitted, [fit], changes, registry) is None
 
-    upstream = SimpleNamespace(step_id='up', dependencies=())
-    consumer = SimpleNamespace(step_id='also', dependencies=('up',))
-    with pytest.raises(ScientificDiagnostic, match='shared'):
-        apply_choice(SimpleNamespace(operations=[upstream, fit, consumer]), changes)
+    upstream = AnalyzedOperation('up', SUBSET, dict(input_path=str(path)), ())
+    operand = dict(input_path=StepOutputRef('up', 'matrix_path'))
+    fit = AnalyzedOperation('fit', TRAIN, operand, ('up',))
+    consumer = AnalyzedOperation('also', SUBSET, operand, ('up',))
+    analysis = CandidateAnalysis(None, AnalysisDisposition.COMPLETE, (upstream, fit, consumer))
+    original, adjusted, other = apply_choice(analysis, changes, set()).operations
+    assert original == upstream and other == consumer
+    assert adjusted.arguments['input_path'] == str(path) and not adjusted.dependencies
+
+
+@pytest.mark.parametrize('independent_qc', [False, True])
+def test_requested_population_survives_training_reference_change(lab, independent_qc):
+    from agent.schemas.orchestration import _serialize
+    from agent.tools.analysis import cell_subsetting
+
+    def published_cells(step):
+        result = cell_subsetting._execute(_serialize(step.arguments), None)
+        verified = cell_subsetting.publication.verify_publication(
+            result['manifest_path'], expected_sha256=result['manifest_sha256'])
+        return list(ad.read_h5ad(verified['matrix_path']).obs_names)
+
+    app, plans, provider, path = lab
+    provider.subset = provider.keep_subset = True
+    criteria = dict(field_1='treatment', out_1_1='STAR')
+    if independent_qc:
+        criteria.update(field_2='batch', notna_2=True)
+        data = ad.read_h5ad(path)
+        data.obs.loc['1', 'batch'] = None
+        data.write_h5ad(path)
+    result = app.submit_turn('s', 'initial', 'Keep the subset and withhold STAR from supervision.',
+        expected_generation=0, **upload(app, path), parameter_overrides=[
+            dict(tool=SUBSET, argument='criteria', value=criteria),
+            *settings(**SETTINGS, condition_column='treatment', control_label='vehicle',
+                      training_genes=['MOON'] if independent_qc else ['MOON', 'SUN'])])
+    answer = choose(app, 'initial', 'role', result, 'pt.hold')
+    final = confirm_settings(app, answer)
+    assert plans, final.to_dict()
+    steps = {op.step_id: op for op in plans[0].steps}
+    selections = app._load('s').turn(final.turn_id).selections
+    assert {p.name for p in selections} == {'Requested cells', 'trained'}
+    subset = steps[next(p.step_id for p in selections if p.name == 'Requested cells')]
+    fit, = [op for op in steps.values() if op.tool_name == TRAIN]
+    assert published_cells(subset) == (
+        ['0','2','5'] if independent_qc else ['0','1','2','5'])
+    assert subset.step_id not in fit.depends_on
+    if independent_qc:
+        reference = steps[fit.arguments['input_path'].step_id]
+        assert published_cells(reference) == ['0','2','3','4','5']
+    else:
+        assert fit.arguments['input_path'] == str(path)

@@ -116,24 +116,22 @@ def load_fragment_authority(store, run_id, step_id, *, source_policy=None):
 from .prior_outputs import source_load_guard
 
 @source_load_guard
-def _load_context(store, run_id, source_policy, *, steps=None, context=None):
+def _load_context(store, run_id, source_policy, *, steps=None, context=None, state=None, registry=None):
     from agent.tools.data.authority_context import VerificationContext, ScientificProof, current
     from agent.tools.scientific_authority import tool_kind, _publication_record
     from agent.schemas.orchestration import freeze_json_mapping
     from pathlib import Path
     if source_policy not in ('historical_verified_sources.v1', 'current_source_freshness.v1'):
         raise AuthorityError('Unsupported source freshness policy.')
-    registry = build_default_tool_registry()
-    state = store.load(run_id)
+    registry = registry or build_default_tool_registry()
+    state = state or store.load(run_id)
     from .prior_outputs import import_plan_sources
     if context is None:
         context = VerificationContext()
         if current() is not None:
             context._hashes = current()._hashes
             context._manifests = current()._manifests
-    if steps is None:
-        import_plan_sources(state.plan, context, store)
-    else:
+    if steps is not None:
         from agent.schemas import StepOutputRef
         by_id = {step.step_id: step for step in state.plan.steps}
         pending = list(steps)
@@ -144,7 +142,7 @@ def _load_context(store, run_id, source_policy, *, steps=None, context=None):
                 continue
             steps.add(key)
             pending.extend(v.step_id for v in by_id[key].arguments.values() if isinstance(v, StepOutputRef))
-        import_plan_sources(state.plan, context, store, steps=steps)
+    import_plan_sources(state.plan, context, store, registry, steps=steps)
     selected = []
     qualified = _qualified_records(store, run_id)
     if not set(qualified) <= {step.step_id for step in state.steps}:
@@ -174,15 +172,11 @@ def _load_context(store, run_id, source_policy, *, steps=None, context=None):
         if steps is not None:
             # Reconstruct the recorded native proof from its accepted manifest and file
             # identities. Consumers check selected members, full audits still describe all.
-            from agent.tools.analysis.native_publication import NativePublication
-            from agent.tools.analysis import sequence_prediction
             from agent.tools.scientific_authority import hooks_for_tool
             from agent.schemas.orchestration import _serialize
             hooks = hooks_for_tool(stored.tool_name, registry)
-            owner = getattr(hooks.describe, '__self__', None) if hooks else None
-            if hooks and hooks.describe is sequence_prediction.describe:
-                owner = sequence_prediction
-            if owner is sequence_prediction or isinstance(owner, NativePublication):
+            owner = hooks.native_publication if hooks else None
+            if owner is not None:
                 path, sha = record['publication_path'], record['manifest_sha256']
                 value = _serialize(record['resources']['manifest_identity'])
                 description = owner.description(path, sha, value, _serialize(record['files']), context)

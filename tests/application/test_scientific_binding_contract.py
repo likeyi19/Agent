@@ -241,10 +241,12 @@ def test_semantic_association_and_partial_answer_meaning_belong_to_existing_inte
 
 def test_registry_metadata_offers_only_reviewed_free_text_declarations(registry):
     from agent.application.dialogue_execution import scientific_parameters
-    from agent.application.turn_decisions import is_exact_string_argument
+    from agent.application.turn_decisions import is_exact_string_argument, is_json_object_argument
 
-    offered = {(item['tool'], item['argument']) for item in scientific_parameters(registry)}
+    offered = {(item['tool'], item['argument']): item for item in scientific_parameters(registry)}
     reviewed = {(tool, name) for tool, name, _ in STRING_DECLARATIONS}
+    reviewed.update({('annotate_scATAC_cell_types', 'group_column'), ('score_dna_variants', 'group_column'),
+                     ('evaluate_cell_clustering', 'cluster_key'), ('run_cicero_cds', 'reduced_coordinates_key')})
     reviewed.update({('compute_motif_accessibility','group_key'),('run_chromvar','group_key'),('prepare_scatac_regulatory_sequences','group_key')})
     reviewed.update((tool_name, name) for tool_name in registry.names()
         for name, spec in {**registry.get(tool_name).required_arguments,
@@ -257,11 +259,14 @@ def test_registry_metadata_offers_only_reviewed_free_text_declarations(registry)
         for name, spec in {**tool.required_arguments, **tool.optional_arguments}.items():
             if is_exact_string_argument(spec):
                 eligible.add((tool_name, name))
+            elif str in spec.accepted_types and is_json_object_argument(spec):
+                item = offered[tool_name, name]
+                assert item['json_object'] and 'exact_string' not in item
             elif str in spec.accepted_types and not spec.choices and not any(
                     value in spec.accepted_types for value in (int, float)):
                 unreviewed.add((tool_name, name))
     assert eligible == reviewed
-    assert reviewed <= offered
+    assert reviewed <= offered.keys()
     assert unreviewed and not unreviewed.intersection(offered)
 
 

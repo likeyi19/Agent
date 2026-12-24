@@ -135,11 +135,11 @@ def test_retained_groups_share_only_their_verified_locator(registry, monkeypatch
     snapshot = dict(bases=dict(retained=dict(revision_id='retained', outputs=[asdict(output)])),
                     relations=dict(current='retained'), dialogue=dict(outputs=shown, results=descriptions))
     item = Interaction('request', 'Use the retained prediction.', 'retained', 2, snapshot)
-    state = SimpleNamespace(interactions=(item,), revisions=revisions, scientific_focus={})
+    state = SimpleNamespace(session_id='s', interactions=(item,), revisions=revisions, scientific_focus={})
     sessions = AnalysisSessions.__new__(AnalysisSessions)
     sessions._application = SimpleNamespace(registry=registry)
     sessions.load = lambda _: state
-    monkeypatch.setattr(scientific_context, 'accepted_objects', lambda *_: {output:(binding, (binding,))})
+    monkeypatch.setattr(scientific_context, 'accepted_objects', lambda *_, selected: {output:(binding, (binding,))})
 
     def describe(*args, legacy_lineage):
         legacy_lineage.update({row['handle']: [] for row in descriptions})

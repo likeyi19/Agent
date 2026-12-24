@@ -57,13 +57,9 @@ class Replay:
             if self.tool == EMBED and self.use_model:
                 sources.append(dict(target='model', source=dict(kind='context', handle='ctx.0')))
             step = dict(step_id='model_step', tool=self.tool, sources=sources, control_dependencies=[])
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step])))
-        if 'output_selection_schema_version' in value:
-            key = 'model_path' if self.tool == TRAIN else 'analysis_path'
-            result = dict(outputs=[dict(name='result', step_id='model_step', output_key=key)])
-            if value['output_selection_schema_version'] == 2:
-                result['retain'] = []
-            return json.dumps(result)
+            port = value['products'][self.tool]['complete']
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step], retain=[],
+                products=[dict(step_id=step['step_id'], product=port, name='result', use=[])])))
         if value.get('focus') == 'outcome':
             return OutcomeModel('Controlled fixture outcome.').complete(prompt=prompt, response_schema=response_schema)
         # The application has already accepted science here. This replay

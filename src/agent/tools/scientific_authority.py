@@ -28,10 +28,9 @@ def _raw_kinds():
     return {*raw.TOOLS.values(), *raw.MODULES, 'generic_fragments', 'explicit_cells'}
 
 
-def _registered_hooks(registry):
+def validate_registry_hooks(registry):
     registry = _registry(registry)
     kinds = {}
-    tools = {}
     raw = _raw()
     raw_kinds = _raw_kinds()
     for name in registry.names():
@@ -42,19 +41,14 @@ def _registered_hooks(registry):
             raise AuthorityError('Registered owner cannot replace an existing scientific authority contract.')
         if hooks.kind in kinds:
             raise AuthorityError('Scientific authority kind has multiple registered owners.')
-        tools[name] = hooks
         kinds[hooks.kind] = hooks
-    return tools, kinds
-
-
-def validate_registry_hooks(registry):
-    """Validate explicit owner contracts before a Registry can execute work."""
-    _registered_hooks(registry)
+    return kinds
 
 
 def hooks_for_tool(tool_name, registry=None):
     """Return only explicit Registry owner hooks; raw contracts remain separate."""
-    return _registered_hooks(registry)[0].get(tool_name)
+    registry = _registry(registry)
+    return registry.get(tool_name).scientific_authority if registry.contains(tool_name) else None
 
 
 def supports_tool(tool_name, registry=None):
@@ -84,7 +78,7 @@ def qualified_port(tool_name, port_name, registry=None):
 
 
 def _hooks_for_kind(kind, registry=None):
-    hooks = _registered_hooks(registry)[1].get(kind)
+    hooks = _registry(registry).authority_kinds.get(kind)
     if hooks is None and kind not in _raw_kinds():
         raise AuthorityError('Unsupported scientific authority contract.')
     return hooks

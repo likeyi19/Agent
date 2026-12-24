@@ -112,7 +112,8 @@ def test_interpreter_preserves_only_grounded_numeric_disagreement_with_structure
         inputs = {'run_scanpy__pp_filter_genes__minimum_cell_proportion': .2}
         admitted = dict(inputs=inputs, arguments=[asdict(item) for item in (*decision.arguments, setting)])
         interaction = SimpleNamespace(utterance=text, admitted=admitted, preparation=None, submission=None)
-        assert [row['value'] for row in parameter_projection(admitted, (), registry, interaction=interaction)] == expected
+        rows, _ = parameter_projection(admitted, (), registry, interaction=interaction)
+        assert [row['value'] for row in rows] == expected
 
 
 @pytest.mark.parametrize('n,subset_size,proportion,minimum', [

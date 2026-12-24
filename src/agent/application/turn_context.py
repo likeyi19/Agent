@@ -124,7 +124,16 @@ def result_groups(captured, state):
     return groups
 
 
-def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
+def result_steps(sessions, locators):
+    """Load each accepted Run once for the captured set of outputs."""
+    from agent.orchestration.verification_authority import _accepted_step
+    identities = dict.fromkeys((o.run_id, o.step_id) for o in locators)
+    runs = sessions._validate_locators(locators)
+    return {(rid, sid): _accepted_step(sessions._application.run_store, rid, sid, state=runs[rid])
+            for rid, sid in identities}
+
+
+def result_descriptions(sessions, state, captured, *, legacy_lineage=None, accepted=None):
     """One metadata projection for interpretation and planning, never authority.
 
     Accepted metadata and observed field identities describe available inputs.
@@ -132,23 +141,26 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
     """
     from .dialogue_execution import scientific_parameters
     from .dialogue_evidence import _unsafe_fact_value
-    from .result_reading import analysis_lineage, observation_choices
+    from .result_reading import _lineages, observation_choices
     from .structured_parameters import operation_arguments, recorded_native_kwargs
     from agent.schemas import StepOutputRef
     from agent.schemas.prior_output import PriorOutputRef
-    parameters = scientific_parameters(sessions._application.registry)
     groups = result_groups(captured, state)
-    locators, steps = {}, {}
+    locators = {}
     for group in groups:
         item = group['canonical']
         revision = next(r for r in state.revisions if r.revision_id == item['revision_id'])
         locator = next(o for o in revision.outputs if o.name == item['output_name'])
         locators[group['handle']] = locator
-        steps[group['handle']] = stored_step(sessions, locator)
+    if accepted is None:
+        accepted = result_steps(sessions, locators.values())
+    steps = {handle: accepted[o.run_id, o.step_id][0] for handle, o in locators.items()}
+    parameters = scientific_parameters(sessions._application.registry,
+                                       dict.fromkeys(step.tool_name for step in steps.values()))
     result = []
     for group in groups:
         item, locator = group['canonical'], locators[group['handle']]
-        step = steps[group['handle']]
+        step, planned, run = accepted[locator.run_id, locator.step_id]
         spec = sessions._application.registry.get(step.tool_name)
         arguments = operation_arguments(step)
         values = []
@@ -180,8 +192,6 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
                 scope = ({'native_function': arguments['function_name']}
                          if spec.native_functions is not None and arguments.get('function_name') else {})
                 values.append(dict(argument=name, value=value, origin=origin, **scope))
-        run = sessions._application.run_store.load(locator.run_id)
-        planned = next(s for s in run.plan.steps if s.step_id == locator.step_id)
         dependencies = {(locator.run_id, ref.step_id, ref.output_key) for ref in planned.arguments.values()
                         if isinstance(ref, StepOutputRef)}
         dependencies.update((ref.binding.run_id, ref.binding.step_id, ref.output_key) for ref in planned.arguments.values()
@@ -202,10 +212,14 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
         revision = next(r for r in state.revisions if r.revision_id == item['revision_id'])
         names = {m['output_name'] for m in group['members']}
         from .result_reading import handoff, EVALUATIONS, evaluation_views
-        capability = handoff(sessions._application.run_store, locator.run_id, locator.step_id,
-                             include_inherited_coordinates=True)
+        app = sessions._application
+        current = accepted[locator.run_id, locator.step_id]
+        paths = _lineages(app.run_store, current, registry=app.registry)
+        capability = handoff(app.run_store, locator.run_id, locator.step_id,
+                             include_inherited_coordinates=True, accepted=current, lineages=paths, registry=app.registry)
+        lineage = [(state.run_id, source, op) for source, op, state in paths[1]]
         observed = [row for row in observation_choices(sessions._application.run_store,
-            sessions._application.registry, locator.run_id, locator.step_id)
+            sessions._application.registry, locator.run_id, locator.step_id, lineage=lineage)
             if not _unsafe_fact_value(row['field'])][:16]
         result_parameters = step.result.get('parameters', {})
         graphs = [{key: graph[key] for key in ('function', 'neighbors_key', 'representation', 'dimensions', 'metric', 'n_neighbors', 'method', 'random_state')
@@ -226,6 +240,15 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
             file = next((step.result[member.field_name] for port in spec.semantic_planning.producer_ports
                          if port.name == 'dataset' for member in port.members
                          if member.name == 'dataset' and step.result.get(member.field_name)), None)
+        produced = [slot for slot in step.result.get('result_slots', ())
+                    if slot in ('uns.paga', 'obsm.X_diffmap', 'obs.dpt_pseudotime')]
+        retained = []
+        retained_candidates = ()
+        if capability and capability.get('file') and capability['preserves_cell_identity'] and collection is None:
+            retained_candidates = tuple(dict.fromkeys(
+                slot for _, earlier, _ in lineage[1:]
+                for slot in earlier.result.get('result_slots', ())
+                if slot not in produced and slot.startswith(('obs.', 'obsm.', 'uns.')) and not _unsafe_fact_value(slot)))
         if file:
             try:
                 if is_label_table(file):
@@ -234,6 +257,8 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
                     with h5py.File(file, 'r') as handle:
                         inspect(handle, require_matrix=False, observation_fields=())
                         columns = fields(handle, include_numeric=True)
+                        retained = [slot for slot in retained_candidates
+                                    if metadata_item(handle, slot.replace('.', '/', 1)) is not None][:32]
                         if step.tool_name in EVALUATIONS and capability:
                             from agent.tools.analysis.categorical import layout_slots
                             slots = [slot for slot in layout_slots(handle) if not _unsafe_fact_value(slot)]
@@ -248,24 +273,11 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
                     capabilities['obs_fields'] = observed_fields
             except (ValueError, OSError, KeyError):
                 pass
-        produced = [slot for slot in step.result.get('result_slots', ())
-                    if slot in ('uns.paga', 'obsm.X_diffmap', 'obs.dpt_pseudotime')]
-        retained = []
-        if capability and capability.get('file') and capability['preserves_cell_identity']:
-            retained_candidates = tuple(dict.fromkeys(
-                slot for _, earlier, _ in analysis_lineage(
-                    sessions._application.run_store, locator.run_id, locator.step_id, cell_axis=True)[1:]
-                for slot in earlier.result.get('result_slots', ())
-                if slot not in produced and slot.startswith(('obs.', 'obsm.', 'uns.')) and not _unsafe_fact_value(slot)))
-            if retained_candidates:
-                with h5py.File(capability['file']['path'], 'r') as handle:
-                    retained = [slot for slot in retained_candidates
-                                if metadata_item(handle, slot.replace('.', '/', 1)) is not None][:32]
         coordinate_origin = capability.get('coordinate_origin') if capability else None
         coordinate_result = step.result
         if coordinate_origin:
-            previous = sessions._application.run_store.load(coordinate_origin['run_id'])
-            coordinate_result = next(s.result for s in previous.steps if s.step_id == coordinate_origin['step_id'])
+            coordinate_result = next(source.result for rid, source, _ in lineage
+                if rid == coordinate_origin['run_id'] and source.step_id == coordinate_origin['step_id'])
         operations = coordinate_result.get('scientific_operations') or (coordinate_result,)
         latest_coordinate = next((op for op in reversed(operations)
             if '.tl.umap' in op.get('function_name', '') or '.tl.tsne' in op.get('function_name', '')), {})
@@ -273,8 +285,7 @@ def result_descriptions(sessions, state, captured, *, legacy_lineage=None):
         collections = []
         from agent.tools.analysis import cell_representation as representation
         if step.tool_name == representation.PT_TRAIN:
-            from agent.tools.analysis.sequence_prediction import read
-            manifest = read(step.result['manifest_path'], step.result['manifest_sha256'])
+            manifest = step.verification.artifact_authority['resources']['manifest_identity']
             collections = representation.training_collections(manifest['training'])
         views = evaluation_views(step)
         result.append(dict(handle=group['handle'], **({'evaluation_views': list(views)} if views else {}), outputs=[m['handle'] for m in group['members']],
@@ -304,23 +315,19 @@ def revision_results(sessions, state, revision):
     The members remain accepted output locators. This live projection is neither
     another catalog nor a replacement for an Interaction's captured context.
     """
-    tools = {}
-    for output in revision.outputs:
-        key = (output.run_id, output.step_id, output.accepted_step_sha256)
-        if key not in tools:
-            tools[key] = stored_step(sessions, output).tool_name
+    accepted = result_steps(sessions, revision.outputs)
     captured = dict(dialogue=dict(outputs=[dict(handle=o.name, revision_id=revision.revision_id,
         output_name=o.name, accepted_step_sha256=o.accepted_step_sha256,
-        tool=tools[o.run_id, o.step_id, o.accepted_step_sha256], version=state.revisions.index(revision) + 1,
+        tool=accepted[o.run_id, o.step_id][0].tool_name, version=state.revisions.index(revision) + 1,
         relations=['current'] if revision.revision_id == state.active_revision_id else [])
         for o in revision.outputs]))
     groups = result_groups(captured, state)
-    descriptions = result_descriptions(sessions, state, captured)
+    descriptions = result_descriptions(sessions, state, captured, accepted=accepted)
     return tuple(dict(description, canonical=group['canonical'], members=group['members'])
                  for group, description in zip(groups, descriptions))
 
 
-def snapshot(sessions, state, *, tool_names=None):
+def snapshot(sessions, state):
     revisions = {r.revision_id:r for r in state.revisions}
     current = revisions.get(state.active_revision_id)
     if current is None:
@@ -334,9 +341,6 @@ def snapshot(sessions, state, *, tool_names=None):
     bases = {}
     for rid in dict.fromkeys(relations.values()):
         revision = revisions[rid]
-        if tool_names is not None:
-            for locator in revision.outputs:
-                tool_names[rid, locator.name] = stored_step(sessions, locator).tool_name
         bases[rid] = dict(revision_id=rid, outputs=[asdict(o) for o in revision.outputs])
     return dict(relations=relations, bases=bases)
 

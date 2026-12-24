@@ -18,14 +18,14 @@ STEP = 'refine_clusters'
 PREFIX = 'cluster-refinement.'
 
 
-def defer_bound_pairing(admitted, plan):
+def defer_bound_pairing(task, plan):
     """Keep an already prepared all-groups pairing behind the review decision."""
-    if DELIVERY not in admitted.get('delivery', ()) or admitted.get('tool') != evo.LANDSCAPE:
-        return admitted, plan
+    if DELIVERY not in task.get('delivery', ()):
+        return None, plan
     landscape = [step for step in plan.steps if step.tool_name == evo.LANDSCAPE]
     macros = [step for step in plan.steps if step.tool_name == evo.MACRO]
     if len(landscape) != 1 or len(macros) != 1:
-        return admitted, plan
+        return None, plan
     source, pairing = landscape[0], macros[0]
     target = dict(pairing.arguments)
     path, sha = (target.pop(key, None) for key in ('landscape_path', 'landscape_sha256'))
@@ -36,9 +36,8 @@ def defer_bound_pairing(admitted, plan):
             or any(pairing.step_id in step.depends_on for step in plan.steps)
             or target.get('clusters') != 'all'
             or any(isinstance(value, (PriorOutputRef, StepOutputRef)) for value in target.values())):
-        return admitted, plan
-    return (dict(admitted, cluster_followup=dict(step_id=pairing.step_id,
-                 options=_serialize(target), original_plan=plan.to_dict())),
+        return None, plan
+    return (dict(step_id=pairing.step_id, options=_serialize(target)),
             replace(plan, steps=tuple(step for step in plan.steps if step != pairing)))
 
 
@@ -133,12 +132,12 @@ def _confirmation_text(language, *, applied, paired, before, after):
     return message(language, identity, before=before, after=after)
 
 
-def review(sessions, session_id, turn_id, outcome, model, *, fresh=False):
+def review(sessions, state, interaction, outcome, model, *, origin=None):
     from .responses import conversation_language
 
-    state = sessions.load(session_id)
-    interaction = next(item for item in state.interactions if item.turn_id == turn_id)
-    admitted = _serialize(interaction.admitted)
+    session_id, turn_id = state.session_id, interaction.turn_id
+    fresh = outcome is not None
+    admitted = interaction.admitted
     rid = state.turn(turn_id).revision_id if fresh else interaction.base_revision_id
     stage = 'cluster_source'
     try:
@@ -166,7 +165,7 @@ def review(sessions, session_id, turn_id, outcome, model, *, fresh=False):
         evidence = evo.isolated(evo.REVIEW, dict(
             landscape_path=result['manifest_path'], landscape_sha256=result['manifest_sha256']))
         stage = 'cluster_proposal'
-        proposal = _generate(model, interaction.utterance, evidence,
+        proposal = _generate(model, (origin or interaction).utterance, evidence,
                              conversation_language(state.interactions, through_turn=turn_id))
     except (ValueError, RuntimeError, KeyError, TypeError, OSError) as exc:
         import logging
@@ -182,7 +181,7 @@ def review(sessions, session_id, turn_id, outcome, model, *, fresh=False):
     record = dict(proposal=proposal, binding=binding.to_dict(), revision_id=rid,
                   base_revision_id=state.active_revision_id, generation=state.generation)
     if fresh and 'cluster_followup' in admitted:
-        record['pairing'] = admitted['cluster_followup']['options']
+        record['pairing'] = _serialize(admitted['cluster_followup']['options'])
     _update(sessions, turn_id, cluster_review=record, **({} if fresh else {'status': 'answered'}))
     view = {key: proposal[key] for key in ('mapping', 'reasons')}
     view.update(handle=PREFIX + digest(record), generation=state.generation,
@@ -271,7 +270,7 @@ def confirm(sessions, interaction, state):
                     revision_id=record['base_revision_id'], inputs=inputs, cluster_confirmation=confirmation,
                     objective=objective, **declared)
     _update(sessions, interaction.turn_id, status='admitted', admitted=admitted)
-    outcome = execute(sessions, interaction, admitted, None, prepared_plan=plan)
+    outcome = execute(sessions, interaction, admitted, prepared_plan=plan)
     before, after = len(mapping), len(set(mapping.values()))
     if outcome.status == 'activated':
         text = _confirmation_text(language, applied=apply, paired=pairing is not None, before=before, after=after)

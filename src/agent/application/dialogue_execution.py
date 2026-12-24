@@ -4,18 +4,17 @@ There is no scientific implementation or implicit workflow/output completion
 here. Structured inputs come from the caller; output selection is explicit and
 validated against the actual plan before any execution is allowed.
 """
-from contextlib import nullcontext
 from collections.abc import Mapping
 from dataclasses import asdict, replace
 import json
 import inspect
 import re
 
-from agent.schemas import AgentRequest, StepOutputRef
+from agent.schemas import AgentRequest
 from agent.schemas.orchestration import _serialize, freeze_json_mapping
 from .session_state import OutputSelection, SessionTurn, SessionConflictError, digest, selection_uses
 from .turn_decisions import (IntentError, ExplicitArgument, ScalarChoiceArgument, SourceFieldArgument, SourceScopedArgument, SourceScopedChoiceArgument, InputRole,
-    _input_roles, _scientific_arguments, is_exact_string_argument, is_json_object_argument, _object, _shape,
+    _input_roles, _scientific_arguments, is_exact_string_argument, is_json_object_argument,
     visualization_operands,
 )
 
@@ -24,7 +23,7 @@ from .turn_decisions import (IntentError, ExplicitArgument, ScalarChoiceArgument
 
 def _parameter_input(registry, tool_name, argument_name):
     """Resolve a canonical scalar identity using its registered request port."""
-    if tool_name not in registry.names():
+    if not registry.contains(tool_name):
         raise IntentError('unsupported_intent')
     tool = registry.get(tool_name)
     from agent.orchestration.native_parameters import function_choices, input_name
@@ -141,7 +140,6 @@ def captured_input_group(interaction, preceding=()):
 
 def validate_source_fields(interaction, preceding=()):
     """Replay exact offered membership and shallow fields without file I/O."""
-    from agent.orchestration.registry import build_default_tool_registry
     from .local_resources import source_field_inputs
     from .session_state import SessionError
     dialogue = interaction.snapshot.get('dialogue', {})
@@ -162,7 +160,7 @@ def validate_source_fields(interaction, preceding=()):
         if binding is None:
             raise ValueError('Observation fields have no captured file selection.')
         if choices is not None:
-            source_field_inputs(build_default_tool_registry(), binding, (), choices)
+            source_field_inputs(None, binding, (), choices)
     except (ValueError, TypeError, KeyError, StopIteration) as exc:
         raise SessionError('Invalid captured observation fields.') from exc
 
@@ -225,49 +223,54 @@ def _source_field_roles(registry, roles, declarations):
     return tuple(merged)
 
 
-def scientific_parameters(registry):
-    """Offer registered scientific choices and native defaults, never input values."""
-    offered = []
-    for tool_name in registry.names():
+def parameter_inputs(registry, tools=None):
+    """Registered declarations and their exact request aliases."""
+    for tool_name in registry.names() if tools is None else tools:
         tool = registry.get(tool_name)
-        for name, spec in {**tool.required_arguments, **tool.optional_arguments}.items():
+        for name in (*tool.required_arguments, *tool.optional_arguments):
             try:
-                _parameter_input(registry, tool_name, name)
+                alias, spec = _parameter_input(registry, tool_name, name)
             except IntentError:
                 continue
-            item = dict(tool=tool_name, argument=name, required=name in tool.required_arguments,
-                        description=spec.planning.description)
-            if spec.planning.default_when_omitted is not inspect.Parameter.empty:
-                from agent.orchestration.semantic_prompt import _safe_registered_value
-                item['default_when_omitted'] = _safe_registered_value(spec.planning.default_when_omitted)
-            if name == 'function_name' and spec.planning.planner_choice:
-                item['native_scope'] = True
-            if spec.accepted_types == (bool,):
-                item['boolean'] = True
-            if spec.planning.conversational_count:
-                item['count'] = True
-            if spec.planning.conversational_percentage:
-                item['accepts_percentage'] = True
-            if spec.planning.conversational_choice:
-                item['choices'] = [value for value in spec.choices if value is not None]
-            elif is_json_object_argument(spec):
-                item['json_object'] = True
-                if spec.planning.conversational_members:
-                    item['members'] = dict(spec.planning.conversational_members)
-                if spec.planning.conversational_member_pattern is not None:
-                    item['member_pattern'] = spec.planning.conversational_member_pattern
-            elif is_exact_string_argument(spec):
-                if list in spec.accepted_types:
-                    item['ordered_list'] = True
-                if spec.planning.selection_options:
-                    item['selection_options'] = list(spec.planning.selection_options)
-                item.update(exact_string=True, provenance_role=(spec.planning.provenance_role.value if spec.planning.provenance_role is not None else None))
-                if spec.planning.observation_source is not None:
-                    from .local_resources import source_ports
-                    if (tool_name, spec.planning.observation_source) in source_ports(registry):
-                        item['observation_source'] = spec.planning.observation_source
-                        item['observation_axis'] = spec.planning.observation_axis
-            offered.append(item)
+            yield tool, name, alias, spec
+
+
+def scientific_parameters(registry, tools=None):
+    """Offer registered scientific choices and native defaults, never input values."""
+    offered = []
+    for tool, name, _, spec in parameter_inputs(registry, tools):
+        tool_name = tool.name
+        item = dict(tool=tool_name, argument=name, required=name in tool.required_arguments,
+                    description=spec.planning.description)
+        if spec.planning.default_when_omitted is not inspect.Parameter.empty:
+            from agent.orchestration.semantic_prompt import _safe_registered_value
+            item['default_when_omitted'] = _safe_registered_value(spec.planning.default_when_omitted)
+        if name == 'function_name' and spec.planning.planner_choice:
+            item['native_scope'] = True
+        if spec.accepted_types == (bool,):
+            item['boolean'] = True
+        if spec.planning.conversational_count:
+            item['count'] = True
+        if spec.planning.conversational_percentage:
+            item['accepts_percentage'] = True
+        if spec.planning.conversational_choice:
+            item['choices'] = [value for value in spec.choices if value is not None]
+        elif is_json_object_argument(spec):
+            item['json_object'] = True
+            if spec.planning.conversational_members:
+                item['members'] = dict(spec.planning.conversational_members)
+            if spec.planning.conversational_member_pattern is not None:
+                item['member_pattern'] = spec.planning.conversational_member_pattern
+        elif is_exact_string_argument(spec):
+            if list in spec.accepted_types:
+                item['ordered_list'] = True
+            if spec.planning.selection_options:
+                item['selection_options'] = list(spec.planning.selection_options)
+            item.update(exact_string=True, provenance_role=(spec.planning.provenance_role.value if spec.planning.provenance_role is not None else None))
+            if spec.planning.observation_source in tool.source_input_types:
+                item['observation_source'] = spec.planning.observation_source
+                item['observation_axis'] = spec.planning.observation_axis
+        offered.append(item)
     return offered
 
 
@@ -1169,7 +1172,8 @@ def parameter_record_owners(admitted, interactions, *, interaction=None):
     records = []
     queue = [(admitted,interaction)]
     by_id = {i.turn_id: i for i in interactions}
-    visited, selected_scopes = set(), {}
+    from .structured_parameters import applicable_argument
+    visited, selected_scopes, withdrawn = set(), {}, set()
     while queue:
         record,linked = queue.pop()
         if record is None:
@@ -1194,9 +1198,12 @@ def parameter_record_owners(admitted, interactions, *, interaction=None):
             key = digest({k: _serialize(v) for k, v in row.items() if k != 'step_id'})
             projected.append(dict(row, step_id=selected_scopes[key])
                 if row.get('step_id') is None and key in selected_scopes else row)
+        if withdrawn:
+            projected = [kept for row in projected if (kept := applicable_argument(row, withdrawn)) is not None]
         records.append((dict(record, arguments=projected)
             if _serialize(projected) != _serialize(record.get('arguments', ())) else record,linked))
         if linked is not None and linked.preparation is not None:
+            withdrawn.update(linked.preparation.get('amendment', {}).get('withdraw', ()))
             pointer = linked.preparation['previous']
             if pointer is not None and pointer not in visited:
                 visited.add(pointer)
@@ -1243,41 +1250,30 @@ def parameter_scope_choices(admitted, interactions, *, interaction=None):
     return tuple(sorted(tool + '.' + name for tool, name in _parameter_identities(admitted, interactions,interaction=interaction)))
 
 
-def _requested_implementation(registry, admitted, utterance):
-    evidence = admitted.get('implementation_evidence')
-    if evidence is None:
-        return None
-    tool = registry.get(admitted['tool'])
+def _validate_implementation(tool, evidence, utterance):
+    """Ground the explicit package choice once, at interpretation admission."""
     names = {tool.name.casefold()}
     if tool.native_functions is not None:
         names.add(tool.native_functions.package.casefold())
     if (evidence.casefold() not in names
             or not re.search(r'(?<![A-Za-z0-9_])' + re.escape(evidence) + r'(?![A-Za-z0-9_])', utterance)):
         raise IntentError('ungrounded_operand')
-    return tool.name
 
 
-def _check_parameter_plan(registry, plan, admitted, interactions, *, interaction=None, rows=None):
+def _check_parameter_plan(registry, plan, admitted, interactions, *, interaction=None, rows=None, prepared=None):
     """Assert shared exact parameter projection at final scientific admission."""
     from agent.orchestration.native_parameters import parameter_matches, declaration_input, function_choices
-    from .structured_parameters import (parameter_projection,preparation_parameter_values,
-        assert_parameter_projection,prepared_resource_values)
+    from .structured_parameters import parameter_projection, assert_parameter_projection
     if 'result_edit' in admitted:
         from .structured_parameters import check_plan
         check_plan(plan,admitted['arguments'],admitted['inputs'],registry,admitted)
         return {(r['step_id'],r['argument']) for r in admitted['arguments']}
-    implementation = None
-    if interaction is not None:
-        origin = _received_origin(interaction, interactions)
-        implementation = _requested_implementation(registry,
-            admitted if origin.turn_id == interaction.turn_id else origin.admitted or {}, origin.utterance)
+    implementation = admitted['tool'] if admitted.get('implementation_evidence') else None
     if implementation is not None and all(step.tool_name != implementation for step in plan.steps):
         raise IntentError('planning_failed')
     if rows is None:
-        rows=parameter_projection(admitted,interactions,registry,interaction=interaction)
-    prepared=preparation_parameter_values(interaction,interactions,registry)
+        rows, prepared = parameter_projection(admitted, interactions, registry, interaction=interaction)
     authorized=assert_parameter_projection(plan,rows,registry,admitted,prepared_values=prepared)
-    prepared_resource_values(plan,admitted,interactions,registry,interaction=interaction)
     # Method declarations select registered operations, possibly several calls
     # of the same function. They are not scalar overrides of prerequisites.
     for record in _parameter_records(admitted,interactions,interaction=interaction):
@@ -1593,14 +1589,13 @@ def validate_prerequisite(interaction, preceding):
         return
     if record is not None:
         from .preparation_state import intake_task
-        if (intake_task((*preceding, interaction), record) == 'resources'
+        owner = intake_task((*preceding, interaction), record)
+        if (owner == 'resources'
                 and (record['previous'] is None or any(a['kind']=='input_resource' for a in record['answers']))):
             from .resource_continuation import validate
             validate(interaction, preceding)
             return
-    if record is not None:
-        from .preparation_state import intake_task
-        if (intake_task((*preceding, interaction), record) in {'fastq','bam','fragments','annotation'}
+        if (owner in {'fastq','bam','fragments','annotation'}
                 and (record['previous'] is None or 'declarations' in record
                      or any(a['kind']=='declaration' for a in record['answers']))):
             if admitted:
@@ -1622,7 +1617,7 @@ def validate_prerequisite(interaction, preceding):
             from .scientific_preparation import validate_role_admission
             validate_role_admission(interaction, preceding)
             return
-    if (record is not None and record['previous'] and (record['answers'] or record.get('authorization'))
+    if (record is not None and record['previous'] and (record['answers'] or record.get('authorization') or record.get('amendment'))
             and all(a['kind'] in (('scalar', 'scope', 'resource') if record['version'] >= 2 else ('scalar', 'scope')) and a['provenance'] in ('exact_submission','interpreted_resource','interpreted_parameter')
                     for a in record['answers'])):
         if admitted:
@@ -1813,11 +1808,34 @@ def _received_origin(interaction, interactions):
         interaction = by_id[continuation['origin_turn_id']]
 
 
-def _execution_objective(interaction, interactions):
-    if interaction.preparation is not None:
-        from .preparation_state import origin_record
-        return origin_record(interactions, interaction.preparation)['task']['objective']
+def effective_origin(interaction, interactions, *, execution=False):
+    """Read the original request and authored changes, without rewriting its declarations."""
+    from .preparation_state import amendments
     origin = _received_origin(interaction, interactions)
+    intent = dict(origin.admitted or {})
+    messages = [origin.preparation['task']['objective']
+                if execution and interaction.preparation else origin.utterance]
+    for turn in amendments(interactions, interaction):
+        change = turn.preparation['amendment']
+        messages.append(turn.utterance)
+        if change.get('references'):
+            intent['references'] = list(dict.fromkeys((*intent.get('references', ()), *change['references'])))
+        if change.get('delivery') is not None:
+            intent['delivery'] = change['delivery']
+            for field in ('visualization','comparison'):
+                if field not in intent['delivery']:
+                    intent.pop(field, None)
+        for field in ('visualization','comparison'):
+            if change.get(field):
+                intent[field] = change[field]
+                intent['delivery'] = list(dict.fromkeys((*intent.get('delivery', ()), field)))
+    if len(messages) == 1 and messages[0] == origin.utterance:
+        return origin
+    return replace(origin, utterance='\n'.join(messages), admitted=intent)
+
+
+def _execution_objective(interaction, interactions):
+    origin = effective_origin(interaction, interactions, execution=True)
     # Result edits retain the original scientific task even when their UI
     # submission has no utterance; a later count answer keeps that same task.
     return origin.admitted['objective'] if 'result_edit' in (origin.admitted or {}) else origin.utterance
@@ -1831,12 +1849,12 @@ def delivery_source(state, interaction):
     while (edit := (origin.admitted or {}).get('result_edit')) is not None:
         interaction = by_id[revisions[edit['revision_id']].turn_id]
         origin = _received_origin(interaction, by_id)
-    return interaction, origin
+    return interaction, effective_origin(interaction, by_id)
 
 
 def planning_task(interaction, state, registry=None):
     """Keep the original task through prerequisites; rebind only exact groups."""
-    origin = _received_origin(interaction, state.interactions)
+    origin = effective_origin(interaction, state.interactions)
     admitted = origin.admitted or {}
     task = {k:_serialize(admitted[k]) for k in ('input_results', 'references', 'delivery', 'retained_parameters', 'unfulfilled', 'visualization', 'comparison') if k in admitted}
     from .turn_context import ordinary_clarification
@@ -1844,9 +1862,12 @@ def planning_task(interaction, state, registry=None):
     if ordinary:
         task['ordinary_clarification'] = ordinary
     current = interaction.admitted or {}
+    if current.get('implementation_evidence'):
+        task['requested_implementation'] = current['tool']
     if current.get('requested_parameters'):
+        from .structured_parameters import requirement_scope
         task['requested_parameters'] = [
-            {k:row[k] for k in ('tool','argument','native_function','member','port','source') if row.get(k)}
+            requirement_scope(row)
             if isinstance(row, Mapping) else {'tool':current['tool'], 'argument':row}
             for row in current['requested_parameters']]
     for field in ('fastq', 'fragments', 'bam'):
@@ -1874,7 +1895,7 @@ def planning_task(interaction, state, registry=None):
                     'Include UMAP and annotation in the accepted outputs.'
                     if current['annotation']['generate_umap'] else
                     'Skip optional UMAP computation. Continue annotation and its other available figures and downloads.'))
-    from .structured_parameters import parameter_projection,preparation_parameter_values
+    from .structured_parameters import parameter_projection
     if registry is None:
         from agent.orchestration.registry import build_default_tool_registry
         registry = build_default_tool_registry()
@@ -1883,8 +1904,7 @@ def planning_task(interaction, state, registry=None):
         from .local_resources import role_sources
         task['input_roles'] = [dict(role, input=source.selector)
                                for role, source in role_sources(group['roles'], group['members'], registry)]
-    settings = parameter_projection(interaction.admitted or {},state.interactions,registry,interaction=interaction)
-    prepared=preparation_parameter_values(interaction,state.interactions,registry)
+    settings, prepared = parameter_projection(current, state.interactions, registry, interaction=interaction)
     if prepared:task['prepared_parameter_values']=list(prepared)
     if settings:
         task['parameter_sources'] = {k:_serialize(current[k]) for k in
@@ -1894,6 +1914,12 @@ def planning_task(interaction, state, registry=None):
         task['parameter_binding'] = 'Exact researcher settings. Application binds these to matching operations; do not change values or introduce extra operations solely for settings.'
     if origin.turn_id == interaction.turn_id or not task:
         return task
+    rebind_references(task, origin, interaction, state)
+    return task
+
+
+def rebind_references(task, origin, interaction, state):
+    """Translate captured result handles by their accepted identities, in either direction."""
     from .turn_context import result_groups
     old = {g['handle']: g for g in result_groups(origin.snapshot, state)}
     current = result_groups(interaction.snapshot, state)
@@ -1910,11 +1936,12 @@ def planning_task(interaction, state, registry=None):
         task['references'] = [rebind(h) for h in task['references']]
     if 'input_results' in task:
         task['input_results'] = [rebind(h) for h in task['input_results']]
-    if 'visualization' in task:
+    if task.get('visualization'):
         for operand, key, _ in visualization_operands(task['visualization']):
             if operand[key].startswith('g'):
-                operand[key] = rebind(operand[key])
-    if 'comparison' in task:
+                handle, separator, slot = operand[key].partition(':')
+                operand[key] = rebind(handle) + separator + slot
+    if task.get('comparison'):
         for side in ('left', 'right'):
             if task['comparison'][side] != 'new':
                 task['comparison'][side] = rebind(task['comparison'][side])
@@ -1924,7 +1951,6 @@ def planning_task(interaction, state, registry=None):
         task['retained_parameters'] = [dict(row, candidates=[rebind(h) for h in row['candidates']])
             if 'candidates' in row else dict(row, result=rebind(row['result']))
             for row in task['retained_parameters'] if (row['tool'], row['argument'], row.get('native_function')) not in changed]
-    return task
 
 
 def admit(sessions, interaction, decision, inputs):
@@ -1945,7 +1971,8 @@ def admit(sessions, interaction, decision, inputs):
     admitted.update(intent)
     if decision.implementation_evidence is not None:
         admitted['implementation_evidence'] = decision.implementation_evidence
-        _requested_implementation(sessions._application.registry, admitted, interaction.utterance)
+        _validate_implementation(sessions._application.registry.get(decision.target),
+                                 decision.implementation_evidence, interaction.utterance)
     if decision.embedding_evidence is not None:
         if decision.embedding_evidence not in interaction.utterance:
             raise IntentError('ungrounded_operand')
@@ -2010,41 +2037,93 @@ def automatic_coordinate_figures(admitted):
     return 'visualization' in admitted.get('delivery', ()) and admitted.get('visualization') is None
 
 
-def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
+def product_context(interaction, context):
+    """Offer named results of the captured base separately from reusable inputs."""
+    task = context.task
+    drawing = task.get('visualization')
+    comparison = task.get('comparison')
+    uses = []
+    if drawing:
+        uses.extend('visualization_' + role for operand, key, role in visualization_operands(drawing)
+                    if operand[key] == 'new')
+    if comparison and 'new' in (comparison['left'], comparison['right']):
+        uses.append('comparison_result')
+    if task.get('annotation_umap', {}).get('generate'):
+        uses.extend(('visualization_coordinates', 'visualization_labels'))
+    return dict(task, product_uses=list(dict.fromkeys(uses)), retainable=retention_choices(interaction, context))
+
+
+def retention_choices(interaction, context):
+    groups = {member: group['handle'] for group in context.results for member in group['outputs']}
+    return [dict(name=row['output_name'], result=groups[row['handle']])
+            for row in interaction.snapshot.get('dialogue', {}).get('outputs', ())
+            if row['revision_id'] == interaction.base_revision_id and row['handle'] in groups]
+
+
+def planned_outputs(candidate, task, plan, registry, base):
+    """Realize only planned scientific products against prepared operations."""
+    from agent.orchestration.registry import scientific_products
+    from agent.tools.analysis.cell_result import planned_coordinates
+    steps = {s.step_id: s for s in plan.steps}
+    selections = []
+    coordinate_plot = task.get('visualization', {}).get('kind') == 'coordinate_plot'
+    for product in candidate.products:
+        # An authorized preparation change may have removed a producer.
+        if product.step_id not in steps:
+            continue
+        step = steps[product.step_id]
+        outputs = scientific_products(registry.get(step.tool_name), step.arguments)
+        if product.product not in outputs:
+            raise ValueError('The prepared operation cannot supply the requested product.')
+        uses = tuple(role for role in product.use if role in task['product_uses'])
+        if 'visualization_coordinates' in uses and (product.product != 'dataset' or not planned_coordinates(
+                step.tool_name, step.arguments, include_tsne=coordinate_plot)):
+            raise ValueError('The selected product does not contain the requested layout.')
+        if task.get('annotation_umap', {}).get('generate') and 'visualization_labels' in uses:
+            ports = registry.get(step.tool_name).semantic_planning.producer_ports
+            if not any(p.name == product.product and p.semantic_type == 'hierarchical_annotation_h5ad.v1'
+                       for p in ports):
+                raise ValueError('Annotation requires the annotated dataset for visualization.')
+        selections.append(OutputSelection(product.name, step.step_id, outputs[product.product], uses))
+    if not selections:
+        raise ValueError('No requested product remains in the prepared plan.')
+    for use in task['product_uses']:
+        members = [s.step_id for s in selections if use in selection_uses(s)]
+        multiple = coordinate_plot and use == 'visualization_coordinates'
+        if not members or len(members) != (len(set(members)) if multiple else 1):
+            raise ValueError('The prepared plan cannot supply the requested presentation.')
+    available = {o.name: o for o in base.outputs} if base else {}
+    return tuple(selections), tuple(available[name] for name in candidate.retain)
+
+
+def execute(sessions, interaction, admitted, *, prepared_plan=None, prepared=None, state=None):
     from agent.orchestration.planner import PlannerError
     from agent.orchestration.planning_diagnostics import PlanningDiagnosticStage
-    from agent.orchestration.error_policy import safe_message_for
-    from agent.orchestration.planning_model import PlanningModelError
     from agent.schemas import ErrorCategory
-    from .turns import _AdmittedPlanner, _update, TurnOutcome
-    from .service import ResearchAgentApplication
-    from .scientific_dialogue import _json
+    from .turns import _update, TurnOutcome
     from .local_resources import LocalResourceAdmission, ResourceAdmissionError
     app = sessions._application
     sid = sessions._interaction_session_id
     selected = 'selected_candidate' in admitted
-    state = sessions.load(sid)
+    state = state or sessions.load(sid)
     interaction = next(i for i in state.interactions if i.turn_id == interaction.turn_id)
-    intent = _execution_objective(replace(interaction, admitted=admitted), state.interactions)
+    interaction = replace(interaction, admitted=admitted)
+    interaction = replace(interaction, submission=execution_submission(interaction))
     context = None
-    interaction = replace(interaction, admitted=admitted, submission=execution_submission(
-        replace(interaction, admitted=admitted)))
-    if 'result_edit' in admitted or 'cluster_confirmation' in admitted:
+    if prepared is not None:
+        prepared_plan, context, candidate = prepared
+        intent = context.parameter_utterance
+    elif 'result_edit' in admitted or 'cluster_confirmation' in admitted:
         intent = admitted['objective']
-    elif selected:
-        from .guidance_selection import execution_context, planning_intent
-        context = execution_context(sessions, interaction, admitted)
-        intent = planning_intent(sessions, interaction, admitted, context)
-        context = replace(context, task=planning_task(interaction, sessions.load(sid), app.registry))
     else:
-        context, context_locators = sessions.execution_context_for_interaction(sid, interaction.turn_id,
-            admitted=admitted)
+        intent = _execution_objective(interaction, state.interactions)
+        context, _ = sessions.execution_context_for_interaction(
+            sid, interaction.turn_id, admitted=admitted, state=state)
     inputs = (interaction.submission['execution_inputs'] if interaction.submission and any(
         'pt_reference_roles' in r for r in admitted.get('native_resource_bindings', ())) else admitted['inputs'])
     request = AgentRequest(admitted['request_id'], intent, inputs)
     registered = interaction.submission is not None and 'registered_input' in interaction.submission
     resources = LocalResourceAdmission(app._workspace, registry=app.registry) if registered else None
-    resource_failure = None
     group_submission = None
     def select_outputs(plan):
         if 'cluster_confirmation' in admitted:
@@ -2052,210 +2131,51 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
             names = {evo.MERGE: 'refined cCRE landscape', evo.MACRO: 'Candidate macro-cCRE pairs'}
             return tuple(OutputSelection(names[step.tool_name], step.step_id, 'manifest_path')
                          for step in plan.steps), ()
-        if 'cluster_followup' in admitted:
-            step = next(step for step in plan.steps if step.tool_name == 'analyze_ccre_evolution')
-            return (OutputSelection('Cross-species regulatory landscape artifact', step.step_id, 'manifest_path'),), ()
         if 'native_failure' in admitted:
-            origin = next(i for i in sessions.load(sid).interactions
-                          if i.turn_id == admitted['continuation']['origin_turn_id'])
-            attempted = sessions.load(sid).turn(origin.turn_id)
+            attempted = state.turn(admitted['continuation']['origin_turn_id'])
             return attempted.selections, attempted.retained_outputs
         if 'result_edit' in admitted:
             from .session_state import OutputLocator
             return (tuple(OutputSelection(**row) for row in admitted['outputs']),
                     tuple(OutputLocator(**row) for row in admitted['retained_outputs']))
-        if len(plan.steps) == 1 and not any(admitted.get(key) for key in ('visualization', 'comparison')):
-            step, = plan.steps
-            spec = app.registry.get(step.tool_name)
-            delivery = spec.scientific_delivery
-            if delivery is not None and delivery.complete_output is not None:
-                field, label = delivery.complete_output
-                if field not in spec.result_contract.required_fields:
-                    raise ValueError('Complete delivery refers to an undeclared scientific result.')
-                return (OutputSelection(label, step.step_id, field),), ()
-        offered = [dict(step_id=s.step_id, tool=s.tool_name,
-                        outputs=list(app.registry.get(s.tool_name).result_contract.required_fields),
-                        scientific_outputs=[dict(port=p.name, semantic_type=p.semantic_type,
-                            fields=[m.field_name for m in p.members])
-                            for p in (app.registry.get(s.tool_name).semantic_planning.producer_ports
-                                      if app.registry.get(s.tool_name).semantic_planning else ())]) for s in plan.steps]
-        schema = _object(dict(outputs={'type':'array','minItems':1,'maxItems':32,
-            'items':_object(dict(name={'type':'string'}, step_id={'type':'string'}, output_key={'type':'string'}))}))
-        origin = _received_origin(interaction, sessions.load(sid).interactions)
-        drawing = (origin.admitted or {}).get('visualization')
-        comparison = (origin.admitted or {}).get('comparison')
-        purposes = []
-        if drawing is not None:
-            purposes.extend(dict.fromkeys('visualization_' + role
-                for operand, key, role in visualization_operands(drawing) if operand[key] == 'new'))
-        if comparison is not None and 'new' in (comparison['left'], comparison['right']):
-            purposes.append('comparison_result')
-        annotation_umap = (admitted.get('annotation') or {}).get('generate_umap') is True
-        if annotation_umap:
-            purposes.extend(p for p in ('visualization_coordinates', 'visualization_labels') if p not in purposes)
-        coordinate_plot = bool(drawing and drawing.get('kind') == 'coordinate_plot')
-        if 'visualization_coordinates' in purposes:
-            from agent.tools.analysis.cell_result import planned_coordinates
-            coordinate_steps = {step.step_id for step in plan.steps if planned_coordinates(
-                step.tool_name, step.arguments, include_tsne=coordinate_plot)}
-            if not coordinate_steps:
-                from agent.orchestration.error_policy import safe_message_for
-                raise PlannerError('PLANNED_FIGURE_UNAVAILABLE', safe_message_for('PLANNED_FIGURE_UNAVAILABLE'),
-                    category=ErrorCategory.INTERNAL_AGENT_ERROR, diagnostic_stage=PlanningDiagnosticStage.OUTPUT_SELECTION,
-                    diagnostic_reason_code='invalid_model_response')
-        if purposes:
-            item = schema['properties']['outputs']['items']
-            item['properties']['use'] = {'type':'array', 'maxItems':len(purposes),
-                                         'items':{'type':'string', 'enum':purposes}}
-            item['required'].append('use')
-        retention = {}
-        retained_offer = []
-        if not selected and context is not None:
-            for item in context.items:
-                for locator in context_locators[item.handle]:
-                    handle = 'retain.' + str(len(retention))
-                    retention[handle] = locator
-                    retained_offer.append(dict(handle=handle, context_handle=item.handle,
-                        semantic_type=item.binding.semantic_type, producer_tool=item.binding.tool_name,
-                        source_port=item.binding.source_port))
-            if retained_offer:
-                schema = _object(dict(**schema['properties'], retain={'type':'array','maxItems':32,
-                    'items':{'type':'string','enum':list(retention)}}))
-        selection_prompt = dict(output_selection_schema_version=2 if retained_offer else 1,
-            question=intent, current_utterance=('' if (interaction.submission or {}).get('clarification_choice')
-                                               else interaction.utterance), steps=offered,
-            instructions=(
-                'Select a relevant subset of 1 to 32 outputs of this actual plan to retain in the new revision. '
-                'Choose results that satisfy the user request; do not automatically enumerate every field from every step. '
-                'The current_utterance may add output-retention preferences while answering an earlier input prerequisite. Honor those preferences among the actual offered outputs; it never authorizes additional scientific steps. '
-                'A deterministic clarification-button label is not a new output-retention request and is omitted from current_utterance; preserve the original question and its requested scientific products. '
-                'Preserve multiple legitimate outputs when the user explicitly requests them. '
-                'For consecutive matrix operations on the same data, select the final matrix unless the user requests an intermediate matrix as a separate result. '
-                'The scientific_outputs metadata names reusable artifacts produced by this exact plan. Prefer retaining the relevant scientific artifact member (path or manifest) to scalar summaries alone; summaries remain readable through that artifact. Retain distinct requested artifacts separately, including DNA sequences when the requested result includes them. '
-                'For each selection, copy step_id exactly from an offered step and output_key exactly from that same step\'s outputs. '
-                'Never invent or repair step identities, output keys, scientific products or output relationships. '
-                'Each name is a nonblank string label and must be unique across all selections for the new revision, '
-                'including when different steps expose the same output_key. Names need not equal output keys; '
-                'write concise, natural scientific result titles in the language of the researcher’s request. '
-                'Name the analysis, measurement, or biological result and retain distinctions such as population, '
-                'grouping, initialization, or coloring when they help identify it. Leave internal manifests, matrices, '
-                'file formats, and delivery mechanisms out of the title unless the researcher requested that form. '
-                'Do not infer or append scientific steps.'))
-        if purposes:
-            selection_prompt['visualization'] = _serialize(drawing)
-            selection_prompt['comparison'] = _serialize(comparison)
-            selection_prompt['requested_output_uses'] = purposes
-            selection_prompt['instructions'] += (
-                ' Each output use is a list of explicitly requested purposes. Assign every offered purpose '
-                'to one selected output. A coordinate plot can select multiple requested layouts in order, '
-                'one per branch, each with visualization_coordinates and the same requested colorings. '
-                'visualization_coordinates identifies the requested newly computed coordinate result; visualization_labels '
-                'identifies the new result supplying the exact categorical field; comparison_result identifies '
-                'the explicitly requested new side of the comparison. Other outputs use=[]. '
-                'These are result selections, never new scientific steps or inferred workflow completion. '
-                'Never select by last-step or alias order.')
-            if annotation_umap:
-                selection_prompt['instructions'] += (
-                    ' Generate UMAP is additive to the annotation objective. Retain both the annotated original '
-                    'H5AD as visualization_labels and the native UMAP H5AD as visualization_coordinates, '
-                    'so each accepted scientific result remains available for exact continuation and parameter edits. '
-                    'Do not substitute scalar summaries for these two scientific artifacts.')
-        if retained_offer:
-            selection_prompt['retained_outputs'] = retained_offer
-            selection_prompt['instructions'] += (
-                ' Select retain handles explicitly for applicable captured upstream results needed in the continued analysis. '
-                'Do not retain everything, stale descendants or unrelated results. Return [] when no historical result should be kept. '
-                'Multiple handles for one context artifact are distinct named selections; do not choose an alias by first match. '
-                'Retention does not grant scientific authority to a new result. New and retained selections total at most 32.')
+        base = next((r for r in state.revisions if r.revision_id == interaction.base_revision_id), None)
         try:
-            raw_choice = model.complete(prompt=json.dumps(selection_prompt), response_schema=schema)
-        except PlanningModelError as exc:
-            retry_hint = ({} if exc.retry_after_seconds is None
-                          else {'retry_after_seconds': exc.retry_after_seconds})
-            raise PlannerError(exc.classified_code, safe_message_for(exc.classified_code),
-                category=ErrorCategory.ENVIRONMENT_ERROR,
-                diagnostic_stage=PlanningDiagnosticStage.OUTPUT_SELECTION,
-                diagnostic_reason_code='provider_call_failed', diagnostic_fields=retry_hint) from exc
-        try:
-            choice = _json(raw_choice)
-            _shape(choice, ('outputs', 'retain') if retained_offer else ('outputs',))
-            if type(choice['outputs']) is not list or not 1 <= len(choice['outputs']) <= 32:
-                raise IntentError('planning_failed')
-            selections = []
-            for item in choice['outputs']:
-                _shape(item, ('name','step_id','output_key') + (('use',) if purposes else ()))
-                options = [o for o in offered if o['step_id'] == item['step_id']]
-                if len(options) != 1 or item['output_key'] not in options[0]['outputs']:
-                    raise IntentError('planning_failed')
-                selections.append(OutputSelection(**item))
-            if len({o.name for o in selections}) != len(selections): raise IntentError('planning_failed')
-            if any(use not in purposes for s in selections for use in selection_uses(s)):
-                raise IntentError('planning_failed')
-            for purpose in purposes:
-                members = [s.step_id for s in selections if purpose in selection_uses(s)]
-                multiple = coordinate_plot and purpose == 'visualization_coordinates'
-                if not members or len(members) != (len(set(members)) if multiple else 1):
-                    raise IntentError('planning_failed')
-            if any('visualization_coordinates' in selection_uses(s) and s.step_id not in coordinate_steps
-                   for s in selections):
-                raise IntentError('planning_failed')
-            if annotation_umap and any(
-                    ('visualization_coordinates' in selection_uses(s) and s.output_key != 'matrix_path')
-                    or ('visualization_labels' in selection_uses(s) and
-                        (s.output_key != 'annotated_h5ad_path' or not any(
-                            p.step_id == s.step_id and p.tool_name == 'annotate_scATAC_cell_types' for p in plan.steps)))
-                    for s in selections):
-                raise IntentError('planning_failed')
-            retained = ()
-            if retained_offer:
-                handles = choice['retain']
-                if (type(handles) is not list
-                        or any(type(h) is not str or h not in retention for h in handles)
-                        or len(set(handles)) != len(handles)
-                        or len(handles) + len(selections) > 32):
-                    raise IntentError('planning_failed')
-                retained = tuple(retention[h] for h in handles)
-                if ({o.name for o in selections}.intersection(o.name for o in retained)
-                        or len({o.name for o in retained}) != len(retained)):
-                    raise IntentError('planning_failed')
-        except ValueError as exc:
-            raise PlannerError('PLANNER_OUTPUT_INVALID', 'The model returned an invalid output selection.',
+            return planned_outputs(candidate, delivery, plan, app.registry, base)
+        except (KeyError, ValueError) as exc:
+            raise PlannerError('PLANNER_OUTPUT_INVALID', 'The prepared plan cannot deliver the selected products.',
                 category=ErrorCategory.INTERNAL_AGENT_ERROR,
                 diagnostic_stage=PlanningDiagnosticStage.OUTPUT_SELECTION,
                 diagnostic_reason_code='invalid_model_response') from exc
-        return tuple(selections), retained
 
-    def accept(effective, plan, *, reserve=True):
-        """Validate the prepared plan; reservation also selects scientific outputs."""
-        nonlocal resource_failure, group_submission
-        if type(reserve) is not bool:
-            raise TypeError("Plan reservation policy must be boolean.")
+    def accept(plan):
+        nonlocal group_submission
         if prepared_plan is None:
             try:
-                _check_parameter_plan(app.registry, plan, admitted, sessions.load(sid).interactions, interaction=interaction)
+                _check_parameter_plan(app.registry, plan, admitted, state.interactions, interaction=interaction)
             except IntentError as exc:
                 if exc.reason == 'ambiguous_parameter':
-                    from agent.orchestration.planner import PlannerError
-                    from agent.schemas import ErrorCategory
                     raise PlannerError('AMBIGUOUS_PARAMETER_SCOPE',
                         'Please identify one unambiguous operation for the scoped scientific parameters.',
                         category=ErrorCategory.USER_INPUT_ERROR) from exc
                 raise
-        if reserve:
-            selections, retained = select_outputs(plan)
+        selections, retained = select_outputs(plan)
         if selected:
-            execution_context(sessions, interaction, admitted)
-        elif context is not None:
-            checked_context, checked_locators = sessions.execution_context_for_interaction(sid, interaction.turn_id,
-                admitted=admitted)
-            if checked_context != context or checked_locators != context_locators:
-                raise IntentError('unavailable_context')
+            from .guidance_selection import execution_context
+            try:
+                execution_context(sessions, sessions.load(sid), interaction, admitted)
+            except IntentError as exc:
+                raise PlannerError('INTERACTIVE_REFERENCE_INVALID', 'The selected scientific context changed.',
+                                   category=ErrorCategory.USER_INPUT_ERROR) from exc
+        # The executor authenticates consumed PriorOutputRefs. Only retained
+        # locators need an additional check after a semantic selection.
+        if retained:
+            sessions._validate_locators(retained)
         if registered or interaction.preparation is not None:
             # The last provider call has completed. Check application byte identity
             # before execution; scientific compatibility still belongs to the tools.
             try:
                 from .scientific_preparation import validate_direct_source
-                checked_sources = validate_direct_source(sessions.load(sid).interactions, interaction.preparation)
+                checked_sources = validate_direct_source(state.interactions, interaction.preparation)
                 from .scientific_context import verify_registered_selection
                 verify_registered_selection(resources or LocalResourceAdmission(app._workspace),
                                             sid, admitted.get('scientific_selection', {}), checked_sources)
@@ -2268,12 +2188,7 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
                        for key, value in interaction.submission['execution_inputs'].items()):
                     raise ResourceAdmissionError('LOCAL_RESOURCE_BINDING_INVALID')
             except ResourceAdmissionError as exc:
-                from agent.orchestration.planner import PlannerError
-                from agent.schemas import ErrorCategory
-                resource_failure = exc.error
                 raise PlannerError(exc.code, exc.message, category=ErrorCategory.RESOURCE_ERROR) from exc
-        if not reserve:
-            return
         def link(state):
             captured = next(i for i in state.interactions if i.turn_id == interaction.turn_id)
             if captured.preparation is not None:
@@ -2312,19 +2227,11 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
         from agent.orchestration.executor import retain_plan_outputs
         return retain_plan_outputs(plan, selections)
 
-    delegate = app.runtime.planner
-    if prepared_plan is not None:
-        class PreparedPlanner:
-            def plan(self, request, registry):
-                return prepared_plan
-        delegate = PreparedPlanner()
-    elif 'native_plan' in admitted:
+    if prepared_plan is None:
         from agent.schemas.run_state import _decode_plan
-        class PreparedPlanner:
-            def plan(self, request, registry):
-                return _decode_plan(admitted['native_plan'])
-        delegate = PreparedPlanner()
-    from agent.orchestration.active_context import planning_context, input_preparation
+        plan = _decode_plan(admitted['native_plan'])
+    else:
+        plan = prepared_plan
     from agent.orchestration.executor import execution_input_guard
     grouped = (registered and interaction.submission['registered_input'].get('composition')
         == 'scientific-role-selection.v1')
@@ -2332,24 +2239,28 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
         group_submission, step, arguments)) if grouped else None
     from .shared_resources import scientific_resource_scope
     reference_owner = getattr(sessions, '_reference_resources', None)
-    from .annotation_preparation import preparer
-    delivery = delivery_source(state, interaction)[1].admitted or {}
+    delivery = context.task if prepared is not None else (delivery_source(state, interaction)[1].admitted or {})
     from agent.orchestration.prior_outputs import session_runs
     with (session_runs(t.run_id for t in state.turns if t.run_id),
           scientific_resource_scope(None if reference_owner is None else reference_owner.library),
-          execution_input_guard(guard), input_preparation(preparer(sessions, interaction, admitted)),
-          planning_context(context) if context is not None else nullcontext()):
-        execution_app = ResearchAgentApplication(app.workspace_root,
-            planner=_AdmittedPlanner(delegate, accept), registry=app.registry, executor=app.runtime.executor,
-            automatic_coordinates=automatic_coordinate_figures(delivery))
-        result = execution_app.run(request)
+          execution_input_guard(guard)):
+        effective, workspace = app._prepare_request(request)
+        try:
+            plan = accept(plan)
+        except PlannerError as exc:
+            from .interactive_schemas import ClientError
+            _update(sessions, interaction.turn_id, status='failed')
+            return TurnOutcome('execute', 'failed', text=str(exc), error=ClientError(exc.code, str(exc)))
+        result = app._execute(workspace, app.runtime.run_prepared, effective, plan,
+                              automatic_coordinates=automatic_coordinate_figures(delivery))
     state = sessions.load(sid)
     if any(t.turn_id == interaction.turn_id for t in state.turns):
         try:
-            sessions._record_result(sid, interaction.turn_id, result)
+            state = sessions._record_result(sid, interaction.turn_id, result, captured=state)
         except ResourceAdmissionError as exc:
             return TurnOutcome('execute', 'failed', text=exc.message, error=exc.error)
-        state = sessions.recover(sid, interaction.turn_id)
+        if state.turn(interaction.turn_id).status in {'linked', 'ready'}:
+            state = sessions.recover(sid, interaction.turn_id)
         if state.turn(interaction.turn_id).status == 'failed':
             run = app.run_store.load(state.turn(interaction.turn_id).run_id)
             step = _native_count_step(run)
@@ -2381,7 +2292,7 @@ def execute(sessions, interaction, admitted, model, *, prepared_plan=None):
                 return TurnOutcome('clarify', 'clarification',
                     Clarify('missing_parameter_value', tuple(pending['missing']), True), error=step.error)
         return completion_outcome(state, interaction.turn_id, error=result.error)
-    error = resource_failure or result.error or next(iter(result.run_result.errors), None)
+    error = result.error or next(iter(result.run_result.errors), None)
     _update(sessions, interaction.turn_id, status='failed')
     return TurnOutcome('execute', 'failed', error=error,
         text=error.message if error is not None else

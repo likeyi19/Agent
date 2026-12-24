@@ -65,9 +65,11 @@ def test_native_repeated_step_edits_preserve_defaults_and_lineage(tmp_path, monk
     ad.AnnData(np.eye(4)).write_h5ad(inputs['input_path'])
     original_complete = model.complete
     def complete(**kwargs):
-        if 'output_selection_schema_version' in json.loads(kwargs['prompt']):
-            return json.dumps(dict(outputs=[dict(name=n, step_id=n, output_key='matrix_path') for n in ('scale','again')]))
-        return original_complete(**kwargs)
+        result = json.loads(original_complete(**kwargs))
+        if 'products' in json.loads(kwargs['prompt']):
+            result['decision']['products'] = [dict(name=s['step_id'],step_id=s['step_id'],product='dataset',use=[])
+                                              for s in result['decision']['steps']]
+        return json.dumps(result)
     model.complete = complete
     def application():
         return InteractiveAgentApplication(seed._application.workspace_root, registry=seed._application.registry,

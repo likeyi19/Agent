@@ -46,6 +46,9 @@ def natural(value):
         raise SessionError('Invalid session generation.')
 
 
+PRESENTATION_USES = ('visualization_labels', 'visualization_coordinates', 'comparison_result')
+
+
 @dataclass(frozen=True)
 class OutputSelection:
     """Explicit result member to retain; never an executable plan input."""
@@ -61,8 +64,7 @@ class OutputSelection:
             object.__setattr__(self, 'use', tuple(self.use))
         uses = selection_uses(self)
         if (len(uses) > 3 or len(set(uses)) != len(uses)
-                or any(value not in ('visualization_labels', 'visualization_coordinates', 'comparison_result')
-                       for value in uses)):
+                or any(value not in PRESENTATION_USES for value in uses)):
             raise SessionError('Invalid presentation use of a selected output.')
 
 
@@ -232,7 +234,8 @@ class Interaction:
         # Acquisition may have failed before a first candidate was bound.
         # Archive that partial answer ledger and use it to complete acquisition.
         changes = dict(status='interpreting', admitted=None, prerequisite=None, presentation=None)
-        if self.preparation and self.preparation['candidate_id'] is None:
+        if self.preparation and (self.preparation['candidate_id'] is None or
+                self.preparation.get('amendment', {}).get('replan') and 'candidate' not in self.preparation):
             changes['preparation'] = None
         return self.archive_failure(**changes)
 

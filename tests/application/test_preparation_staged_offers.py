@@ -62,7 +62,7 @@ def test_web_shaped_staged_answer_keeps_exact_original_and_new_source(tmp_path,e
     assert resources['control'].source_path!=resources['treatment'].source_path
     assert sum('turn_schema_version' in c for c in model.calls)==1
     assert sum('semantic_prompt_version' in c for c in model.calls)==1
-    assert all('output_selection_schema_version' in c for c in model.calls[calls:])
+    assert not model.calls[calls:]
     assert ResearchAgentApplication(app._application.workspace_root).sessions.load('session')==state
 
 

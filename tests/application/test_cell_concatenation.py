@@ -84,6 +84,7 @@ class Planner:
     model_id = 'offline-concat'
     target = owner.TOOL
     reuse = False
+    keep = None
 
     def complete(self, *, prompt, response_schema):
         public = json.loads(prompt)
@@ -122,12 +123,16 @@ class Planner:
                 sources = [dict(target=f'dataset_{i}', source=dict(kind='input', input=f'input_{i}_path'))
                            for i in range(1, 4)]
             step = dict(step_id='cells', tool=self.target, sources=sources, control_dependencies=[])
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step])))
-        if 'output_selection_schema_version' in public:
-            result = dict(outputs=[dict(name='cells', step_id='cells', output_key='manifest_path' if self.target == 'split_cells' else 'matrix_path')])
-            if public['output_selection_schema_version'] == 2:
-                result['retain'] = []
-            return json.dumps(result)
+            offered = public['products'][step['tool']]
+            port = offered.get('complete', 'dataset')
+            assert port in offered['choices']
+            keep = []
+            if self.keep:
+                old, = [o for o in public['research_context']['task']['retainable'] if o['name'] == self.keep]
+                keep.append(old['name'])
+            result = dict(name='Study s0 cells' if keep else 'cells', step_id=step['step_id'], product=port, use=[])
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step],
+                                                                  products=[result], retain=keep)))
         if 'dialogue_schema_version' in public:
             if public['focus'] == 'outcome':
                 error = public['evidence']['outcome']['error']
@@ -444,3 +449,21 @@ def test_collection_shares_membership_and_identity(tmp_path, research, monkeypat
                                      'parts', expected[-1]) == bindings[-1]
     with pytest.raises(AuthorityError):
         prior_outputs.bind_output(backend.run_store, backend.registry, turn.run_id, 'parts', f'dataset_{size + 1}')
+
+
+def test_keep_combined_result_alongside_a_subset(tmp_path, research, monkeypatch):
+    from agent.tools import _native_process
+    monkeypatch.setattr(_native_process, 'call', lambda operation, args, local: local())
+    app, model = research
+    combined = combine_registered(tmp_path, app)
+    assert combined.status == 'succeeded'
+    original, = app._application.sessions.load('session').revisions[0].outputs
+    model.target = 'subset_cells'
+    model.keep = original.name
+    view = app.submit_turn('session', 'subset', 'Select study s0 and keep the combined population alongside it.',
+        expected_generation=1, parameter_overrides=[dict(tool=model.target, argument='criteria',
+            value={'field_1':'study', 'in_1_1':'s0'})])
+    assert view.status == 'succeeded', view.to_dict()
+    subset, retained = app._application.sessions.load('session').revisions[-1].outputs
+    assert retained == original
+    assert subset.name == 'Study s0 cells' and subset.run_id == view.run_id

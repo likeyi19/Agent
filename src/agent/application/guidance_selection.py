@@ -79,9 +79,19 @@ def validate_selection(state, interaction, preceding):
     a = _serialize(interaction.admitted)
     if 'scope_selection' in a:
         return  # The exact captured plan continuation is checked by validate_scope.
+    from .preparation_state import PREPARATION_OUTPUT_FIELDS
+    optional = PREPARATION_OUTPUT_FIELDS | {'arguments', 'parameter_scope', 'native_plan', 'native_planning_trace'}
     _shape(a, ('kind','operation','tool','revision_id','request_id','inputs',
-               'selected_candidate','command_evidence','catalog_sha256') + tuple(k for k in ('arguments', 'parameter_scope', 'scope_selection', 'native_plan', 'native_planning_trace', 'native_resource_bindings', 'preparation_result') if k in a))
+               'selected_candidate','command_evidence','catalog_sha256') + tuple(optional.intersection(a)))
+    if a['request_id'] != 'turn-' + digest(dict(session=state.session_id, turn=interaction.turn_id)):
+        raise ValueError('Selection request identity changed.')
     r = a['selected_candidate']
+    if interaction.preparation and interaction.preparation['previous']:
+        origin = next(i for i in preceding if i.turn_id == interaction.preparation['task_origin'])
+        if any(a[key] != _serialize(origin.admitted[key]) for key in
+               ('kind', 'operation', 'selected_candidate', 'command_evidence', 'catalog_sha256', 'tool', 'revision_id')):
+            raise ValueError('Preparation changed the selected candidate.')
+        return
     if (a['kind'] != 'execute' or a['operation'] != 'plan'
             or r not in [_serialize(v) for v in candidates(preceding, interaction.snapshot)]
             or r['base_revision_id'] != interaction.base_revision_id
@@ -90,13 +100,10 @@ def validate_selection(state, interaction, preceding):
     origin = next(i for i in preceding if i.turn_id == r['origin_turn_id'])
     if a['catalog_sha256'] != origin.admitted['catalog_sha256']:
         raise ValueError('Selected catalog changed.')
-    if a['request_id'] != 'turn-' + digest(dict(session=state.session_id, turn=interaction.turn_id)):
-        raise ValueError('Selection request identity changed.')
     selection_evidence(interaction, r, a['command_evidence'])
 
 
-def _check(sessions, interaction, selected, catalog_sha256):
-    state = sessions.load(sessions._interaction_session_id)
+def _check(sessions, state, interaction, selected, catalog_sha256):
     if state.active_revision_id != interaction.base_revision_id or state.generation != interaction.base_generation:
         raise IntentError('ambiguous_revision')
     if selected['base_revision_id'] != interaction.base_revision_id:
@@ -108,7 +115,6 @@ def _check(sessions, interaction, selected, catalog_sha256):
         view = dialogue._load(sessions, state.session_id, target)
         if target['subject'] is not None and target['subject'] not in dialogue._subjects(view)[0]:
             raise IntentError('ambiguous_subject')
-    return state
 
 
 def _bindings(state, app, selected):
@@ -132,19 +138,26 @@ def _bindings(state, app, selected):
             yield target, binding
 
 
-def execution_context(sessions, interaction, admitted):
+def execution_context(sessions, state, interaction, admitted):
     """Readable discussion evidence must independently pass M15.3 authority."""
     selected = admitted['selected_candidate']
-    state = _check(sessions, interaction, selected, admitted['catalog_sha256'])
-    app = sessions._application
-    items, bindings = [], set()
-    for _, binding in _bindings(state, app, selected):
-        validate_binding(binding, store=app.run_store, registry=app.registry, integrity=True)
-        for offered in (binding, *companion_output_bindings(binding, app.run_store, app.registry)):
-            if offered not in bindings:
-                items.append(ActiveContextItem(f'ctx.{len(items)}', offered)); bindings.add(offered)
-    return ActivePlanningContext(state.session_id, interaction.base_revision_id,
-                                 interaction.base_generation, tuple(items))
+    try:
+        _check(sessions, state, interaction, selected, admitted['catalog_sha256'])
+        app = sessions._application
+        items, subjects = {}, []
+        for target, binding in _bindings(state, app, selected):
+            validate_binding(binding, store=app.run_store, registry=app.registry, integrity=True)
+            for offered in (binding, *companion_output_bindings(binding, app.run_store, app.registry)):
+                if offered not in items:
+                    items[offered] = ActiveContextItem(f'ctx.{len(items)}', offered)
+            subjects.append(dict(context_handle=items[binding].handle, output=target['output_name'],
+                                 subject=target['subject']))
+        return ActivePlanningContext(state.session_id, interaction.base_revision_id,
+                                     interaction.base_generation, tuple(items.values())), subjects
+    except IntentError:
+        raise
+    except (ValueError, RuntimeError, OSError, KeyError) as exc:
+        raise IntentError('unavailable_context') from exc
 
 
 def admit(sessions, interaction, decision, inputs):
@@ -167,20 +180,12 @@ def admit(sessions, interaction, decision, inputs):
         admitted['arguments'] = [asdict(d) for d in decision.arguments]
         admitted['inputs'] = _bind_arguments(registry=sessions._application.registry, utterance=interaction.utterance,
             inputs=admitted['inputs'], declarations=decision.arguments)
-    _check(sessions, interaction, selected, admitted['catalog_sha256'])
-    try: execution_context(sessions, interaction, admitted)
-    except (ValueError, RuntimeError, OSError, KeyError) as exc:
-        raise IntentError('unavailable_context') from exc
     return admitted
 
 
-def planning_intent(sessions, interaction, admitted, context):
-    state = sessions.load(sessions._interaction_session_id)
+def planning_intent(state, interaction, admitted, subjects):
     r = admitted['selected_candidate']
     objective = next(i.utterance for i in state.interactions if i.turn_id == r['objective_turn_id'])
-    subjects = [dict(context_handle=next(i.handle for i in context.items if i.binding == binding),
-                     output=target['output_name'], subject=target['subject'])
-                for target, binding in _bindings(state, sessions._application, r)]
     return json.dumps(dict(objective=objective, selection_intent='execute', selected_capability=r['capability'],
         captured_subjects=subjects,
         current_user_request=interaction.utterance,

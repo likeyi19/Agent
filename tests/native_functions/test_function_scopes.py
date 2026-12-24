@@ -139,7 +139,7 @@ def test_composed_unscoped_members_resolve_individually(tmp_path, repeated_pca):
     request = AgentRequest('composed', utterance, inputs)
 
     def analyze(interactions, current):
-        settings = parameter_projection(current.admitted, interactions, registry, interaction=current)
+        settings, _ = parameter_projection(current.admitted, interactions, registry, interaction=current)
         scope = ActivePlanningContext('session', None, 0, (), task={'parameter_overrides': settings})
         with planning_context(scope):
             return analyze_candidate(request, candidate, registry)
@@ -246,10 +246,13 @@ def test_interactive_mixed_calls_bind_one_upload_and_accept_ordered_outputs(tmp_
     from agent.providers import PlanningModelFactoryRegistry
     from agent.orchestration import PlanningModelProfile
     from agent.tools.analysis import native_matrix
+    from agent.tools import _native_process
+    monkeypatch.setattr(_native_process, 'call', lambda operation, args, local: local())
     utterance,raw=declarations(True);calls=[]
+    utterance += ' Keep both the spectral embedding and the neighbor graph.'
     source=tmp_path/'source.h5ad'
     data=ad.AnnData(np.ones((16,12)));data.var['selected']=True;data.write_h5ad(source)
-    def native(self, args, stage, matrix, *, direct_input):
+    def native(self, args, stage, matrix, *, direct_input=None):
         import anndata as ad
         matrix = ad.read_h5ad(direct_input['path'] if direct_input else stage / 'input.h5ad')
         calls.append(args)
@@ -262,14 +265,15 @@ def test_interactive_mixed_calls_bind_one_upload_and_accept_ordered_outputs(tmp_
             p=json.loads(prompt)
             if 'turn_schema_version' in p:
                 return json.dumps(dict(turn_schema_version=1,decision=dict(kind='execute_plan',target='run_snapatac2',arguments=raw,roles=[dict(tool='run_snapatac2',port='dataset',source='source.0')])))
-            if 'output_selection_schema_version' in p:return json.dumps(dict(outputs=[dict(name='neighbors',step_id='graph',output_key='matrix_path')]))
             if 'schema_version' in response_schema.get('properties',{}):
                 steps=[]
                 for step,fn,parent in [('pca','tl_spectral',None),('graph','pp_knn','pca')]:
                     sources=[dict(target=k,kind='input',input='run_snapatac2__'+fn+'__'+k) for k in ('function_name','kwargs')]
                     sources.append(dict(target='dataset',kind='input',input='input_path') if parent is None else dict(target='dataset',kind='step_port',step=parent,source_port='dataset'))
                     steps.append(dict(step_id=step,tool='run_snapatac2',sources=sources,control_dependencies=[]))
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps)))
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,retain=[],
+                    products=[dict(name=title, step_id=step['step_id'], product='dataset', use=[])
+                              for title,step in zip(('Spectral embedding','Neighbor graph'),steps,strict=True)])))
             raise RuntimeError('Generated prose is outside this simulated qualification')
     profile=PlanningModelProfile('test','scripted','scripted/native-scope');root=tmp_path/'workspace'
     app=InteractiveAgentApplication(root,model_profiles=(profile,),default_profile_id='test',approved_source_roots=(tmp_path,),planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted':lambda p:Model()}))
@@ -279,6 +283,7 @@ def test_interactive_mixed_calls_bind_one_upload_and_accept_ordered_outputs(tmp_
     done=app.submit_turn('mixed','first',utterance,expected_generation=0,registered_input=group).to_dict()
     state=app._application.sessions.load('mixed')
     assert len(state.revisions)==1 and len(calls)==2,done
+    assert [o.name for o in state.revisions[0].outputs] == ['Spectral embedding', 'Neighbor graph']
     run=app._application.run_store.load(state.turns[-1].run_id)
     assert run.steps[0].resolved_arguments['kwargs']=={'n_comps':8}
     assert run.steps[1].resolved_arguments['kwargs']=={'n_neighbors':12,'use_rep':'X_spectral'}
@@ -286,14 +291,14 @@ def test_interactive_mixed_calls_bind_one_upload_and_accept_ordered_outputs(tmp_
     from agent.application.dialogue_evidence import _explicit_user_parameter_facts, _Unavailable
     run = run.to_run_result()
     for step, planned in zip(run.steps, run.plan.steps):
-        facts = _explicit_user_parameter_facts(app, state, run, step, planned)
+        facts = _explicit_user_parameter_facts(app._application.sessions, state, run, step, planned)
         assert facts and facts[0].value['parameters'] == {
             'function_name': 'explicit_user_instruction', 'kwargs': 'explicit_user_instruction'}
     # Accepted execution values cannot substitute for the exact user declaration.
     step = run.steps[1]
     changed = replace(step, resolved_arguments={**step.resolved_arguments, 'kwargs': {'n_neighbors': 13}})
     with pytest.raises(_Unavailable):
-        _explicit_user_parameter_facts(app, state, run, changed, run.plan.steps[1])
+        _explicit_user_parameter_facts(app._application.sessions, state, run, changed, run.plan.steps[1])
     assert app._application.sessions.load('mixed').to_dict()==state.to_dict()
 
 

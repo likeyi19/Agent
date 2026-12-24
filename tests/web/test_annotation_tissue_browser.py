@@ -74,14 +74,12 @@ def test_annotation_scope_choice_from_managed_resource(tmp_path, monkeypatch, fi
                 return json.dumps(dict(turn_schema_version=1, decision=decision, language=language))
             if 'semantic_prompt_version' in payload:
                 self.calls.append(payload)
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                products=[dict(name='annotation',step_id='labels',product='dataset',use=[])], steps=[
                     dict(step_id='labels', tool='annotate_scATAC_cell_types', control_dependencies=[],
                         sources=[dict(target=port, source=dict(kind='input', input=argument))
                             for port, argument in [('source', 'input_path'), ('group_column', 'group_column'),
                                                    ('gene_anno', 'gene_anno_path')]])])))
-            if 'output_selection_schema_version' in payload:
-                self.calls.append(payload)
-                return json.dumps(dict(outputs=[dict(name='annotation', step_id='labels', output_key='annotated_h5ad_path')]))
             return super().complete(prompt=prompt, response_schema=response_schema)
 
     model = Annotation()

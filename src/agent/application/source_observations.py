@@ -381,6 +381,9 @@ def apply_source_choices(admitted, answers, requirements, registry, *, captured_
         and isinstance(a['value'], Mapping) and a['value'].get('source_input')]
     if not source_answers:
         return admitted
+    if registry is None:
+        from agent.orchestration.registry import build_default_tool_registry
+        registry = build_default_tool_registry()
     values = dict(admitted['inputs'])
     metadata = admitted.get('registered_input')
     if metadata is None and captured_group is not None:

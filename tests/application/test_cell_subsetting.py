@@ -168,15 +168,8 @@ def test_research_accepts_subset_and_resolves_current_and_explicit_sources(tmp_p
                 if self.target == 'summarize_cell_observations':
                     inputs.append(dict(target='statistic', source=dict(kind='registered_choice', choice='mean')))
                 step = dict(step_id='subset', tool=self.target, sources=inputs, control_dependencies=[])
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step])))
-            if 'output_selection_schema_version' in public:
-                assert 'natural scientific result titles' in public['instructions']
-                assert 'internal manifests' in public['instructions']
-                value = dict(outputs=[dict(name='cells', step_id='subset',
-                    output_key='manifest_path' if self.target == 'summarize_cell_observations' else 'matrix_path')])
-                if public['output_selection_schema_version'] == 2:
-                    value['retain'] = []
-                return json.dumps(value)
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                products=[dict(name='cells',step_id='subset',product='statistics' if self.target == 'summarize_cell_observations' else 'dataset',use=[])], steps=[step])))
             raise AssertionError('Prose is outside this test')
 
         def close(self):

@@ -351,11 +351,14 @@ def _reference_session(tmp_path, monkeypatch):
                             port = row['source']['handle']
                             item, = [o for o in request['active_outputs'] if o['source_port'] == port and o['producer_tool'] == self.producer]
                             row['source']['handle'] = item['handle']
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=self.steps)))
-            if 'output_selection_schema_version' in request:
-                return json.dumps(dict(outputs=[dict(step_id=op['step_id'], name=op['step_id'],
-                    output_key='model_path' if op['tool'] == owner.RDI_TRAIN else 'analysis_path' if op['tool'] in (owner.RDI_INFER, owner.QDM) else 'metrics_path')
-                    for op in self.steps], **({'retain':[]} if 'retained_outputs' in request else {})))
+                products = []
+                for op in self.steps:
+                    offer = request['products'][op['tool']]
+                    port = offer.get('complete', 'metrics')
+                    assert port in offer['choices']
+                    products.append(dict(step_id=op['step_id'],name=op['step_id'],product=port,use=[]))
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=self.steps,
+                                       products=products, retain=[])))
             if 'dialogue_schema_version' in request:
                 return json.dumps(dict(support='insufficient_evidence', paragraphs=[dict(kind='limitation',
                     text='Controlled session test.', citations=[], comparisons=[])]))
@@ -413,6 +416,10 @@ def test_matching_prior_dataset(tmp_path, monkeypatch):
     forbid_weights(monkeypatch)
     from agent.application.turn_context import revision_results
     state = app.sessions.load('s')
+    for role in ('model', 'dataset'):
+        focused, = state.scientific_focus[role]
+        assert focused['accepted']['source_port'] == role
+        assert focused['accepted']['manifest_sha256'] == result['manifest_sha256']
     saved, = revision_results(app.sessions, state, state.revisions[-1])
     assert saved['cell_capabilities']['representations'] == {'initial':'X_epiagent_initial'}
     assert 'cell_type' in saved['cell_capabilities']['obs_fields']

@@ -13,7 +13,7 @@ from agent.schemas.orchestration import _JsonModel, _serialize, freeze_json_mapp
 from agent.orchestration.scientific_inputs import ScientificInputRequired
 from .turn_decisions import IntentError, _object, _shape
 from .session_state import SessionConflictError
-from .turn_context import stored_step, result_groups as _result_groups, result_descriptions
+from .turn_context import result_groups as _result_groups, result_descriptions, result_steps
 from .sequence_result_details import DETAIL_SECTIONS as SEQUENCE_SECTIONS, SECTIONS as SEQUENCE_DETAILS
 from .dialogue_evidence import MAX_FIELDS as MAX_CLAIMS_PER_TARGET
 
@@ -115,7 +115,7 @@ def _referent_choices(captured, state, groups, preceding):
     return result
 
 
-def capture(sessions, state, snapshot, requested_predecessor, *, tool_names=None, selected_results=()):
+def capture(sessions, state, snapshot, requested_predecessor, *, selected_results=()):
     """Choose a unique conversation leaf at capture, never completion order."""
     completed = [i for i in state.interactions if i.status == 'answered' and _scientific(i)]
     if requested_predecessor is not None:
@@ -166,18 +166,17 @@ def capture(sessions, state, snapshot, requested_predecessor, *, tool_names=None
         raise IntentError('unavailable_context')
     outputs = []
     revisions = {r.revision_id:r for r in state.revisions}
-    for n, (rid, name) in enumerate(refs):
-        locator = next(o for o in revisions[rid].outputs if o.name == name)
-        tool = None if tool_names is None else tool_names.get((rid, name))
-        if tool is None:
-            tool = stored_step(sessions, locator).tool_name
+    locators = {(rid, name): next(o for o in revisions[rid].outputs if o.name == name) for rid, name in refs}
+    steps = result_steps(sessions, locators.values())
+    for n, ((rid, name), locator) in enumerate(locators.items()):
+        tool = steps[locator.run_id, locator.step_id][0].tool_name
         outputs.append(dict(handle=f'r{n}', revision_id=rid, output_name=name,
             accepted_step_sha256=locator.accepted_step_sha256, tool=tool,
             version=state.revisions.index(revisions[rid]) + 1,
             relations=[k for k, v in snapshot['relations'].items() if v == rid]))
     value = dict(outputs=outputs, predecessor=None if predecessor is None else predecessor.turn_id,
                  requested_predecessor=requested_predecessor, ambiguous=ambiguous, context=context)
-    value['results'] = result_descriptions(sessions, state, dict(snapshot, dialogue=value))
+    value['results'] = result_descriptions(sessions, state, dict(snapshot, dialogue=value), accepted=steps)
     if len(json.dumps(value, ensure_ascii=False).encode()) > MAX_TARGET_CONTEXT_BYTES:
         raise IntentError('unavailable_context')
     return value
@@ -1622,6 +1621,9 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None, presentati
     origin = None if interaction is None else delivery_source(state, interaction)[1]
     intent = {} if origin is None else origin.admitted or {}
     requested = intent.get('delivery', ())
+    if outcome.status == 'activated' and not recovering and presentation is None and 'cluster_refinement' in requested:
+        from .cluster_refinement import review
+        return review(sessions, state, interaction, outcome, model, origin=origin)
     limitations = []
     from .dialogue_evidence import figure_inventory
     figures, native_delivery, relationships = (), (), []
@@ -1805,12 +1807,12 @@ def explain_outcome(sessions, session_id, interaction, outcome, model):
         facts['pending_task_preserved'] = (preparation['status'] in ('NEEDS_INPUT', 'READY')
                                            and resumable(state, interaction))
         if facts['pending_task_preserved']:
-            from .preparation_state import origin_record
-            facts['preserved_objective'] = origin_record(state.interactions, interaction.preparation)['task']['objective']
+            from .dialogue_execution import effective_origin
+            facts['preserved_objective'] = effective_origin(interaction, state.interactions, execution=True).utterance
     if interaction.prerequisite is not None:
         origin = next((i for i in state.interactions
             if i.turn_id == interaction.prerequisite['origin_turn_id']), None)
-        facts['preserved_objective'] = None if origin is None else origin.utterance
+        facts.setdefault('preserved_objective', None if origin is None else origin.utterance)
         from .resource_continuation import pending_choices
         facts['requested_inputs'] = _serialize(pending_choices(interaction.prerequisite, state.interactions))
     public = dict(scope='recorded_interaction_outcome', targets=[], claims=[], meanings={},

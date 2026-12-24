@@ -22,15 +22,16 @@ def test_invalid_output_selection_has_safe_code_and_no_replay(tmp_path, monkeypa
         if chinese and 'turn_schema_version' in value:
             self.calls.append(value)
             return json.dumps(dict(turn_schema_version=1,decision=dict(kind='execute_plan',target='inspect_scATAC')))
-        if 'output_selection_schema_version' not in value:
-            return original(self, prompt=prompt, response_schema=response_schema)
-        self.calls.append(value)
-        outputs = [dict(name='inspection', step_id='inspect', output_key='n_cells')]
+        raw = original(self, prompt=prompt, response_schema=response_schema)
+        if 'semantic_prompt_version' not in value:
+            return raw
+        response = json.loads(raw)
+        products = response['decision']['products']
         if invalid == 'duplicate_name':
-            outputs.append(dict(name='inspection', step_id='inspect', output_key='n_features'))
+            products.append(dict(products[0], product='n_features'))
         else:
-            outputs[0]['output_key'] = 'unoffered_private_output'
-        return json.dumps(dict(outputs=outputs))
+            products[0]['product'] = 'unoffered_private_output'
+        return json.dumps(response)
 
     monkeypatch.setattr(ScriptedModel, 'complete', complete)
     backend = harness(tmp_path)
@@ -47,18 +48,16 @@ def test_invalid_output_selection_has_safe_code_and_no_replay(tmp_path, monkeypa
         assert view['response']['text']=='The operation failed validation or execution.'
         prompts=[c for m in backend.models for c in m.calls if c.get('focus')=='outcome']
         assert len(prompts)==1 and prompts[0]['question']==payload['utterance']
-        assert prompts[0]['evidence']['outcome']['preparation']['status']=='READY'
+        assert not prompts[0]['evidence']['outcome'].get('preparation')
         assert prompts[0]['evidence']['outcome']['science_started'] is False
         assert prompts[0]['evidence']['outcome']['error']['code']=='PLANNER_OUTPUT_INVALID'
         assert 'unoffered_private_output' not in json.dumps(view)
         assert not backend.science_calls
         state = backend.service._application.sessions.load('session')
         assert not state.turns and not state.revisions and state.generation == 0
-        run = backend.service._application.run_store.load(view['run_id'])
-        assert run.plan is None and not run.steps
-        assert run.errors[-1].code == 'PLANNER_OUTPUT_INVALID'
-        assert run.errors[-1].exception_type == 'PlannerError'
-        assert len(backend.models) == 1 and len(backend.models[0].calls) == 4
+        from agent.orchestration.run_store import RunNotFoundError
+        with pytest.raises(RunNotFoundError):
+            backend.service._application.run_store.load(view['run_id'])
         before = state.to_dict()
         calls = [(model, len(model.calls)) for model in backend.models]
         assert client.get('/api/v1/sessions/session/turns/first').json() == view

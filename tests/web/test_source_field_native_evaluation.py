@@ -45,10 +45,11 @@ class SourceModel(MultiInputModel):
                     source='source.1', mode='offered', value=LABEL,
                     literal=PHRASE, evidence=PHRASE)])
             return json.dumps(dict(turn_schema_version=1, decision=decision), ensure_ascii=False)
-        if 'output_selection_schema_version' in value:
-            return json.dumps(dict(outputs=[dict(name='communities',step_id='clustering',output_key='matrix_path'),
-                dict(name='evaluation',step_id='evaluation',output_key='report_path')]))
-        return super().complete(prompt=prompt, response_schema=response_schema)
+        result = json.loads(super().complete(prompt=prompt, response_schema=response_schema))
+        if 'products' in value:
+            step, = [s for s in result['decision']['steps'] if s['tool'] == 'run_snapatac2']
+            result['decision']['products'].append(dict(name='communities',step_id=step['step_id'],product='dataset',use=[]))
+        return json.dumps(result)
 
 
 @pytest.mark.parametrize('wrong_order', [False, True])
@@ -124,12 +125,11 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
             if 'turn_schema_version' in value:
                 return json.dumps(dict(turn_schema_version=1, language='zh-CN',
                     decision=dict(kind='execute_plan', target='evaluate_cell_clustering', roles=[], arguments=[])))
-            if 'output_selection_schema_version' in value:
-                return json.dumps(dict(outputs=[dict(name='evaluation', step_id='score', output_key='report_path')]))
             sources = [dict(target=port, source=dict(kind='input', input=argument))
                        for port, argument in (('analysis', 'analysis_path'), ('ground_truth_dataset', 'reference_h5ad_path'),
                                               ('cluster_key', 'cluster_key'))]
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                products=[dict(name='evaluation',step_id='score',product='clustering_evaluation',use=[])], steps=[
                 dict(step_id='score', tool='evaluate_cell_clustering', sources=sources, control_dependencies=[])])))
 
     started, release, advance = Event(), Event(), Event()

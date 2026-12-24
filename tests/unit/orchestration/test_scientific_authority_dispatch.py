@@ -264,3 +264,23 @@ def test_retired_annotation_kind_has_no_executable_authority_fallback():
     assert shared.qualified_port('annotate_scATAC_cell_types','annotation',registry)
     with pytest.raises(AuthorityError,match='Unsupported'):
         shared.proof_metadata('annotation',{},None,registry=registry)
+
+
+def test_verification_uses_registered_native_publication(monkeypatch):
+    from agent.schemas import PlanStep
+    from agent.orchestration.verifier import verify_step
+
+    registry = build_default_tool_registry()
+    spec = registry.get('concat_cells')
+    owner = spec.scientific_authority.native_publication
+    calls = []
+
+    def reject(self, arguments, result):
+        calls.append(self)
+        raise ValueError('No publication')
+
+    monkeypatch.setattr(type(owner), 'verify_result', reject)
+    verification = verify_step(PlanStep('combine', spec.name, {}), {}, {}, registry)
+    assert calls == [owner]
+    assert not verification.passed
+    assert any(check.name == 'native_matrix_integrity' and not check.passed for check in verification.checks)

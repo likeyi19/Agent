@@ -25,14 +25,18 @@ class Conversation(Replay):
 
     def complete(self, *, prompt, response_schema):
         value = json.loads(prompt)
-        if value.get('retained_outputs') and getattr(self, 'retain_parent', False):
-            return json.dumps(dict(outputs=[dict(name='continued', step_id='model_step', output_key='model_path')],
-                                   retain=[value['retained_outputs'][0]['handle']]))
         if self.continuation and 'turn_schema_version' in value:
             return json.dumps(dict(turn_schema_version=1, language='zh',
                 decision=execute(self.continuation, target=TRAIN, roles=[], context='current')))
         if self.continuation and 'semantic_prompt_version' in value:
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+            products = value['products'][TRAIN]
+            retain = []
+            if '保留' in value['user_request']:
+                parent, = value['research_context']['task']['retainable']
+                retain.append(parent['name'])
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=retain,
+                products=[dict(name='延长训练模型' if retain else '恢复训练模型', step_id='model_step',
+                               product=products['complete'], use=[])], steps=[
                 dict(step_id='model_step', tool=TRAIN, sources=[], control_dependencies=[])])))
         if 'dialogue_schema_version' in value and value.get('focus')!='outcome':
             claims=value['evidence']['claims']
@@ -157,7 +161,7 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
                 else:
                     assert a==b
             compare(load((parent,record)),load(saved("full")[0]))
-        text='从最新检查点再训练2步'
+        text='从最新检查点再训练2步，保留原模型'
         provider.continuation=[
             dict(tool=TRAIN,argument='checkpoint_selection',literal='最新检查点',value='latest',evidence=text),
             dict(tool=TRAIN,argument='extra_steps',literal='2',evidence=text)]
@@ -166,11 +170,9 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
         assert len(labels)==2 and any('结果 1' in label and '8 / 8' in label for label in labels)
         assert any('session.h5ad' in label and '3 / 8' in label for label in labels)
         print('Extend candidates',labels)
-        provider.retain_parent = True
         result=choose(app,question,'extension','resume_checkpoint',parent['checkpoint'])
         result = confirm_settings(app, result)
         assert result.status=='succeeded',result.to_dict()
-        provider.retain_parent = False
         from agent.application.structured_parameters import interaction_options
         from agent.application.scientific_context import model_choices
         from agent.application.turn_context import result_reference

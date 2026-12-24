@@ -704,6 +704,16 @@ class ScientificAuthorityHooks:
     verify_sources: bool = True
     independent_active_publications: bool = False
 
+    @property
+    def native_publication(self):
+        """Shared native contract registered through its bound description."""
+        from agent.tools.analysis import sequence_prediction
+        from agent.tools.analysis.native_publication import NativePublication
+        if self.describe is sequence_prediction.describe:
+            return sequence_prediction
+        owner = getattr(self.describe, '__self__', None)
+        return owner if isinstance(owner, NativePublication) else None
+
     def __post_init__(self):
         if type(self.kind) is not str or not self.kind.strip():
             raise ValueError('Scientific authority kind must be a non-empty string.')
@@ -900,6 +910,9 @@ class ToolSpec:
         if self.scientific_delivery is not None and (not isinstance(self.scientific_delivery, ScientificDeliverySpec)
                 or self.scientific_authority is None):
             raise TypeError('Scientific delivery requires reviewed metadata and scientific authority.')
+        if (self.scientific_delivery and self.scientific_delivery.complete_output
+                and self.scientific_delivery.complete_output[0] not in self.result_contract.required_fields):
+            raise ValueError('Complete delivery refers to an undeclared scientific result.')
         required = dict(self.required_arguments)
         optional = dict(self.optional_arguments)
         if not isinstance(self.application_inputs, frozenset) or not self.application_inputs <= required.keys() | optional.keys():
@@ -1259,7 +1272,7 @@ def _validate_semantic_registry(specs: tuple[ToolSpec, ...]) -> None:
 class ToolRegistry:
     """Process-local immutable allowlist of executable scientific tools."""
 
-    __slots__ = ("_specs", "_names")
+    __slots__ = ("_specs", "_names", "authority_kinds")
 
     def __init__(self, specs: tuple[ToolSpec, ...]) -> None:
         if not isinstance(specs, tuple):
@@ -1281,9 +1294,8 @@ class ToolRegistry:
             self, "_specs", MappingProxyType({spec.name: spec for spec in specs})
         )
         object.__setattr__(self, "_names", names)
-        if any(spec.scientific_authority is not None for spec in specs):
-            from agent.tools.scientific_authority import validate_registry_hooks
-            validate_registry_hooks(self)
+        from agent.tools.scientific_authority import validate_registry_hooks
+        object.__setattr__(self, "authority_kinds", MappingProxyType(validate_registry_hooks(self)))
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError("ToolRegistry is immutable after construction.")
@@ -2152,19 +2164,7 @@ def build_default_tool_registry() -> ToolRegistry:
                 ),
                 _semantic_argument_port("label_key", required=True),
                 _semantic_argument_port("output_dir", required=True),
-                SemanticConsumerPortSpec(
-                    "cluster_key",
-                    (_semantic_member("value", "cluster_key"),),
-                    False,
-                    request_sources=(
-                        _semantic_request(
-                            "cluster_key",
-                            _semantic_request_member("value", "cluster_key"),
-                        ),
-                    ),
-                    accepted_upstream_types=("cluster_key.v1",),
-                ),
-                *(_semantic_argument_port(key, required=False) for key in ("plot", "plot_umap", "umap_seed", "umap_slot", "neighbors_key", "use_rep")),
+                *(_semantic_argument_port(key, required=False) for key in ("cluster_key", "plot", "plot_umap", "umap_seed", "umap_slot", "neighbors_key", "use_rep")),
                 _semantic_argument_port("overwrite", required=False),
             ),
             producer_ports=(
@@ -3093,3 +3093,31 @@ __all__ = [
     "UnknownToolError",
     "build_default_tool_registry",
 ]
+
+
+def scientific_products(tool, arguments=None):
+    """Project scientific ports and other deliveries, narrowing conditional outputs at preparation."""
+    outputs = {}
+    fields = tool.result_contract.required_fields
+    for port in tool.semantic_planning.producer_ports:
+        field = port.publication_output_field or next((m.field_name for m in port.members
+            if m.field_name in fields and not m.field_name.endswith('_sha256')), None)
+        if field:
+            outputs[port.name] = field
+    if tool.planning and tool.planning.role is PlanningToolRole.INSPECTION:
+        for field in fields:
+            if field not in outputs.values() and not field.endswith('_sha256') and field != 'record_limit':
+                outputs[field.removesuffix('_path')] = field
+    for field, info in tool.result_contract.planning_fields.items():
+        if (info.downstream_bindable and field.endswith('_path') and field != 'manifest_path'
+                and field not in outputs.values()):
+            outputs.setdefault(field.removesuffix('_path'), field)
+    delivery = tool.scientific_delivery
+    if delivery and delivery.complete_output:
+        field, _ = delivery.complete_output
+        if field not in outputs.values():
+            outputs['complete'] = field
+    available = tool.native_functions and tool.native_functions.output_available
+    if arguments is not None and available:
+        return {name: key for name, key in outputs.items() if available(arguments, key)}
+    return outputs

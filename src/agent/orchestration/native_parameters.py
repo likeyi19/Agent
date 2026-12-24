@@ -128,7 +128,7 @@ def parameter_matches(steps, row, registry, admitted):
             raise IntentError('invalid_reference')
         port, _, _ = _group_port(registry, row['tool'], row['port'])
         annotation_source = row['tool'] == 'annotate_scATAC_cell_types' and port.name == 'source'
-        selected = [s for s in selected if plan_source_path(s.arguments.get(port.members[0].field_name), steps,
+        selected = [s for s in selected if plan_source_path(s.arguments.get(port.members[0].field_name), steps, registry,
                     retain_counts=annotation_source, group_column=(row['value'] if row['argument'] == 'group_column'
                         else s.arguments.get('group_column')))
                     == members[index]['source_path']]
@@ -144,17 +144,21 @@ def parameter_matches(steps, row, registry, admitted):
 def resolved_parameter(steps, row, registry, admitted, value, *, prepared_values=()):
     """One exact consumer/effective-value projection shared by bind and assert."""
     from agent.application.turn_decisions import IntentError
-    from agent.schemas.orchestration import _serialize
     selected=parameter_matches(steps,row,registry,admitted)
     if len(selected)!=1:
         raise IntentError('ambiguous_parameter' if selected else 'invalid_reference')
-    step=selected[0]
+    return selected[0], _effective_value(selected[0], row, value, prepared_values)
+
+
+def _effective_value(step, row, value, prepared_values):
+    from agent.application.turn_decisions import IntentError
+    from agent.schemas.orchestration import _serialize
     overrides=[r for r in prepared_values if r['step_id']==step.step_id and r['tool']==step.tool_name
         and r.get('native_function')==step.arguments.get('function_name') and r['argument']==row['argument']]
     if len(overrides)>1:raise IntentError('invalid_reference')
     if overrides:
         value=({**value,**overrides[0]['value']} if row['argument']=='kwargs' else overrides[0]['value'])
-    return step, _serialize(value)
+    return _serialize(value)
 
 
 def assert_native_parameter_scopes(steps, rows, registry, admitted):
@@ -249,15 +253,15 @@ def bind_structured_parameters(selected, settings, registry, request_inputs, *, 
     absent = object()
     for row, quoted in chain(((row, False) for row in settings), ((row, True) for row in quotes)):
         operations = tuple(AnalyzedOperation(step, tool, args, ()) for step, (tool, args) in bound.items())
-        candidates = [op.step_id for op in parameter_matches(operations, row, registry, scope)]
+        candidates = parameter_matches(operations, row, registry, scope)
         if len(candidates) != 1:
             if not candidates:
                 from .semantic_compiler import SemanticPlanCompileError
                 raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Explicit parameter has no selected consumer.')
             ambiguous = True
             continue
-        operation, effective = resolved_parameter(operations, row, registry, scope, row['value'],
-                                                  prepared_values=prepared)
+        operation, = candidates
+        effective = _effective_value(operation, row, row['value'], prepared)
         step = operation.step_id
         tool_name, arguments = bound[step]
         tool = registry.get(tool_name)

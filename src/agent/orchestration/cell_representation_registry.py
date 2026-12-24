@@ -489,6 +489,8 @@ def tool_specs():
                 if name in owner.TRAINERS and (k in owner.MODEL_ARGUMENTS or spec.planning and spec.planning.scientific_parameter))),
             scientific_delivery=delivery_spec(operation, 'scientific_native_result',
                 figures=operation.FIGURES,
+                complete_output=(port.publication_output_field or port.members[0].field_name,
+                                 name.replace('_', ' ').capitalize()),
                 tables=((('change-summary.tsv','tsv'), ('largest-changes.tsv', 'tsv')) if name in (owner.OSP_PREDICT,owner.PT_PREDICT) else ())
                        + ((('da_ccres.tsv.gz', 'tsv.gz'),) if name == owner.OSP_PREDICT else ()),
                 h5ad_roles=(owner.DATA_FILES[name],'population.h5ad') if name in (ko.REFERENCE,ko.SIMULATE) else (owner.DATA_FILES[name],) if name in owner.DATA_FILES else ()),
@@ -661,7 +663,8 @@ def integration_evaluation_spec():
         source_encodings={'dataset': ('h5ad',)}, source_input_types={'dataset': ('h5ad',)},
         scientific_contract=lambda _: ScientificContract(inputs={'dataset': {'format': 'h5ad'}},
             outputs={'dataset': {'format': 'h5ad', 'x': False}}, effects={'dataset_focus': 'preserve'}),
-        scientific_delivery=delivery_spec(ev, 'scientific_native_result', figures=ev.FIGURES, h5ad_roles=('comparison.h5ad',)),
+        scientific_delivery=delivery_spec(ev, 'scientific_native_result', figures=ev.FIGURES, h5ad_roles=('comparison.h5ad',),
+            complete_output=('metrics_path', 'Reference integration evaluation')),
         result_contract=ResultContract(ev.TOOL, ev.RESULT_FIELDS, planning_fields={
             k: _planning_result('Integration comparison publication.', bindable=True)
             for k in ev.RESULT_FIELDS if k.endswith(('_path', '_sha256'))}),

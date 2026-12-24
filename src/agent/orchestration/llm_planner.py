@@ -1200,9 +1200,8 @@ def _semantic_v4_plan(
         ) from exc
 
 
-def _semantic_v4_analysis(response, request, registry, contract, *, visible_tool_names=None):
+def _semantic_v4_analysis(response, request, registry, contract, analyze, *, visible_tool_names=None):
     from .semantic_wire_v4 import parse_semantic_wire_v4
-    from .semantic_compiler import analyze_candidate
     candidate = parse_semantic_wire_v4(response, request, registry, visible_tool_names=visible_tool_names)
     from .active_context import current_context
     context = current_context()
@@ -1212,7 +1211,7 @@ def _semantic_v4_analysis(response, request, registry, contract, *, visible_tool
             raise _invalid_output('The plan omitted a selected input consumer.', code='UNUSED_REQUEST_INPUT',
                 stage=PlanningDiagnosticStage.ARGUMENT_BINDING, reason_code='unused_request_source',
                 diagnostic_fields=dict(input_name=role['input'], tool_name=role['tool'], target_port=role['port']))
-    return analyze_candidate(request, candidate, registry, contract)
+    return analyze(request, candidate, registry, contract)
 
 
 class LLMPlanner:
@@ -1363,7 +1362,7 @@ class LLMPlanner:
         repair_context: PlanningRepairContext | None = None,
         scope: PlanningScope | None = None,
         on_provider_call: Callable[[PlanningDiagnosticContext], None] | None = None,
-        analysis_only: bool = False,
+        analyze: Callable | None = None,
     ) -> DiagnosedPlanningAttempt:
         """Construct one plan and sanitized diagnostics with exactly one model call."""
 
@@ -1574,8 +1573,8 @@ class LLMPlanner:
                 steps = _parse_response(response, request, registry)
             else:
                 assert semantic_contract is not None
-                if analysis_only:
-                    analysis = _semantic_v4_analysis(response, request, registry, semantic_contract,
+                if analyze is not None:
+                    analysis = _semantic_v4_analysis(response, request, registry, semantic_contract, analyze,
                         visible_tool_names=scope.visible_tool_names)
                     from .planning_diagnostics import DiagnosedCandidateAttempt
                     diagnostics.extend((context.diagnostic(PlanningDiagnosticStage.PARSE, 'JSON_PARSE_SUCCEEDED', 'succeeded'),
@@ -1720,7 +1719,7 @@ class LLMPlanner:
         )
         return DiagnosedPlanningAttempt(plan, context, tuple(diagnostics))
 
-    def acquire_candidate(self, request, registry, *, diagnostic_sink=lambda rows: None, should_cancel=None):
+    def acquire_candidate(self, request, registry, *, analyze=None, diagnostic_sink=lambda rows: None, should_cancel=None):
         """Acquire wire-v4 once under the existing total provider-call budget.
 
         Legitimate missing inputs are successful acquisition, not semantic repair.
@@ -1728,7 +1727,8 @@ class LLMPlanner:
         """
         if self._wire_mode is not PlanningWireMode.V4:
             raise ValueError('Interactive scientific preparation requires wire-v4 configuration.')
-        return self.plan_with_recovery(request, registry, analysis_only=True,
+        from .semantic_compiler import analyze_candidate
+        return self.plan_with_recovery(request, registry, analyze=analyze or analyze_candidate,
             validate_candidate=lambda attempt: (None, ()), diagnostic_sink=diagnostic_sink,
             should_cancel=should_cancel)
 
@@ -1740,7 +1740,7 @@ class LLMPlanner:
         validate_candidate: CandidateValidator,
         diagnostic_sink: PlanningDiagnosticSink,
         should_cancel: PlanningCancellationCheck | None = None,
-        analysis_only: bool = False,
+        analyze: Callable | None = None,
     ) -> RecoveredPlanningAttempt:
         """Acquire one Plan with bounded primary recovery and configured failover."""
 
@@ -1843,7 +1843,7 @@ class LLMPlanner:
                 repair_context=repair_context,
                 scope=scope,
                 on_provider_call=on_provider_call,
-                analysis_only=analysis_only,
+                analyze=analyze,
             )
 
         return self._recovery.acquire(

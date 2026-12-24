@@ -24,7 +24,8 @@ PROFILE = PlanningModelProfile('structured', 'scripted', 'structured-transport-t
 class Model:
     model_id = PROFILE.model_id
 
-    def __init__(self, *, repeated=False, missing=(), declaration=None):
+    def __init__(self, *, repeated=False, missing=(), declaration=None, context=None):
+        self.context = context
         self.calls = []
         self.interpret = True
         self.repeated, self.missing, self.declaration = repeated, missing, declaration
@@ -35,11 +36,11 @@ class Model:
         if 'turn_schema_version' in value:
             assert self.interpret, 'Unexpected Interpreter call on typed continuation'
             decision = dict(kind='execute_plan', target='run_scanpy', missing_parameters=list(self.missing))
+            if self.context:
+                decision['context'] = self.context
             if self.declaration:
                 decision['arguments'] = [self.declaration]
             return json.dumps(dict(turn_schema_version=1, decision=decision))
-        if 'output_selection_schema_version' in value:
-            return json.dumps(dict(outputs=[dict(name='scaled', step_id='scale', output_key='matrix_path')]))
         assert 'clarification' not in value, 'Unexpected clarification rewrite'
         fn = lambda name: dict(target='function_name', source=dict(kind='registered_choice', choice=name))
         steps = [dict(step_id='scale', tool='run_scanpy', sources=[fn('pp.scale'),
@@ -48,7 +49,8 @@ class Model:
             steps[0]['sources']=[s for s in steps[0]['sources'] if s['target']!='dataset']
         steps.append(dict(step_id='again', tool='run_scanpy', sources=[fn('pp.scale' if self.repeated else 'pp.log1p'),
             dict(target='dataset', source=dict(kind='step_port', step='scale', source_port='dataset'))], control_dependencies=[]))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps)))
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps, retain=[],
+            products=[dict(name='scaled', step_id=steps[0]['step_id'], product='dataset', use=[])])))
 
 
 def setup(tmp_path, **options):
@@ -142,14 +144,14 @@ def test_repeated_operation_offers_actual_steps_and_reuses_captured_plan(tmp_pat
     assert [r['value'] for r in first.clarification_choices] == ['scale', 'again']
     assert not executor.plans
     model.interpret = False
-    planned = len([c for c in model.calls if 'turn_schema_version' not in c and 'output_selection_schema_version' not in c])
-    second = app.submit_turn('session', 'choose', 'again', expected_generation=0,
+    planned = len([c for c in model.calls if 'semantic_prompt_version' in c])
+    second = app.submit_turn('session', 'choose', '', expected_generation=0,
         clarification_choice=dict(question_turn_id='task', handle=choice(first, value='again')['handle']))
     assert second.error.code == 'TEST_SCIENCE_WITHHELD', second.to_dict()
     scale, again = executor.plans[0].steps
     assert 'kwargs' not in scale.arguments
     assert _serialize(again.arguments['kwargs']) == {'max_value': 5}
-    assert len([c for c in model.calls if 'turn_schema_version' not in c and 'output_selection_schema_version' not in c]) == planned
+    assert len([c for c in model.calls if 'semantic_prompt_version' in c]) == planned
     assert app._application.sessions.load('session').interactions[-1].preparation['previous'] == 'task'
 
 
@@ -239,10 +241,10 @@ def test_two_ambiguous_parameters_resolve_in_the_same_saved_plan(tmp_path):
         execution_inputs=inputs, parameter_overrides=[setting('kwargs', {'max_value': 5}), setting('count_slot', 'X')])
     assert first.status == 'clarification', first.to_dict()
     model.interpret = False
-    second = app.submit_turn('session', 'first-scope', 'scale', expected_generation=0,
+    second = app.submit_turn('session', 'first-scope', '', expected_generation=0,
         clarification_choice=dict(question_turn_id='task', handle=choice(first, argument='kwargs', value='scale')['handle']))
     assert second.status == 'clarification', second.to_dict()
-    third = app.submit_turn('session', 'second-scope', 'again', expected_generation=0,
+    third = app.submit_turn('session', 'second-scope', '', expected_generation=0,
         clarification_choice=dict(question_turn_id='first-scope', handle=choice(second, argument='count_slot', value='again')['handle']))
     assert third.error.code == 'TEST_SCIENCE_WITHHELD', third.to_dict()
     scale, again = executor.plans[0].steps
@@ -348,7 +350,7 @@ def test_common_response_preserves_actual_owner_requirements():
         Clarify('missing_resources', (question,))), model=model)
     assert result.text == '请说明输入矩阵的测量含义。'
     assert model.calls[0]['evidence']['outcome']['clarification']['choices'] == [question]
-    assert len(model.calls) == 2
+    assert all(c['focus'] == 'outcome' for c in model.calls)
 
 
 def test_accepted_structured_parameters_remain_readable_without_native_replay(tmp_path, monkeypatch):

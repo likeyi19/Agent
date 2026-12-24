@@ -69,17 +69,7 @@ class PlotModel(Model):
             summary = [r['id'] for r in offered if r['field'] == 'n_cells'][:1]
             return json.dumps(dict(support='supported', summary=summary, paragraphs=[dict(
                 kind='limitation', text='See the accepted result.', citations=[], comparisons=[])]))
-        if 'output_selection_schema_version' in value:
-            step = value['steps'][-1]['step_id']
-            if step == 'evaluation':
-                return json.dumps(dict(outputs=[dict(name='evaluation', step_id=step, output_key='report_path')], retain=[]))
-            outputs = [dict(name='layout' if step == 'umap' else 'clusters', step_id=step, output_key='matrix_path')]
-            if 'requested_output_uses' in value:
-                outputs[0]['use'] = value['requested_output_uses']
-            result = dict(outputs=outputs)
-            if 'retained_outputs' in value:
-                result['retain'] = []
-            return json.dumps(result)
+        uses = value['research_context']['task']['product_uses']
         context = value.get('active_outputs')
         if question.startswith('Evaluate'):
             source = next(row['handle'] for row in context if row.get('function_name') == 'scanpy.tl.umap'
@@ -88,7 +78,8 @@ class PlotModel(Model):
                        for port in ('analysis', 'ground_truth_dataset')]
             if 'celltype_alt instead' in question:
                 sources.append(dict(target='label_key', source=dict(kind='input', input='label_key')))
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[], products=[dict(
+            name='evaluation',step_id='evaluation',product='clustering_evaluation',use=uses)], steps=[
                 dict(step_id='evaluation', tool='evaluate_cell_clustering', control_dependencies=[], sources=sources)])))
         if self.same_run or not context:
             original = self.umap
@@ -98,12 +89,16 @@ class PlotModel(Model):
                 steps = planned['decision']['steps']
                 del steps[0]  # Existing PCA coordinates are the actual neighbors operand.
                 steps[0]['sources'][0]['source'] = dict(kind='input', input='input_path')
+                operation = 'umap' if self.same_run else 'clusters'
+                planned['decision']['products'] = [dict(name='layout' if self.same_run else 'clusters',
+                    step_id=operation, product='dataset', use=uses)]
                 return json.dumps(planned)
             finally:
                 self.umap = original
         handles = context
         source = next(row['handle'] for row in handles if row['handle'].startswith('ctx.'))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[], products=[dict(
+            name='layout',step_id='umap',product='dataset',use=uses)], steps=[
             dict(step_id='umap', tool='run_scanpy', control_dependencies=[], sources=[
                 dict(target='dataset', source=dict(kind='context', handle=source)),
                 dict(target='function_name', source=dict(kind='registered_choice',
@@ -175,7 +170,7 @@ def test_multicoloring_and_reference_count_survive_exact_clarification(tmp_path,
 
     def completion(*, prompt, response_schema):
         value = json.loads(prompt)
-        assert 'output_selection_schema_version' in value or 'dialogue_schema_version' in value
+        assert 'dialogue_schema_version' in value
         calls.append(value)
         return normal_completion(prompt=prompt, response_schema=response_schema)
 
@@ -197,7 +192,7 @@ def test_multicoloring_and_reference_count_survive_exact_clarification(tmp_path,
     state = app._application.sessions.load('plots')
     assert len(state.turns) == 1
     assert state.interactions[0].preparation['candidate_id'] == state.interactions[1].preparation['candidate_id']
-    assert len(calls) == 2 and model.evidence[-1]['delivery']['visualization'] == 'delivered'
+    assert calls and model.evidence[-1]['delivery']['visualization'] == 'delivered'
 
 
 def test_completed_request_owns_drawing_actions_and_upstream_facts(tmp_path, monkeypatch):
@@ -420,8 +415,7 @@ def test_two_selected_layouts_share_each_fit_across_colorings(tmp_path, monkeypa
                 steps[-1]['sources'][0],
                 dict(target='function_name', source=dict(kind='registered_choice', choice='tl.tsne')),
                 dict(target='use_rep', source=dict(kind='registered_choice', choice='X_pca'))]))
-        if 'output_selection_schema_version' in request:
-            reply['outputs'] = [dict(name=step, step_id=step, output_key='matrix_path',
+            reply['decision']['products'] = [dict(name=step, step_id=step, product='dataset',
                                      use=['visualization_coordinates']) for step in ('umap', 'tsne')]
         return json.dumps(reply)
 
@@ -471,8 +465,6 @@ def test_evaluation_tables_and_coordinates_across_turns(tmp_path, monkeypatch, p
                 decision = dict(kind='answer_scientific', target=dict(output=handle, subject=None),
                                 comparison=None, focus='question', visualization=drawing)
             return json.dumps(dict(turn_schema_version=1, decision=decision))
-        if 'output_selection_schema_version' in request:
-            return json.dumps(dict(outputs=[dict(name='scores', step_id='score', output_key='manifest_path')]))
         if 'dialogue_schema_version' in request:
             return original(prompt=prompt, response_schema=response_schema)
         sources = [dict(target=k, source=dict(kind='input', input=v)) for k,v in
@@ -481,7 +473,8 @@ def test_evaluation_tables_and_coordinates_across_turns(tmp_path, monkeypatch, p
             sources.append(dict(target='coordinates', source=dict(kind='input', input='coordinates_path')))
         sources.append(dict(target='plot',source=dict(kind='input', input='plot')))
         sources.append(dict(target='evaluation',source=dict(kind='registered_choice',choice='classification')))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[], products=[dict(
+            name='scores',step_id='score',product='evaluation',use=[])], steps=[
             dict(step_id='score', tool=tool, control_dependencies=[], sources=sources)])))
 
     monkeypatch.setattr(model, 'complete', complete)

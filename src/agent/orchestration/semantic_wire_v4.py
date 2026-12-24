@@ -28,6 +28,7 @@ from .semantic_compiler import (
     SemanticContextSource,
     SemanticRegisteredChoiceSource,
     SemanticPlanCandidate,
+    PlannedProduct,
     SemanticPlanStep,
     SemanticQuotedParameter,
     SemanticRequestInputSource,
@@ -273,6 +274,16 @@ def build_semantic_wire_v4_schema(
             },
         }
     )
+    if active and 'product_uses' in active.task:
+        uses = active.task['product_uses']
+        text = {'type': 'string'}
+        product = _closed_object_schema(dict(step_id=text, product=text, name=text,
+            use=dict(type='array', items={'enum': uses} if uses else text, maxItems=len(uses))))
+        names = tuple(row['name'] for row in active.task['retainable'])
+        definitions['plan_decision'] = _closed_object_schema(dict(
+            definitions['plan_decision']['properties'],
+            products=dict(type='array', minItems=1, maxItems=32, items=product),
+            retain=dict(type='array', maxItems=len(names), items={'enum': names} if names else text)))
     definitions["unsupported_decision"] = _closed_object_schema(
         {
             "kind": {"type": "string", "enum": ("unsupported",)},
@@ -624,14 +635,39 @@ def parse_semantic_wire_v4(
         raise _invalid_output(
             "Wire-v4 decision kind must be 'plan' or 'unsupported'."
         )
+    from .active_context import current_context
+    active = current_context()
+    products = active and 'product_uses' in active.task
     _require_fields(
         decision,
-        required=frozenset({"kind", "steps"}),
+        required=frozenset({'kind', 'steps', 'products', 'retain'} if products else {'kind', 'steps'}),
         context="Wire-v4 plan decision",
     )
-    return _parse_steps(
+    candidate = _parse_steps(
         decision["steps"], request=request, registry=registry, visible_tool_names=visible_tool_names
     )
+    if not products:
+        return candidate
+    from .registry import scientific_products
+    try:
+        if not isinstance(decision['products'], list) or not decision['products'] or not isinstance(decision['retain'], list):
+            raise ValueError
+        planned = []
+        tools = {s.step_id: registry.get(s.tool_name) for s in candidate.steps}
+        for row in decision['products']:
+            if not isinstance(row, dict) or not isinstance(row.get('use'), list):
+                raise ValueError
+            product = PlannedProduct(**dict(row, use=tuple(row['use'])))
+            if product.product not in scientific_products(tools[product.step_id]):
+                raise ValueError
+            planned.append(product)
+        if not set(decision['retain']) <= {r['name'] for r in active.task['retainable']}:
+            raise ValueError
+        if {use for p in planned for use in p.use} != set(active.task['product_uses']):
+            raise ValueError
+        return SemanticPlanCandidate(candidate.steps, tuple(planned), tuple(decision['retain']))
+    except (KeyError, ValueError, TypeError) as exc:
+        raise _invalid_output('Invalid planned scientific products or retained results.') from exc
 
 
 __all__ = [

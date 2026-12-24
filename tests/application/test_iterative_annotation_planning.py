@@ -157,20 +157,6 @@ def test_optional_umap_click_preserves_supplied_groups_and_ordinary_planning(tmp
                     annotation=declaration_dict(AnnotationDeclaration(source='source.0',species='human',assembly='hg38',context='ALL')),
                     arguments=[dict(tool='annotate_scATAC_cell_types', argument='group_column',
                         source='source.0', mode='offered', value='groups', literal='groups', evidence='groups')])))
-            if 'output_selection_schema_version' in value:
-                assert value['question'] == 'Annotate using groups.'
-                assert value['current_utterance'] == ('' if choice != 'available' else 'Annotate using groups.')
-                outputs=[dict(name='annotation',step_id='annotation',output_key='annotated_h5ad_path')]
-                if choice=='generate': outputs.append(dict(name='umap',step_id='umap',output_key='matrix_path'))
-                if value.get('requested_output_uses'):
-                    assert set(value['requested_output_uses']) == {'visualization_labels', 'visualization_coordinates'}
-                    for output in outputs:
-                        output['use'] = ['visualization_labels' if output['step_id']=='annotation' else 'visualization_coordinates']
-                if invalid_port == 'omit_umap': outputs = [o for o in outputs if o['step_id'] != 'umap']
-                if invalid_port == 'omit_annotation': outputs = [o for o in outputs if o['step_id'] != 'annotation']
-                if invalid_port == 'wrong_output': outputs[1]['output_key'] = 'n_cells'
-                if invalid_port == 'wrong_identity': outputs[1]['step_id'] = 'spectral'
-                return json.dumps(dict(outputs=outputs))
             task=value['research_context']['task']
             if choice != 'available': assert task['annotation_umap']['generate'] == (choice=='generate')
             source=lambda target, **kw: dict(target=target,source=kw)
@@ -193,7 +179,17 @@ def test_optional_umap_click_preserves_supplied_groups_and_ordinary_planning(tmp
             if 'repair' in value:
                 expected='AMBIGUOUS_SOURCE_PORT' if invalid_port=='ambiguous_native_dataset' else 'WRONG_SOURCE_PORT'
                 assert expected in json.dumps(value['repair'])
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps)))
+            assert value['user_request'] == 'Annotate using groups.'
+            products = [dict(name='annotation',step_id='annotation',product='dataset',use=[])]
+            if task['product_uses']:
+                assert set(task['product_uses']) == {'visualization_labels', 'visualization_coordinates'}
+                products[0]['use'] = ['visualization_labels']
+                products.append(dict(name='umap',step_id='umap',product='dataset',use=['visualization_coordinates']))
+            if invalid_port == 'omit_umap': products = products[:1]
+            if invalid_port == 'omit_annotation': products = products[1:]
+            if invalid_port == 'wrong_output': products[1]['product'] = 'n_cells'
+            if invalid_port == 'wrong_identity': products[1]['step_id'] = 'spectral'
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,products=products,retain=[])))
     registry=build_default_tool_registry(); executor=WithholdScience(registry)
     profile=PlanningModelProfile('planning','scripted','optional-umap')
     app=InteractiveAgentApplication(tmp_path/'workspace',registry=registry,executor=executor,
@@ -304,14 +300,13 @@ def test_uploaded_original_column_binding_and_deterministic_choice(tmp_path, mon
                     required_roles=[],roles=[],arguments=args,
                     annotation=declaration_dict(AnnotationDeclaration(source='source.0',grouping_strategy='reuse_only',generate_umap=False,
                         species='Homo sapiens',assembly='hg38',context='ALL')))))
-            if 'output_selection_schema_version' in value:
-                return json.dumps(dict(outputs=[dict(name='annotation',step_id='annotation',output_key='annotated_h5ad_path')]))
             source=lambda target, **kw:dict(target=target,source=kw)
             sources=[source('source',kind='input',input='input_path')]
             # Compiler binds the exact user input; no model-supplied column text.
             if selection in ('explicit', 'species') or len([c for c in calls if 'schema_version' in c])>1:
                 sources.append(source('group_column',kind='input',input='group_column'))
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[dict(step_id='annotation',
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+                products=[dict(name='annotation',step_id='annotation',product='dataset',use=[])],steps=[dict(step_id='annotation',
                 tool='annotate_scATAC_cell_types',sources=sources,control_dependencies=[])])))
     profile=PlanningModelProfile('planning','scripted','supplied-groups')
     registry=build_default_tool_registry();executor=WithholdScience(registry)

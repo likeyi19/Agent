@@ -73,7 +73,7 @@ def fail_stage(monkeypatch, stage, codes):
     return calls
 
 
-@pytest.mark.parametrize('stage', ['turn_schema_version', 'semantic_prompt_version', 'output_selection_schema_version'])
+@pytest.mark.parametrize('stage', ['turn_schema_version', 'semantic_prompt_version' ])
 def test_provider_attempt_is_single_use_and_replays_only_before_execution(tmp_path, monkeypatch, stage):
     h = harness(tmp_path)
     # The existing planner has one bounded transport retry. Exhaust it
@@ -229,22 +229,23 @@ def test_recovery_preserves_corrupt_evidence_and_shows_latest_stage(tmp_path, mo
     assert len(saved.revisions) == 1 and h.science_calls == ['inspect_scATAC']
 
 
-def test_missing_planning_run_is_not_retry_authority(tmp_path, monkeypatch):
-    from agent.orchestration.run_store import RunNotFoundError
+def test_preparation_failure_does_not_authorize_a_retry_after_scientific_reservation(tmp_path, monkeypatch):
     h = harness(tmp_path)
-    fail_stage(monkeypatch, 'output_selection_schema_version', ['PROVIDER_TIMEOUT'])
+    fail_stage(monkeypatch, 'semantic_prompt_version', ['PROVIDER_TIMEOUT'] * 2)
     failed = submit(h)
     assert failed.retry_attempt == 0 and failed.run_id
+    from agent.orchestration.run_store import RunNotFoundError
     store = h.service._application.run_store
-    original = store.load
-
-    def unavailable(run_id):
-        if run_id == failed.run_id:
-            raise RunNotFoundError(run_id)
-        return original(run_id)
-
-    monkeypatch.setattr(store, 'load', unavailable)
-    assert h.service.turn('session', 'inspect').retry_attempt is None
-    with pytest.raises(InteractiveBoundaryError):
-        h.service.retry_turn('session', 'inspect', attempt=0)
+    with pytest.raises(RunNotFoundError):
+        store.load(failed.run_id)
     assert not h.science_calls
+    from dataclasses import replace
+    state = h.service._load('session')
+    last = state.interactions[-1]
+    assert h.service._retry_attempt(state, last, None) == 0
+    ready = replace(last, admitted=dict(last.admitted or {}, preparation_result=dict(status='READY')))
+    assert h.service._retry_attempt(replace(state, interactions=(ready,)), ready, None) is None
+    result = h.service.retry_turn('session', 'inspect', attempt=0)
+    assert result.revision_id and result.retry_attempt is None
+    assert h.service.retry_turn('session', 'inspect', attempt=0) == result
+    assert h.science_calls == ['inspect_scATAC']

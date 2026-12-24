@@ -28,11 +28,11 @@ class Model:
             if self.roles: d['roles']=[dict(tool=self.tool,port='dataset',source='source.0')]
             return json.dumps(dict(turn_schema_version=1,decision=d))
         if 'semantic_prompt_version' in value:
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[dict(
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+                products=[dict(name='result', step_id='method', use=[],
+                    product='dataset' if 'dataset' in value['products'][self.tool]['choices'] else 'table')], steps=[dict(
                 step_id='method',tool=self.tool,sources=[dict(target='dataset',source=dict(kind='input',input='input_path')),
                 dict(target='function_name',source=dict(kind='registered_choice',choice=self.function))],control_dependencies=[])])))
-        if 'output_selection_schema_version' in value:
-            return json.dumps(dict(outputs=[dict(name='result',step_id='method',output_key='matrix_path' if self.tool in ('run_scanpy','run_episcanpy','run_snapatac2') else 'table_path')]))
         return OutcomeModel('Provide the requested input. Scientific execution has not started.').complete(prompt=prompt,response_schema=response_schema)
     def close(self): pass
 
@@ -91,9 +91,8 @@ def test_registered_plan_preserves_explicit_requirements_without_binding_the_too
                     planned.append(dict(step_id=f'step{index}', tool=tool, control_dependencies=[], sources=[
                         dict(target='dataset', source=dataset),
                         dict(target='function_name', source=selector)]))
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=planned)))
-            if 'output_selection_schema_version' in value:
-                return json.dumps(dict(outputs=[dict(name='result', step_id=f'step{len(steps) - 1}', output_key='matrix_path')]))
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=planned, retain=[],
+                    products=[dict(name='result', step_id=planned[-1]['step_id'], product='dataset', use=[])])))
             return OutcomeModel('Analysis has not started.').complete(prompt=prompt, response_schema=response_schema)
 
     model = Candidate()
@@ -333,10 +332,9 @@ def representation_confirmation(tmp_path, monkeypatch, language='en'):
             if 'semantic_prompt_version' in public:
                 self.calls.append(public)
                 sources = [dict(target='dataset', source=dict(kind='input', input='input_path'))]
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                    products=[dict(name='model', step_id='train', product='model', use=[])], steps=[
                     dict(step_id='train', tool=self.tool, sources=sources, control_dependencies=[])])))
-            if 'output_selection_schema_version' in public:
-                return json.dumps(dict(outputs=[dict(name='model', step_id='train', output_key='manifest_path')]))
             return super().complete(prompt=prompt, response_schema=response_schema)
 
     entries = [dict(id=method + species, kind='representation_model',
@@ -407,12 +405,9 @@ def test_sankey_compiles_five_exact_captured_sources(tmp_path):
                 selectors = [dict(target=port, source=dict(kind='input', input=argument))
                              for port, argument in [('predictions', 'input_path'), ('label_stages', 'label_stages')]]
                 selectors.append(dict(target='evaluation', source=dict(kind='registered_choice', choice='label_correspondence')))
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[dict(
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                    products=[dict(name='Label correspondence', step_id='sankey', product='evaluation', use=[])], steps=[dict(
                     step_id='sankey', tool=tool, sources=selectors, control_dependencies=[])])))
-            if 'output_selection_schema_version' in payload:
-                outputs = [dict(name='Label correspondence', step_id='sankey', output_key='manifest_path')]
-                return json.dumps(dict(outputs=outputs, **({'retain': []}
-                    if payload['output_selection_schema_version'] == 2 else {})))
             return super().complete(prompt=prompt, response_schema=response_schema)
 
     app, executor = setup(tmp_path, Candidate(tool=tool))

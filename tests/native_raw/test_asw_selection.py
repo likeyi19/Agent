@@ -121,10 +121,7 @@ def run_count_fallback(root, function, *, check_edit=False):
             return json.dumps(dict(turn_schema_version=1,
                 decision=dict(kind='execute_plan', target='run_episcanpy', context='current')))
         result = json.loads(complete(**kwargs))
-        if 'output_selection_schema_version' in value:
-            if 'retain' in kwargs['response_schema']['properties']:
-                result['retain'] = []
-        else:
+        if 'semantic_prompt_version' in value:
             offered = [r for r in value['active_outputs'] if r['source_port'] == 'dataset']
             assert len(offered) == 1
             result['decision']['steps'][0]['sources'][0]['source'] = dict(kind='context', handle=offered[0]['handle'])
@@ -294,14 +291,6 @@ class Model:
         value = json.loads(prompt); self.calls.append(value)
         if 'turn_schema_version' in value:
             return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan', target='run_' + self.package)))
-        if 'output_selection_schema_version' in value:
-            outputs = [dict(name='analysis', step_id='umap' if self.umap else 'clusters', output_key='matrix_path')]
-            if self.umap:
-                outputs.append(dict(name='grouping', step_id='clusters', output_key='matrix_path'))
-            if self.retain_prerequisite:
-                step = 'reduce' if self.function in ('tl.kmeans', 'tl.hc', 'tl.dbscan') else 'neighbors'
-                outputs.append(dict(name='prerequisite', step_id=step, output_key='matrix_path'))
-            return json.dumps(dict(outputs=outputs))
         ops = []
         if not self.representation:
             ops += [('features','pp.select_features'), ('reduce','tl.spectral')] if self.package == 'snapatac2' else [
@@ -320,7 +309,16 @@ class Model:
                 sources.append(dict(target='use_rep', source=dict(kind='registered_choice', choice=self.representation or
                     ('X_spectral' if self.package == 'snapatac2' else 'X_pca'))))
             steps.append(dict(step_id=step, tool='run_' + self.package, sources=sources, control_dependencies=[]))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps)))
+        decision = dict(kind='plan', steps=steps)
+        if 'products' in value:
+            outputs = [dict(name='analysis', step_id='umap' if self.umap else 'clusters', product='dataset',use=[])]
+            if self.umap:
+                outputs.append(dict(name='grouping', step_id='clusters', product='dataset',use=[]))
+            if self.retain_prerequisite:
+                step = 'reduce' if self.function in ('tl.kmeans', 'tl.hc', 'tl.dbscan') else 'neighbors'
+                outputs.append(dict(name='prerequisite', step_id=step, product='dataset',use=[]))
+            decision.update(products=outputs, retain=[])
+        return json.dumps(dict(schema_version=4, decision=decision))
 
 
 def run_case(root, package, function, source=None, representation=None, umap=False, *, unavailable=False, resume=False):

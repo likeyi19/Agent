@@ -125,7 +125,9 @@ class G1Model(Model):
             steps=[step('extract','pp.make_fragment_file'),step('import','pp.import_fragments','extract'),
                    step('tiles','pp.add_tile_matrix','import'),dict(step_id='explore',tool='inspect_scATAC',
                    sources=[dict(target='dataset',source=dict(kind='step_port',step='tiles',source_port='dataset'))],control_dependencies=[])]
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps)))
+            assert 'n_cells' in value['products']['inspect_scATAC']['choices']
+            products = [dict(name='Cell count', step_id=steps[-1]['step_id'], product='n_cells', use=[])]
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps, products=products, retain=[])))
         return super().complete(prompt=prompt,response_schema=response_schema)
 
 

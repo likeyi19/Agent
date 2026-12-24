@@ -24,9 +24,8 @@ class InspectionModel(RoleModel):
             else:
                 decision = dict(kind='execute_plan', target='inspect_scATAC_fragments', roles=roles)
             return json.dumps(dict(turn_schema_version=1, decision=decision))
-        if 'output_selection_schema_version' in value:
-            return json.dumps(dict(outputs=[dict(name='inspection', step_id='inspect', output_key='n_records_observed')]))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                products=[dict(name='inspection',step_id='inspect',product='n_records_observed',use=[])], steps=[
             dict(step_id='inspect', tool='inspect_scATAC_fragments', sources=[], control_dependencies=[])])))
 
 

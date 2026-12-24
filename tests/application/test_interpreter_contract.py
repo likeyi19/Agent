@@ -151,15 +151,15 @@ def test_ordinary_clarification_upload_precise_command_and_replay(tmp_path,inval
             if 'semantic_prompt_version' in data:
                 if unrelated:
                     assert data['user_request']=='开始一个无关的新任务：为另一个查询文件转移标签，我稍后上传参考和查询文件。'
-                    return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[dict(
+                    return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+                    products=[dict(name='transfer',step_id='transfer',product='annotation',use=[])],steps=[dict(
                         step_id='transfer',tool='transfer_cell_labels',sources=[],control_dependencies=[])])))
                 remembered=data['research_context']['task']['ordinary_clarification']
                 assert remembered[0]['utterance']==original.utterance
                 assert remembered[0]['question']==first.response.text
                 assert 'ordinary_clarification' in ' '.join(data['instructions'])
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[dict(step_id='inspect',tool='inspect_scATAC',control_dependencies=[],sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))])])))
-            if 'output_selection_schema_version' in data:
-                return json.dumps(dict(outputs=[dict(name='inspection',step_id='inspect',output_key='input_path')]))
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],
+                    products=[dict(name='inspect',step_id='inspect',product='dataset',use=[])],steps=[dict(step_id='inspect',tool='inspect_scATAC',control_dependencies=[],sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))])])))
             return outcome.complete(prompt=prompt,response_schema=response_schema)
     r=build_default_tool_registry();executor=WithholdScience(r);model=Model()
     app=InteractiveAgentApplication(tmp_path/'workspace',registry=r,executor=executor,

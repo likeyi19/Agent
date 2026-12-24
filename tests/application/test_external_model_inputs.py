@@ -19,7 +19,6 @@ def preprocessing(monkeypatch):
 class ReferenceInference(Model):
     target = rep.RDI_INFER
     ports = ('dataset','weights','model_config')
-    output = 'analysis_path'
 
     def complete(self, *, prompt, response_schema):
         request = json.loads(prompt)
@@ -31,16 +30,15 @@ class ReferenceInference(Model):
         if 'semantic_prompt_version' in request:
             roles = request['research_context']['task']['input_roles']
             sources = [dict(target=r['port'],source=dict(kind='input',input=r['input'])) for r in roles]
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan', retain=[],
+                products=[dict(name='reference',step_id='infer',product=request['products'][self.target].get('complete', 'model'),use=[])], steps=[
                 dict(step_id='infer',tool=self.target,sources=sources,control_dependencies=[])])))
-        if 'output_selection_schema_version' in request:
-            return json.dumps(dict(outputs=[dict(name='reference',step_id='infer',output_key=self.output)]))
         return super().complete(prompt=prompt,response_schema=response_schema)
 
 
 def test_uploaded_weights_reach_one_editable_training_review(tmp_path, preprocessing):
     model = ReferenceInference()
-    model.target, model.ports, model.output = rep.TRAIN, ('dataset','weights'), 'model_path'
+    model.target, model.ports = rep.TRAIN, ('dataset','weights')
     app, executor = setup(tmp_path, model)
     data = ad.AnnData(np.eye(2), uns=dict(species='human',assembly='hg38',matrix_semantics='peak_counts'))
     data.write_h5ad(tmp_path/'cells.h5ad')
@@ -137,7 +135,10 @@ class CombinedReference(ReferenceInference):
                 steps.append(dict(step_id='train',tool=rep.RDI_TRAIN,sources=[dataset],control_dependencies=[]))
                 sources.append(dict(target='model',source=dict(kind='step_port',step='train',source_port='model')))
             steps.append(dict(step_id='infer',tool=rep.RDI_INFER,sources=sources,control_dependencies=[]))
-            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps)))
+            return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,retain=[],
+                products=[dict(name=s['step_id'],step_id=s['step_id'],
+                    product=request['products'][s['tool']]['complete'],use=[])
+                    for s in steps if s['tool'] in (rep.RDI_TRAIN,rep.RDI_INFER)])))
         return super().complete(prompt=prompt,response_schema=response_schema)
 
 
@@ -200,7 +201,7 @@ def test_multiple_reference_files(tmp_path,preprocessing,external,grouping):
 def test_sequence_training_review(tmp_path, monkeypatch):
     from agent.tools.analysis import epizoo_sequence as seq, sequence_reference
     model = ReferenceInference()
-    model.target, model.ports, model.output = seq.TRAIN, ('dataset','weights','group_embeddings'), 'model_path'
+    model.target, model.ports = seq.TRAIN, ('dataset','weights','group_embeddings')
     app, executor = setup(tmp_path, model)
     genome = dict(kind='genome', id='mouse-genome', resource=dict(
         assembly='mm10', species=dict(taxonomy_id=10090, scientific_name='Mus musculus')))

@@ -75,9 +75,6 @@ class StringModel:
             capability = 'embedding_analysis' if self.tool == CLUSTER_TOOL else 'reference_annotation'
             return json.dumps(dict(selection_schema_version=1,
                 decision=dict(kind='select', capability_ids=[capability])))
-        if 'output_selection_schema_version' in value:
-            output = 'annotation_path' if self.tool == 'transfer_cell_labels' else 'report_path'
-            return json.dumps(dict(outputs=[dict(name='evaluation', step_id='evaluation', output_key=output)]))
         sources = [dict(target=port, source=dict(kind='input', input=input_name))
                    for port, input_name in SOURCE_PORTS[self.tool]]
         if self.plan_variant == 'wrong_ground_truth':
@@ -89,7 +86,11 @@ class StringModel:
         steps = [dict(step_id='evaluation', tool=self.tool, sources=sources, control_dependencies=[])]
         if self.plan_variant == 'repeated':
             steps.append(deepcopy(steps[0]) | dict(step_id='other_evaluation'))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps)))
+        port = 'annotation' if self.tool == 'transfer_cell_labels' else 'clustering_evaluation'
+        assert port in value['products'][self.tool]['choices']
+        product = dict(name='evaluation', step_id=steps[0]['step_id'], product=port, use=[])
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps,
+                                                               products=[product], retain=[])))
 
 
 @dataclass

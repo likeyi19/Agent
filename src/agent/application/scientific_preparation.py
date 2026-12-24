@@ -4,16 +4,15 @@ Semantic acquisition returns a candidate. Scientific input owners resolve only
 selected operations. This coordinator never runs a Runtime to ask a question.
 """
 from dataclasses import asdict, replace
-from types import SimpleNamespace
 
 from agent.schemas import AgentRequest, PriorOutputRef, StepOutputRef
 from agent.schemas.orchestration import _serialize
 from agent.schemas.prior_output import PriorOutputBinding
 from agent.orchestration.active_context import ActivePlanningContext, planning_context
 from agent.orchestration.registry import PlanningSourceEligibility
-from agent.orchestration.preparation_dependencies import accepted_source_identity
+from agent.orchestration.preparation_dependencies import accepted_source_identity, requirement_sources
 from agent.orchestration.semantic_compiler import (
-    analyze_candidate, compile_analysis, AnalysisDisposition, ScientificRequirement, ScientificInputRequired,
+    resolve_candidate, prepare_analysis, compile_analysis, AnalysisDisposition, ScientificRequirement, ScientificInputRequired,
     ScientificInputRequirement, SemanticContextSource,
 )
 from . import preparation_state as records
@@ -32,7 +31,7 @@ def _direct_source_capture(path):
     return source
 
 
-def validate_direct_source(interactions, record):
+def validate_direct_source(interactions, record, *, history=None):
     """Recheck the captured direct source at live preparation/admission only."""
     if record is None:
         return {}
@@ -41,7 +40,7 @@ def validate_direct_source(interactions, record):
     candidate_origin = (record if 'candidate' in record else next(
         (i.preparation for i in interactions if i.turn_id == record['candidate_origin']), {}))
     pins += list((candidate_origin or {}).get('source_pins', ()))
-    for answer, _ in records.active_answers(interactions, record):
+    for answer, _ in records.active_answers(interactions, record) if history is None else history:
         value = answer['value']
         if answer['kind']=='resource' and hasattr(value, 'get'):
             if value.get('component'):
@@ -64,26 +63,88 @@ def validate_direct_source(interactions, record):
     return {pin['source_path']: pin['source_sha256'] for pin in pins}
 
 
-def _context(sessions, interaction, admitted):
+def pending_plan(previous, interactions, registry, context=None):
+    """Show the actual pending operations without exposing private source bindings."""
+    from agent.orchestration.registry import scientific_products
+    candidate = records.candidate_for(interactions, previous.preparation)
+    if candidate is None:
+        return {}
+    candidate = records.amended_products(candidate, interactions, previous)
+    handles = {item.binding:item.handle for item in context.items} if context else {}
+    def operand(source):
+        row = dict(port=source.target_port)
+        if isinstance(source, SemanticContextSource):
+            row['handle'] = handles.get(source.binding)
+        else:
+            row.update({k:v for k,v in asdict(source).items() if k != 'target_port'})
+        return row
+    return dict(operations=[dict(step_id=s.step_id, tool=s.tool_name,
+        choices=list(scientific_products(registry.get(s.tool_name))),
+        sources=[operand(source) for source in s.sources], control_dependencies=s.control_dependencies)
+        for s in candidate.steps], products=[asdict(p) for p in candidate.products],
+        retain=candidate.retain)
+
+
+def amend_task(state, interaction, record, change, pending):
+    """Bind the semantic change to the same public choices as the pending question."""
+    from .turn_decisions import IntentError, Execute, _shape
+    from .dialogue_execution import _research_intent
+    from agent.orchestration.semantic_compiler import PlannedProduct
+    from .session_state import PRESENTATION_USES
+    _shape(change, ('delivery','comparison','visualization','products','retain','omit','replan','withdraw'))
+    withdrawn = change['withdraw']
+    if (type(withdrawn) is not list or any(type(k) is not str or k not in pending.get('requirements', {})
+                                          for k in withdrawn)):
+        raise IntentError('invalid_reference')
+    if (type(change['replan']) is not bool or any(type(change[k]) is not list for k in ('products','retain','omit'))
+            or any(type(name) is not str for name in change['retain'] + change['omit'])):
+        raise IntentError('invalid_decision')
+    offers = {op['step_id']:op['choices'] for op in pending.get('operations', ())}
+    names = [p['name'] for p in pending.get('products', ())]
+    if not set(change['omit']) <= set(names).union(pending.get('retain', ())):
+        raise IntentError('invalid_reference')
+    try:
+        for item in change['products']:
+            _shape(item, ('name','step_id','product','use'))
+            product = PlannedProduct(**dict(item, use=tuple(item['use'])))
+            if product.product not in offers[product.step_id] or not set(product.use) <= set(PRESENTATION_USES):
+                raise IntentError('invalid_reference')
+        decision = Execute(pending['tool'], delivery=tuple(change['delivery'] or ()),
+                           comparison=change['comparison'], visualization=change['visualization'])
+    except (TypeError, ValueError, KeyError) as exc:
+        raise IntentError('invalid_decision') from exc
+    origin = next(i for i in state.interactions if i.turn_id == record['task_origin'])
+    # A g handle is local to one snapshot. Store references in the task origin's vocabulary.
+    mentioned = _research_intent(interaction, decision).get('references', ())
+    if mentioned:
+        from .dialogue_execution import rebind_references
+        change = dict(change, references=mentioned)
+        rebind_references(change, interaction, origin, state)
+    if not set(change['retain']) <= {row['name'] for row in pending.get('retainable', ())}:
+        raise IntentError('invalid_reference')
+    return dict(record, amendment=change)
+
+
+def _context(sessions, state, interaction, admitted):
     from .dialogue_execution import planning_task, _execution_objective
-    state = sessions.load(sessions._interaction_session_id)
     current = replace(interaction, admitted=admitted)
+    if 'selected_candidate' in admitted:
+        # Qualify guidance against the captured Session before treating it as admitted.
+        from .guidance_selection import execution_context, planning_intent
+        context, subjects = execution_context(sessions, state, current, admitted)
     state = replace(state, interactions=tuple(current if i.turn_id == current.turn_id else i
                                                for i in state.interactions))
     objective = _execution_objective(current, state.interactions)
     if 'selected_candidate' in admitted:
-        from .guidance_selection import execution_context, planning_intent
-        context = execution_context(sessions, current, admitted)
-        objective = planning_intent(sessions, current, admitted, context)
+        if not current.preparation:
+            objective = planning_intent(state, current, admitted, subjects)
         context = replace(context, task=planning_task(current, state, sessions._application.registry))
     else:
-        context, _ = sessions.execution_context_for_interaction(sessions._interaction_session_id,
-                                                              interaction.turn_id, admitted=admitted)
-        context = context or ActivePlanningContext(sessions._interaction_session_id,
-            interaction.base_revision_id, interaction.base_generation, (),
-            task=planning_task(current, state, sessions._application.registry))
-        context = replace(context, parameter_utterance=objective)
-    return state, current, context, objective
+        context, _ = sessions.execution_context_for_interaction(state.session_id, current.turn_id, state=state)
+        context = context or ActivePlanningContext(state.session_id,
+            interaction.base_revision_id, interaction.base_generation, ())
+    from .dialogue_execution import product_context
+    return state, current, replace(context, task=product_context(current, context), parameter_utterance=objective)
 
 
 def _bind_candidate_history(analysis, registry, context):
@@ -102,7 +163,7 @@ def _bind_candidate_history(analysis, registry, context):
     return replace(analysis.candidate, steps=tuple(steps))
 
 
-def _owner_requirements(candidate_id, step_id, tool, arguments, exc, *, operations=(), registry=None):
+def _owner_requirements(candidate_id, step_id, tool, arguments, exc):
     ports = {port.name: port for port in tool.semantic_planning.consumer_ports}
     for requirement in exc.requirements:
         if (requirement.port not in ports or requirement.argument not in
@@ -112,8 +173,6 @@ def _owner_requirements(candidate_id, step_id, tool, arguments, exc, *, operatio
             arguments.get('function_name'), requirement.port, requirement.argument,
             requirement.kind, member=requirement.member, choices=requirement.choices,
             dependencies=tuple(step_id + ':' + key for key in requirement.dependencies)).to_dict(),
-        source_dependencies=records.operation_sources(step_id, operations, registry),
-        source_steps=records.operation_dependencies(step_id, operations),
         applicability=_serialize(requirement.applicability), offers=_serialize(requirement.offers),
         messages=list(requirement.messages), waiting_on=requirement.waiting_on) for requirement in exc.requirements]
 
@@ -273,7 +332,7 @@ def _field_presentation(tool, argument, offers, store, registry, *, owner_counts
     return result
 
 
-def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, intake_owner=None):
+def prepare(sessions, state, interaction, admitted, *, record=None, intake_needs=None, intake_owner=None):
     """Return a strictly preflighted plan or a persisted non-executable question."""
     from .turns import _update
     from .shared_resources import scientific_resource_scope
@@ -291,7 +350,6 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         return dict(admitted, preparation_result=result), None, error, None
 
     app = sessions._application
-    state = sessions.load(sessions._interaction_session_id)
     record = record or interaction.preparation
     if intake_owner is not None and record is None:
         sources = admitted.get(intake_owner + '_sources') or admitted.get('registered_input') or admitted.get('inputs', {})
@@ -299,7 +357,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             sources = _direct_source_capture(admitted['inputs']['input_path'])
         if admitted.get('input_results') or admitted.get('context') == 'current':
             accepted, locators = sessions.execution_context_for_interaction(
-                state.session_id, interaction.turn_id, admitted=admitted)
+                state.session_id, interaction.turn_id, admitted=admitted, state=state)
             if accepted is not None:
                 from agent.orchestration.prior_outputs import source_port
                 datasets = [item for item in accepted.items if any(m.name == 'dataset' for m in
@@ -339,22 +397,22 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 admitted=dict(admitted, preparation_result=result), status='clarification')
         return dict(admitted, preparation_result=result), None, None, None
     if record is not None:
-        if record['candidate_origin'] is not None:
-            _update(sessions, interaction.turn_id, preparation=record)
         interaction = replace(interaction, preparation=record)
-    state, current, context, objective = _context(sessions, interaction, admitted)
+    state, current, context = _context(sessions, state, interaction, admitted)
+    objective = context.parameter_utterance
     request = AgentRequest(admitted['request_id'], objective, admitted['inputs'])
     prepared, _ = app._prepare_request(request)
     reference_owner = getattr(sessions, '_reference_resources', None)
     record = interaction.preparation
-    if record is None:
-        latest = next(i for i in state.interactions if i.turn_id == interaction.turn_id)
-        record = latest.preparation
     candidate = None if record is None else records.candidate_for(state.interactions, record)
     earlier_selection = {}
+    replan = candidate is not None and record.get('amendment', {}).get('replan') and 'candidate' not in record
+    if replan:
+        context = replace(context, task=dict(context.task,
+            previous_plan=pending_plan(current, state.interactions, app.registry, context)))
     if candidate is not None:
-        origin = next(i for i in state.interactions if i.turn_id == record['candidate_origin'])
-        selection = (origin.admitted or {}).get('scientific_selection', {})
+        candidate_origin = next(i for i in state.interactions if i.turn_id == record['candidate_origin'])
+        selection = (candidate_origin.admitted or {}).get('scientific_selection', {})
         accepted = {PriorOutputBinding(**ref['accepted']) for refs in selection.values()
                     for ref in refs if set(ref) == {'accepted'}}
         historical = {source.binding for step in candidate.steps for source in step.sources
@@ -362,7 +420,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         if None in historical or not accepted <= historical:
             # Older candidates stored handles and inferred sources in their
             # original capture. Replay that capture and check its receipts.
-            _, _, captured, _ = _context(sessions, origin, origin.admitted)
+            _, _, captured = _context(sessions, state, candidate_origin, candidate_origin.admitted)
             context = replace(captured, task=context.task)
             earlier_selection = selection
     from .dialogue_execution import captured_input_group
@@ -371,7 +429,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
     view = ScientificContext.for_task(sessions, state, current, context, admitted, source_group)
     selected_source_pins = {}
     port_offers = {}
-    answers_by_step = {} if record is None else records.resource_bindings(state.interactions, record)
+    history = () if record is None else records.active_answers(state.interactions, record)
     from .local_resources import ResourceAdmissionError
 
     from .result_reading import observation_input
@@ -386,6 +444,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         optional_current = (port.name == 'model' and admitted.get('context') == 'current'
                             and arguments.get('model_resource_id') is None
                             and all(p.name != 'model' for p in tool.semantic_planning.producer_ports))
+        choices = None
         if (answer is None and admitted.get('context') == 'current' and retained_observations
                 and sum(step.tool_name == tool.name for step in candidate.steps) == 1):
             # Retained field references can disambiguate the consumed source, even
@@ -404,7 +463,8 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                         sources.append(source)
             if sources:
                 matches = []
-                for _, values, offer, _ in view.choices(tool, port, arguments, needs=required):
+                choices = view.choices(tool, port, arguments, needs=required)
+                for _, values, offer, _ in choices:
                     observed = existing_object(values[port.members[0].field_name], {}, app.registry,
                                                store=app.run_store)
                     if all(_matches_observation_input(source, observed) for source in sources):
@@ -413,7 +473,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     answer = matches[0]
         if not required and not optional_current and answer is None:
             return {}
-        values, offers = view.bind(tool, port, arguments, answer, needs=required)
+        values, offers = view.bind(tool, port, arguments, answer, needs=required, choices=choices)
         if not required and not values and not offers:
             return {}
         if offers or port.name in tool.selected_scientific_contract(arguments).parameters.get('reference_lineage', {}):
@@ -425,25 +485,51 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         return values
 
     from agent.orchestration.prior_outputs import session_runs
+    from .structured_parameters import prepared_values, scalar_bindings
+    previous_candidate, previous_answers = candidate, history
+    bindings, answers_by_step = {}, {}
+
+    def analyze(request, proposal, registry, contract=None):
+        # A repair can replace the proposal. Always start from the confirmed
+        # history, never the subset inherited by an unsuccessful attempt.
+        nonlocal candidate, context, history, answers_by_step, bindings
+        candidate = proposal
+        port_offers.clear()
+        selected_source_pins.clear()
+        if replan:
+            history = records.inherited_answers(previous_candidate, proposal, previous_answers, context)
+            values = prepared_values(records.binding_answers(history), registry)
+            context = replace(context, task=dict(context.task, prepared_parameter_values=values))
+        answers_by_step = records.resource_bindings(state.interactions, record, history=history)
+        bindings = scalar_bindings(context.task.get('prepared_parameter_values', ()), history)
+        with planning_context(context):
+            return resolve_candidate(request, proposal, registry, contract, bindings=bindings,
+                                     resolve_ports=resolve_ports)
+
     with (scientific_resource_scope(None if reference_owner is None else reference_owner.library),
-          planning_context(context), prior_output_store(app.run_store),
-          session_runs(t.run_id for t in state.turns if t.run_id)):
-        if candidate is None:
+          prior_output_store(app.run_store), session_runs(t.run_id for t in state.turns if t.run_id)):
+        if candidate is None or replan:
             planner = app.runtime.planner
             if not callable(getattr(planner, 'acquire_candidate', None)):
                 raise ValueError('Research preparation requires a wire-v4 candidate planner.')
             try:
-                acquired = planner.acquire_candidate(prepared, app.registry)
+                with planning_context(context):
+                    acquired = planner.acquire_candidate(prepared, app.registry, analyze=analyze)
             except PlannerError as exc:
                 from .session_store import TRANSIENT_PROVIDER_ERRORS
                 if record is not None and exc.code in TRANSIENT_PROVIDER_ERRORS:
                     _update(sessions, interaction.turn_id, preparation=record)
                 return admitted, None, ClientError(exc.code, str(exc)), None
-            candidate = acquired.attempt.analysis.candidate
-            analysis = analyze_candidate(prepared, candidate, app.registry, resolve_ports=resolve_ports)
+            analysis = acquired.attempt.analysis
+            candidate = analysis.candidate
             if analysis.disposition is not AnalysisDisposition.INVALID:
                 candidate = _bind_candidate_history(analysis, app.registry, context)
-                analysis = replace(analysis, candidate=candidate)
+                # An offered handle may have been displaced by an exact input role.
+                # Resolve again only if that changed which answers apply.
+                if replan and records.inherited_answers(previous_candidate, candidate, previous_answers) != history:
+                    analysis = analyze(prepared, candidate, app.registry)
+                else:
+                    analysis = replace(analysis, candidate=candidate)
             contract_identity = acquired.attempt.context.catalog_fingerprint
             if record is None:
                 sources = admitted.get('registered_input') or admitted.get('inputs', {})
@@ -451,8 +537,7 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     sources = _direct_source_capture(admitted['inputs']['input_path'])
                 record = records.start(sessions._interaction_session_id, interaction, objective,
                     candidate=candidate, contract_identity=contract_identity,
-                    sources=sources,
-                    context=dict(base_revision_id=interaction.base_revision_id, task=_serialize(context.task)))
+                    sources=sources)
                 if sources.get('source_path') and not sources.get('source_sha256'):
                     return invalid_source(record)
             else:
@@ -484,6 +569,8 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             # Auto-bound references/models retain their resource owner's closure.
             # Pin only actual consumed user sources, including secondary inputs.
             paths = sorted(paths & consumed)
+            if replan:
+                known.extend(candidate_origin.preparation.get('source_pins', ()))
             record['source_pins'] = []
             for path in paths:
                 # Directory/research-object closures retain their native owner.
@@ -502,12 +589,9 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 return invalid_source(record)
             _update(sessions, interaction.turn_id, preparation=record)
         else:
-            bindings = records.scalar_bindings(state.interactions, record)
-            analysis = analyze_candidate(prepared, candidate, app.registry, bindings=bindings, resolve_ports=resolve_ports)
-        if interaction.preparation is not None and record is not None:
-            _update(sessions, interaction.turn_id, preparation=record)
+            analysis = analyze(prepared, candidate, app.registry)
         try:
-            verified = validate_direct_source(state.interactions, record)
+            verified = validate_direct_source(state.interactions, record, history=history)
             from agent.tools._file_identity import checked_file
             for pin in selected_source_pins.values():
                 if verified.get(pin['source_path']) != pin['source_sha256']:
@@ -518,7 +602,6 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
         owner_requirements, bindings_receipt = [], []
         if analysis.disposition is not AnalysisDisposition.INVALID:
             from .native_raw_handoff import coordinates
-            history = records.active_answers(state.interactions, record)
             reviewed = {(a['step_id'], a['argument']) for a, req in history
                         if req.get('applicability', {}).get('training_review')}
             scoped_resources = answers_by_step
@@ -533,10 +616,9 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             task = (record if 'task' in record else records.origin_record(state.interactions, record))['task']
             intake_owner = task['context'].get('intake_owner')
             captured_source = task['sources']
-            from .structured_parameters import bound_records
-            explicit = bound_records(admitted, state.interactions, app.registry, interaction=current)
+            explicit = context.task.get('parameter_overrides', ())
             receipts = view.preparation_receipts(
-                analysis.operations, explicit, records.scalar_bindings(state.interactions, record), scoped_resources)
+                analysis.operations, explicit, bindings, scoped_resources)
             # An answer belongs to one step and member, even if another
             # operation happens to consume the same publication.
             changed_answer = any(
@@ -555,7 +637,11 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             from agent.tools.analysis.cell_representation import PT_DECLARATIONS
             initial = {op.step_id: op for op in analysis.operations}
             supervision = {}
+            candidate = records.amended_products(candidate, state.interactions, replace(current, preparation=record))
+            products = {p.step_id for p in candidate.products}
             replacements = pt_preparation.unrequested_subset(analysis.operations, explicit, admitted)
+            bypassed = {producer for producer, _ in replacements.values()
+                        if not pt_preparation.independently_needed(producer, analysis.operations, replacements, products)}
             observation_reuse = {}
             for row in retained_observations:
                 matches = [op.step_id for op in analysis.operations if op.tool_name == row['tool']]
@@ -563,10 +649,9 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     observation_reuse.setdefault(matches[0], []).append(row)
             def resolve(tool, arguments, selected, *, step_id):
                 original = dict(arguments)
-                if any(step_id == producer for producer, _ in replacements.values()):
+                if step_id in bypassed:
                     return original
                 arguments.update(admitted.get('uploaded_reference_bindings', {}).get(step_id, {}))
-                scoped = dict(admitted)
                 selected_resources = scoped_resources.get(step_id, {})
                 paths = source_scopes[step_id]
                 if tool.name == 'annotate_scATAC_cell_types':
@@ -597,6 +682,8 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 dataset = next((port for port in tool.semantic_planning.consumer_ports
                                 if any(m.field_name == 'input_path' for m in port.members)), None)
                 established = view.source_facts(primary, selected, port=dataset, tool_name=tool.name)
+                scoped['primary_source'] = primary
+                scoped['primary_facts'] = established
                 scoped['source_coordinates'] = {k: established[k] for k in coordinate_fields if k in established} | coordinates(matched) | own | selected_coordinates | coordinates(
                     [row for scope, row in declarations if paths and paths == scope]) | {
                     key: raw[key] for key in ('species', 'assembly') if raw.get(key) is not None}
@@ -709,6 +796,11 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                         if choice:
                             producer, remaining, names = choice
                             replacements[step_id] = (producer, remaining)
+                            if remaining:
+                                # The PT owner needs the confirmed population for its checks.
+                                # Only apply_choice updates the producer after checking shared consumers.
+                                name, parent = selected[producer]
+                                selected = {**selected, producer: (name, dict(parent, filters=remaining))}
                             if 'held_out_genes' in arguments:
                                 scoped['pt_exclusions'] = names
                             else:
@@ -722,32 +814,31 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                                 raise ScientificDiagnostic('PREPARATION_CONTEXT_CHANGED',
                                     'The source or field of a selected category changed.')
                     scoped['scientific_context'] = view
+                    scoped['source_group'] = source_group
                     scoped['operation_answers'] = scoped_resources
                     scoped['training_reviewed'] = any(step_id == step for step, _ in reviewed)
+                    from agent.orchestration.scientific_inputs import OperationPreparationContext, validate_input_properties
+                    owner_context = OperationPreparationContext(tool, step_id, app.registry, selected, scoped,
+                        selected_resources, bindings_receipt, sessions, current, record)
                     if tool.preparation_owner is not None:
-                        from agent.orchestration.scientific_inputs import OperationPreparationContext
-                        owner_context = OperationPreparationContext(tool, step_id, app.registry, selected, scoped,
-                            selected_resources, bindings_receipt, sessions, current, record)
                         arguments = tool.preparation_owner(arguments, owner_context)
                         if tool.name == pt_preparation.PT_TRAIN and 'training_genes' in arguments:
                             supervision[step_id] = _serialize(arguments['training_genes'])
-                    from agent.orchestration.scientific_inputs import OperationPreparationContext, validate_input_properties
-                    validate_input_properties(arguments,OperationPreparationContext(tool,step_id,app.registry,selected,
-                        scoped,selected_resources,bindings_receipt,sessions,current,record))
+                    validate_input_properties(arguments, owner_context)
                 except ScientificInputRequired as exc:
-                    owner_requirements.extend(_owner_requirements(analysis.candidate_id, step_id, tool, original, exc, operations=analysis.operations, registry=app.registry))
+                    owner_requirements.extend(_owner_requirements(analysis.candidate_id, step_id, tool, original, exc))
                     arguments = original if exc.bindings is None else exc.bindings
                 if step_id in replacements:
                     # The compiler still checks the captured channel. Apply the
                     # authorized source substitution to its analyzed graph below.
                     arguments['input_path'] = original['input_path']
                 return arguments
-            bindings = records.scalar_bindings(state.interactions, record)
+
             try:
-                analysis = analyze_candidate(prepared, candidate, app.registry, bindings=bindings,
-                                             prepare_inputs=resolve, resolve_ports=resolve_ports)
+                with planning_context(context):
+                    analysis = prepare_analysis(analysis, app.registry, resolve)
                 if analysis.disposition is not AnalysisDisposition.INVALID:
-                    analysis = pt_preparation.apply_choice(analysis, replacements)
+                    analysis = pt_preparation.apply_choice(analysis, replacements, products)
             except (ResourceAdmissionError, ScientificDiagnostic) as exc:
                 result = records.question(record, interaction, (), status='INVALID', diagnostics=(dict(code=exc.code, message=str(exc)),))
                 return dict(admitted, preparation_result=result), None, (exc.error if isinstance(exc, ResourceAdmissionError) else ClientError(exc.code, str(exc))), None
@@ -802,7 +893,9 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     if not any(r['requirement_id'] == requested_requirement.requirement_id for r in requirements):
                         requirements.append(requested_requirement.to_dict())
             else:
-                raise ValueError('Requested scientific parameter has no selected operation.')
+                error = ClientError('PLANNER_OUTPUT_INVALID', 'A requested parameter has no selected operation.')
+                result = records.question(record, interaction, (), status='INVALID', diagnostics=(dict(code=error.code),))
+                return dict(admitted, preparation_result=result), None, error, None
         owner_steps = {r['step_id'] for r in owner_requirements}
         # Review the selected trainer once its method and checkpoint are resolved.
         # Fold requested and compiler-required scalars into the same editable group.
@@ -996,9 +1089,8 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                     member=req.get('member'), dependencies=tuple(req.get('dependencies', ())))
                 requirement_ids[req['requirement_id']] = field_req.requirement_id
                 requirements[index] = dict(req, **field_req.to_dict(), offers=offers)
-        requirements = [dict(req,
-            source_dependencies=records.operation_sources(req['step_id'], analysis.operations, app.registry),
-            source_steps=records.operation_dependencies(req['step_id'], analysis.operations)) for req in requirements]
+        scopes = requirement_sources((req['step_id'] for req in requirements), analysis.operations, app.registry)
+        requirements = [dict(req, **scopes[req['step_id']]) for req in requirements]
         scoped_requirements = {(req['step_id'], req['argument']): req['requirement_id'] for req in requirements}
         blocked = {check: tuple(requirement_ids.get(key, key) for key in keys)
                    for check, keys in analysis.blocked_checks}
@@ -1032,29 +1124,32 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
             if binding := pt_preparation.reference_binding(admitted, analysis.operations, replacements, app.registry):
                 bindings_receipt.append(binding)
             current = replace(current, preparation=record, admitted=admitted)
-            from .structured_parameters import parameter_projection
-            rows = parameter_projection(admitted, state.interactions, app.registry, interaction=current)
             projected = []
-            superseded = {producer for producer, _ in replacements.values()}
-            for row in rows:
+            removed = {producer for producer, _ in replacements.values()} - selected.keys()
+            for row in explicit:
                 tool, name = row['tool'], row['argument']
                 if (tool == pt_preparation.PT_TRAIN and name in PT_DECLARATIONS
-                        or tool == pt_preparation.TOOL and name in ('criteria', 'selections') and superseded):
+                        or tool == pt_preparation.TOOL and name in ('criteria', 'selections') and replacements):
                     matches = [key for key, op in initial.items() if op.tool_name == tool
                                and row.get('step_id') in (None, key)
-                               and _serialize(op.arguments.get(name)) == row['value']]
+                               and _serialize(op.arguments.get(name)) == _serialize(row['value'])]
                     if len(matches) != 1:
                         raise IntentError('planning_failed')
                     key, = matches
-                    if key in superseded or key in supervision:
+                    if key in removed or key in supervision:
                         continue
                     if tool == pt_preparation.PT_TRAIN:
                         raise IntentError('planning_failed')
+                    # The original declaration belongs to the selected population,
+                    # never to a newly derived training-only reference.
+                    row = dict(row, step_id=key)
                 projected.append(row)
             projected.extend(dict(step_id=key, tool=pt_preparation.PT_TRAIN, argument='training_genes',
                                   native_function=None, value=value) for key, value in supervision.items())
             _check_parameter_plan(app.registry, plan, admitted, state.interactions,
-                                  interaction=current, rows=projected)
+                                  interaction=current, rows=_serialize(projected),
+                                  prepared=[_serialize(r) for r in context.task.get('prepared_parameter_values', ())
+                                            if r['step_id'] not in removed])
             submission = execution_submission(current)
             if submission and 'registered_input' in submission:
                 from .local_resources import LocalResourceAdmission
@@ -1080,15 +1175,14 @@ def prepare(sessions, interaction, admitted, *, record=None, intake_needs=None, 
                 diagnostics=(dict(code=error.code),))
             return dict(admitted, preparation_result=result), None, error, None
         result = records.question(record, interaction, (), status='READY')
-        return dict(admitted, preparation_result=result, native_resource_bindings=bindings_receipt), None, None, plan
+        return dict(admitted, preparation_result=result), None, None, (plan, context, candidate)
 
 
-def typed_answer(sessions, interaction):
+def typed_answer(sessions, interaction, state):
     """Reduce every exact preparation answer once, before language dispatch."""
     selection = (interaction.submission or {}).get('clarification_choice') or {}
     if 'handles' not in selection and (not selection.get('handle', '').startswith('spp.') or selection['handle'].endswith('.correct')):
         return None
-    state = sessions.load(sessions._interaction_session_id)
     preceding = tuple(i for i in state.interactions if i.turn_id != interaction.turn_id)
     previous = next((i for i in preceding if i.turn_id == selection.get('question_turn_id')), None)
     if previous is None:
@@ -1265,7 +1359,7 @@ def validate_role_admission(interaction, preceding):
     else:
         original = next(i for i in preceding if i.turn_id == record['task_origin'])
         previous = next(i for i in preceding if i.turn_id == record['previous'])
-        if any(a['kind'] != 'input_role' for a in record['answers']):
+        if not record['answers'] or any(a['kind'] != 'input_role' for a in record['answers']):
             # Once intake finishes, normal exact candidate answers retain its
             # admitted sources; verify the entire admission, not a new intake.
             expected = records.continued_admission(preceding, record, admitted['request_id'])
@@ -1376,7 +1470,7 @@ def resume_admission(interaction, preceding, record):
     return admitted
 
 
-def resume(sessions, interaction, task_id, model):
+def resume(sessions, interaction, task_id):
     """Revalidate a task and continue an authorized answer or reference binding."""
     from .turns import _update, TurnOutcome, _prepare_research
     from .interactive_schemas import ClientError
@@ -1471,9 +1565,8 @@ def resume(sessions, interaction, task_id, model):
         admitted, plan, outcome = _prepare_research(sessions, interaction, admitted, record=record)
         if outcome is not None:
             return outcome
-        _update(sessions, interaction.turn_id, admitted=admitted, status='admitted')
-        from .dialogue_execution import execute
-        return execute(sessions, interaction, admitted, model, prepared_plan=plan)
+        from .turns import _execute_prepared
+        return _execute_prepared(sessions, interaction, admitted, plan)
     # Candidate-less declaration tasks recapture their unresolved observations;
     # answering the refreshed question owns first semantic acquisition.
     intake_needs = None
@@ -1487,7 +1580,7 @@ def resume(sessions, interaction, task_id, model):
         if not intake_needs:
             return invalid('PREPARATION_INTAKE_UNAVAILABLE', 'This task has no captured intake requirements.')
     try:
-        admitted, _, error, plan = prepare(sessions, interaction, admitted, record=record, intake_needs=intake_needs)
+        admitted, _, error, _ = prepare(sessions, state, interaction, admitted, record=record, intake_needs=intake_needs)
     except (ValueError, OSError, KeyError, RuntimeError) as exc:
         # A record may already be published by preparation; retain that exact
         # identity while reporting failed revalidation, never fallback planning.
@@ -1689,7 +1782,7 @@ def interpreted_parameters(sessions, interaction, decision):
             if key in values:
                 raise IntentError('conflicting_scientific_parameter')
             grounding[key] = asdict(declaration)
-            values[key] = records.parameter_value(interaction, req, grounding[key], sessions._application.registry)
+            values[key] = records.answer_value(req, declared_value)
     if not values:
         raise IntentError('invalid_parameter_value')
     record = records.record_answers(previous, interaction, values, provenance='interpreted_parameter')

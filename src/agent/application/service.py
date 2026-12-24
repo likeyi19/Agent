@@ -355,7 +355,7 @@ class ResearchAgentApplication:
         effective, run = self._prepare_request(request)
         return self._execute(run, self._runtime.continue_annotation, effective, plan, previous=previous)
 
-    def _execute(self, run, execute, *args, **kwargs):
+    def _execute(self, run, execute, *args, automatic_coordinates=None, **kwargs):
         from agent.tools.data.authority_context import VerificationContext, authority_operation, current
         context = VerificationContext()
         if current() is not None:
@@ -364,7 +364,7 @@ class ResearchAgentApplication:
         context.completed_steps = {}
         with authority_operation(context):
             result = execute(*args, **kwargs)
-            return self._complete(result, run, completed=context.completed_steps)
+            return self._complete(result, run, completed=context.completed_steps, automatic_coordinates=automatic_coordinates)
 
     def resume(self, run_id: str) -> ApplicationResult:
         """Resume durable execution without planning, then compose reporting."""

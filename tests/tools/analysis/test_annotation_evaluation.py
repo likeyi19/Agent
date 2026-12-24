@@ -268,8 +268,7 @@ def test_captured_sankey_aligns_five_sources_in_six_stages(tmp_path, monkeypatch
                             label=f'Stage {i}'))
     group = RegisteredInputGroup(members, {}, attachment_candidates=True)
     selected = context()
-    selected.interaction = SimpleNamespace(snapshot={'dialogue': {'source_view': {
-        'registered_input': group.attribution(), 'execution_inputs': {}}}})
+    selected.admitted = dict(source_group=group)
     output = tmp_path / 'output'
     stages = [f'source.{i}:label' for i in (0, 1, 2, 3, 4, 0)]
     args = owner.prepare_operation(dict(input_path=members[0]['source_path'], output_dir=str(output),

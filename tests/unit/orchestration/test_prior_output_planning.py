@@ -224,3 +224,23 @@ def test_failed_step_recovery_follows_consumed_edges_in_every_plan_order(fork):
     reference.resolved_arguments = linked
     reference.verification.passed = False
     assert failed_step_inputs(state, registry) == {}
+
+
+def test_selected_sibling_survives_unrelated_failure_only_with_its_own_proof():
+    registry = build_default_tool_registry()
+    model = PlanStep('train', 'train_rdi_model', {'input_path': '/reference'}, materialize=True)
+    failed = PlanStep('other', 'run_scanpy', {'input_path': '/other'})
+    verified = SimpleNamespace(passed=True, artifact_authority={'schema_version': 2})
+    stored = SimpleNamespace(step_id=model.step_id, tool_name=model.tool_name, status=StepStatus.SUCCEEDED,
+        resolved_arguments=model.arguments, verification=verified,
+        result=dict(manifest_path='/train', manifest_sha256='a'*64))
+    state = SimpleNamespace(lifecycle_status=RunLifecycleStatus.FAILED,
+        plan=AgentPlan('p', 'r', 'fixture', (model, failed)), steps=[stored, SimpleNamespace(
+            step_id=failed.step_id, tool_name=failed.tool_name, status=StepStatus.FAILED,
+            resolved_arguments=failed.arguments)])
+    assert failed_step_inputs(state, registry) == {('train', 'model'): 'manifest_path'}
+    verified.passed = False
+    assert failed_step_inputs(state, registry) == {}
+    verified.passed = True
+    state.plan = replace(state.plan, steps=(replace(model, materialize=False), failed))
+    assert failed_step_inputs(state, registry) == {}

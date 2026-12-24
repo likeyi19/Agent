@@ -38,10 +38,82 @@ def test_compiler_answer_invalidation_is_scoped_to_consumed_source():
     chain = [origin, answer]
     correction = records.record_answers(answer, Interaction('change', 'Change left source', None, 0, {}), {}, provenance='interpreted_source')
     correction['declarations'] = [dict(scope=dict(owner='annotation', sources=[dict(source_path='/left.h5ad')]),
-        member='resource', old_value='old', value='new')]
-    active = records.scalar_bindings(chain, correction)
+        member='source', old_value='old', value='new')]
+    from agent.application.structured_parameters import prepared_values, scalar_bindings
+    def bindings(record):
+        answers = records.active_answers(chain, record, bindings_only=True)
+        return scalar_bindings(prepared_values(answers, registry), answers)
+    active = bindings(correction)
     assert set(active) == {'right_cluster'}
-    assert len(records.scalar_bindings(chain, saved)) == 2  # history unchanged
+    assert len(bindings(saved)) == 2  # history unchanged
+
+    # An answer given alongside an amendment still refers to the old question.
+    from agent.orchestration.semantic_compiler import candidate_record, candidate_identity
+    def replan(record, turn_id, plan):
+        return dict(record, amendment=dict(replan=True), declarations=[], candidate_origin=turn_id,
+                    candidate=candidate_record(plan), candidate_id=candidate_identity(plan),
+                    contract_identity='registry')
+
+    changed = replace(candidate, steps=(replace(candidate.steps[0],
+        sources=(Input('dataset', 'query_input_path'),)), *candidate.steps[1:]))
+    revised = replan(saved, 'answer', changed)
+    assert set(bindings(revised)) == {'right_cluster'}
+    chain[-1] = replace(answer, preparation=revised)
+    assert set(bindings(replan(correction, 'change', candidate))) == {'right_cluster'}
+    assert len(bindings(saved)) == 2
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+def test_amended_review_controls_deferral_and_delivery(monkeypatch, enabled):
+    from agent.application import cluster_refinement as review, scientific_preparation, turns, dialogue_evidence
+    from agent.application.dialogue_execution import planning_task
+    from agent.application.scientific_dialogue import completion
+    from agent.schemas import AgentPlan, PlanStep, StepOutputRef
+
+    landscape = PlanStep('source', review.evo.LANDSCAPE, {})
+    pairing = PlanStep('pairs', review.evo.MACRO, dict(clusters='all', k=2,
+        landscape_path=StepOutputRef('source', 'manifest_path'),
+        landscape_sha256=StepOutputRef('source', 'manifest_sha256')), ('source',))
+    plan = AgentPlan('prepared', 'request', 'compiler', (landscape, pairing))
+    requested = [review.DELIVERY] if enabled else ['files_only']
+    admission = dict(kind='execute', delivery=['files_only'] if enabled else [review.DELIVERY])
+    origin = Interaction('start', 'Build landscape and pairs', None, 0, {}, admitted=admission)
+    start = records.start('s', origin, origin.utterance)
+    origin = replace(origin, preparation=start)
+    change = Interaction('change', 'Review groups first' if enabled else 'Skip review', None, 0, {},
+        admitted=admission, preparation=dict(start, previous='start', amendment=dict(delivery=requested)))
+    last = Interaction('choice', 'Use this value', None, 0, {}, admitted=admission, preparation=dict(start, previous='change'))
+    state = SimpleNamespace(session_id='s', interactions=(origin, change, last), generation=1,
+        active_revision_id='rev', revisions=(SimpleNamespace(revision_id='rev', outputs=(), run_id='r'),),
+        turn=lambda _: SimpleNamespace(revision_id='rev'))
+    sessions = SimpleNamespace(load=lambda _: state, _interaction_session_id='s')
+    task = planning_task(last, state)
+    assert task['delivery'] == requested
+    monkeypatch.setattr(scientific_preparation, 'prepare', lambda *a, **kw:
+        (admission, None, None, (plan, SimpleNamespace(task=task), None)))
+    admitted, prepared, _ = turns._prepare_research(sessions, last, admission)
+    assert prepared[0].steps == ((landscape,) if enabled else plan.steps)
+    state.interactions = (origin, change, replace(last, admitted=admitted))
+
+    saved = {}
+    def proposal(model, objective, evidence, language):
+        saved['objective'] = objective
+        return dict(mapping={}, reasons=[], overview='Reviewed', language='en')
+    monkeypatch.setattr(dialogue_evidence, 'figure_inventory', lambda *a: ())
+    monkeypatch.setattr(review, '_binding', lambda *a: (SimpleNamespace(to_dict=dict),
+        dict(manifest_path='/manifest', manifest_sha256='a'*64)))
+    monkeypatch.setattr(review.evo, 'isolated', lambda *a: dict(grouping_field='type'))
+    monkeypatch.setattr(review.measurements, 'model_evidence', lambda evidence: {})
+    monkeypatch.setattr(review, '_generate', proposal)
+    monkeypatch.setattr(review, '_update', lambda *a, **kw: saved.update(kw))
+    response = completion(sessions, 's', 'choice', turns.TurnOutcome('execute', 'activated'))
+    if enabled:
+        assert saved['objective'] == origin.utterance + '\n' + change.utterance
+        assert saved['cluster_review']['pairing'] == dict(clusters='all', k=2)
+        assert response.text == 'Reviewed'
+    else:
+        assert 'cluster_followup' not in admitted and not saved
+        assert response.text == ''
 
 
 def test_current_hierarchy_manifest_connects_to_regions():
@@ -128,7 +200,7 @@ def test_selected_motif_assembly_refusal_becomes_invalid_application_result(tmp_
             if 'turn_schema_version' in value:
                 return json.dumps(dict(turn_schema_version=1,decision=dict(kind='execute_plan',target='run_motifmatchr')))
             if 'semantic_prompt_version' in value:
-                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=[dict(step_id='motifs',tool='run_motifmatchr',sources=[dict(target='dataset',source=dict(kind='input',input='input_path')),dict(target='function_name',source=dict(kind='registered_choice',choice='matchMotifs'))],control_dependencies=[])])))
+                return json.dumps(dict(schema_version=4,decision=dict(kind='plan',retain=[],products=[dict(name='Motif matches',product='matches',step_id='motifs',use=[])],steps=[dict(step_id='motifs',tool='run_motifmatchr',sources=[dict(target='dataset',source=dict(kind='input',input='input_path')),dict(target='function_name',source=dict(kind='registered_choice',choice='matchMotifs'))],control_dependencies=[])])))
             return OutcomeModel('Source assembly claims conflict. Scientific execution has not started.').complete(prompt=prompt,response_schema=response_schema)
         def close(self): pass
     registry=build_default_tool_registry(); executor=WithholdScience(registry)

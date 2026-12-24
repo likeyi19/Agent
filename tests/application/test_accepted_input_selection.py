@@ -80,19 +80,23 @@ def captured_sources(monkeypatch):
     captured=dict(bases=dict(revision=dict(revision_id='revision',outputs=[asdict(o) for o in outputs])),
         relations=dict(current='revision'),dialogue=dict(outputs=shown,results=descriptions))
     item=Interaction('new','Use selected accepted data','revision',1,captured)
-    revision=SimpleNamespace(revision_id='revision',outputs=outputs)
-    state=SimpleNamespace(interactions=(item,),revisions=(revision,))
+    revision=SimpleNamespace(revision_id='revision',run_id=outputs[0].run_id,outputs=outputs)
+    state=SimpleNamespace(session_id='session', interactions=(item,), revisions=(revision,), turns=(), scientific_focus={})
     sessions=AnalysisSessions.__new__(AnalysisSessions)
     sessions._application=SimpleNamespace(run_store=object(),registry=object())
     sessions.load=lambda sid: state
     reads=[]
-    def binding(output,*args):
+    def binding(output,*args,**kwargs):
         reads.append(output.name)
-        return PriorOutputBinding(output.run_id,output.step_id,'run_scanpy','dataset',
-            'native_matrix_h5ad.v1','1'*64,'2'*64,'3'*64)
-    monkeypatch.setattr(prior_outputs,'optional_binding_for_locator',binding)
-    monkeypatch.setattr(prior_outputs,'validate_binding',lambda *a,**k:None)
-    monkeypatch.setattr(turn_context,'result_descriptions',lambda *a:descriptions)
+        return (PriorOutputBinding(output.run_id,output.step_id,'run_scanpy','dataset',
+            'native_matrix_h5ad.v1',output.accepted_step_sha256,'2'*64,'3'*64),)
+    monkeypatch.setattr(prior_outputs,'qualified_dependencies_for_locator',binding)
+    monkeypatch.setattr(prior_outputs,'companion_output_bindings',lambda *a: ())
+    def describe(sessions, state, captured, *, legacy_lineage):
+        rows = captured['dialogue']['results']
+        legacy_lineage.update((row['handle'], []) for row in rows)
+        return rows
+    monkeypatch.setattr(turn_context,'result_descriptions',describe)
     return sessions,reads,outputs
 
 
@@ -123,8 +127,10 @@ def test_selected_binding_authority_failure_is_not_hidden_by_another_result(capt
     from agent.orchestration import prior_outputs
     from agent.schemas.verification_authority import AuthorityError
     sessions,reads,_=captured_sources
-    def corrupt(*a,**kw):raise AuthorityError('Missing selected accepted authority')
-    monkeypatch.setattr(prior_outputs,'validate_binding',corrupt)
+    def corrupt(output,*a,**kw):
+        reads.append(output.name)
+        raise AuthorityError('Missing selected accepted authority')
+    monkeypatch.setattr(prior_outputs,'qualified_dependencies_for_locator',corrupt)
     with pytest.raises(AuthorityError):
         sessions.execution_context_for_interaction('session','new',admitted=dict(input_results=['g1']))
     assert reads==['file1']
@@ -150,7 +156,7 @@ def test_historical_description_cannot_alias_a_same_named_current_output(capture
     sessions,reads,outputs=captured_sources
     state=sessions.load('session')
     historical=replace(outputs[1],run_id='older:run',accepted_step_sha256='9'*64)
-    state.revisions+=(SimpleNamespace(revision_id='historical',outputs=(historical,)),)
+    state.revisions+=(SimpleNamespace(revision_id='historical',run_id=historical.run_id,outputs=(historical,)),)
     item=state.interactions[0]
     from agent.schemas.orchestration import _serialize
     captured=_serialize(item.snapshot)
@@ -159,6 +165,14 @@ def test_historical_description_cannot_alias_a_same_named_current_output(capture
         accepted_step_sha256=historical.accepted_step_sha256,tool='run_scanpy'))
     captured['dialogue']['results'].append(dict(handle='g2',relations=['historical'],derived_from=[]))
     state.interactions=(replace(item,snapshot=captured),)
+    context, _ = sessions.execution_context_for_interaction('session','new',admitted=dict(input_results=['g2']))
+    item, = context.items
+    assert item.binding.run_id == historical.run_id and item.binding.accepted_step_sha256 == '9'*64
+    assert not context.results[1]['reusable_inputs']
+    assert context.results[2]['reusable_inputs'] == (item.handle,)
+    captured['dialogue']['outputs'][-1]['accepted_step_sha256'] = outputs[1].accepted_step_sha256
+    state.interactions=(replace(state.interactions[0],snapshot=captured),)
+    reads.clear()
     with pytest.raises(IntentError):
         sessions.execution_context_for_interaction('session','new',admitted=dict(input_results=['g2']))
     assert not reads

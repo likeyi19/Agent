@@ -63,7 +63,7 @@ def capture_sources(state, received, resource_owner=None):
     return tuple(offers.values())
 
 
-def accepted_objects(sessions, revisions, run=None):
+def accepted_objects(sessions, revisions, run=None, *, selected=None):
     """Inventory of each Registry-qualified port, retaining its display aliases."""
     from agent.orchestration.prior_outputs import qualified_dependencies_for_locator, companion_output_bindings
     app = sessions._application
@@ -71,6 +71,8 @@ def accepted_objects(sessions, revisions, run=None):
     by_locator, known = {}, {}
     for revision in revisions:
         for output in revision.outputs:
+            if selected is not None and output not in selected:
+                continue
             if run is not None and output.run_id != run.run_id:
                 continue
             identity = (output.run_id, output.step_id, output.output_key, output.accepted_step_sha256)
@@ -83,6 +85,8 @@ def accepted_objects(sessions, revisions, run=None):
                     companions = tuple(view for item in dependencies for view in
                         companion_output_bindings(item, app.run_store, app.registry))
                 except (AuthorityError, OSError, UnknownToolError):
+                    if selected is not None:
+                        raise
                     # Unavailable history is still visible to the read route.
                     # It cannot become an offer for scientific consumption.
                     binding, dependencies, companions = None, (), ()
@@ -140,7 +144,7 @@ def verify_registered_selection(owner, session_id, selected, checked_sources):
             seen.add(resource_id)
 
 
-def role_for(port, registry, store=None):
+def role_for(port, registry, store=None, result=None):
     from agent.orchestration.prior_outputs import source_port
     spec = source_port(registry, port.tool_name, port.source_port)
     if registry.get(port.tool_name).collection_member(port.source_port) is not None:
@@ -153,8 +157,9 @@ def role_for(port, registry, store=None):
         return 'model'
     if spec.name == 'dataset' and store is not None:
         from agent.tools.analysis.cell_result import describe
-        state = store.load(port.run_id)
-        result = next(step.result for step in state.steps if step.step_id == port.step_id)
+        if result is None:
+            state = store.load(port.run_id)
+            result = next(step.result for step in state.steps if step.step_id == port.step_id)
         cell_result = describe(port.tool_name, result)
         if cell_result and cell_result.get('grouping'):
             return 'grouping'
@@ -229,15 +234,18 @@ def revision_focus(sessions, state, revision, run=None):
     for output, (primary, bindings) in accepted_objects(sessions, [revision], run).items():
         if primary is None:
             continue
-        # A selected manifest and its data companion refer to the same
-        # publication. Focus follows the Registry data port, even for a
-        # revision that displays the manifest.
+        # A model and its data companion have distinct working roles.
+        # A manifest alone is another view of the data, not a new object.
         companion = next((binding for binding in bindings if
             (binding.run_id, binding.step_id) == (primary.run_id, primary.step_id)
             and binding.source_port == 'dataset'), None)
+        if companion and primary.source_port == 'model':
+            models = changes.setdefault('model', [])
+            if accepted(primary) not in models:
+                models.append(accepted(primary))
         binding = companion or primary
-        role = role_for(binding, app.registry, app.run_store)
         step = steps[binding.step_id]
+        role = role_for(binding, app.registry, app.run_store, step.result)
         spec = app.registry.get(step.tool_name)
         contract = spec.selected_scientific_contract(step.resolved_arguments)
         descriptor = describe(step.tool_name, step.result)
@@ -375,6 +383,8 @@ class ScientificContext:
         return None
 
     def source_facts(self, source, selected=(), *, port=None, tool_name=None):
+        if not self.declarations or source is None:
+            return {}
         ref = self.source_reference(source, selected, port=port, tool_name=tool_name)
         if ref is None:
             return {}
@@ -383,20 +393,21 @@ class ScientificContext:
             return facts
         app = self.sessions._application
         from agent.orchestration.prior_outputs import source_port
-        run = app.run_store.load(source.binding.run_id)
-        step = next(op for op in run.plan.steps if op.step_id == source.binding.step_id)
-        tool = app.registry.get(step.tool_name)
-        port = source_port(app.registry, step.tool_name, source.binding.source_port)
+        binding = source.binding
+        tool = app.registry.get(binding.tool_name)
+        port = source_port(app.registry, binding.tool_name, binding.source_port)
         if port.lineage_from_port is None:
             return facts
         consumer = next(p for p in tool.semantic_planning.consumer_ports if p.name == port.lineage_from_port)
         if not consumer.members:
             return facts
+        run = app.run_store.load(binding.run_id)
+        step = next(op for op in run.plan.steps if op.step_id == binding.step_id)
         parent = step.arguments.get(consumer.members[0].field_name)
         if parent is not None:
             from .result_reading import original_source
             origin = original_source(app.run_store, source.binding.run_id, source.binding.step_id,
-                                     cell_axis=True)
+                                     cell_axis=True, state=run)
             if origin is not None:
                 candidate = self.source_reference(origin['path'])
                 if candidate is not None and any(registration(member) == candidate and
@@ -422,7 +433,9 @@ class ScientificContext:
             effects = spec.selected_scientific_contract(op.arguments).effects
             for port in spec.semantic_planning.consumer_ports if spec.semantic_planning else ():
                 for member in port.members:
-                    source = op.arguments.get(member.field_name)
+                    if member.name == 'sha256' or member.field_name not in op.arguments:
+                        continue
+                    source = op.arguments[member.field_name]
                     if isinstance(source, PriorOutputRef):
                         ref = accepted(source.binding)
                     elif port.name in spec.source_input_types:
@@ -586,8 +599,7 @@ class ScientificContext:
                         if (component.get('path'), component.get('sha256')) == (origin['path'], origin['sha256']):
                             matches.append(row)
                     if matches:
-                        ref, values, offer, _ = matches[0]
-                        return ((ref, values, offer, 1),)
+                        return tuple((ref, values, offer, 1) for ref, values, offer, _ in matches)
                     if len(port.members) == 1 and port.name in tool.source_input_types:
                         from agent.tools._file_identity import checked_file
                         member = dict(input_type='attachment', source_path=origin['path'])
@@ -614,8 +626,9 @@ class ScientificContext:
             return tuple(compatible)
         return ()
 
-    def bind(self, tool, port, arguments, answer=None, *, needs=False):
-        choices = self.choices(tool, port, arguments, needs=needs)
+    def bind(self, tool, port, arguments, answer=None, *, needs=False, choices=None):
+        if choices is None:
+            choices = self.choices(tool, port, arguments, needs=needs)
         if answer is not None:
             matches = [row for row in choices if row[2] == answer]
             if len(matches) != 1:

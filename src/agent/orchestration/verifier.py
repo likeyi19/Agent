@@ -1256,9 +1256,11 @@ def verify_step(
         raise TypeError("`dependency_results` must be a mapping.")
 
     checks = _VerificationChecks()
-    artifact_authority = None
     plain_result = _verify_common_step(step, result, registry, checks)
     if plain_result is not None:
+        from agent.tools.analysis import sequence_prediction
+        hooks = registry.get(step.tool_name).scientific_authority
+        publication = hooks.native_publication if hooks else None
         if step.tool_name == 'adopt_scATAC_cell_by_features':
             try:
                 from agent.tools.data.neutral_matrix_tool import verify_public_result
@@ -1272,22 +1274,6 @@ def verify_step(
             else:
                 checks.add('neutral_matrix_owner', True, 'Exact owner proof, resources and lineage.',
                     'Neutral matrix verification failed.', 'MATRIX_ADOPTION_VERIFICATION_FAILED')
-        elif step.tool_name in ('enrich_transcription_factor_targets', 'enrich_gene_ontology', 'analyze_motif_enrichment', 'analyze_gwas_enrichment', 'analyze_variant_prioritization', 'analyze_driver_gene_enrichment', 'score_dna_variants', 'extract_ccre_embeddings','analyze_ccre_evolution','merge_clusters','identify_macro_ccres','compare_cross_species_cells','transfer_cross_species_cell_labels','initialize_epizoo_joint_model','initialize_epizoo_species_model','posttrain_epizoo_model','simulate_ccre_knockout','build_cell_state_reference','analyze_knockout_state_shift','evaluate_ccre_knockout','project_response_umap', 'predict_osp_response', 'predict_pt_response', 'train_osp_model', 'train_pt_model', 'map_query_data', 'integrate_reference_data', 'train_rdi_model', 'infer_reference_embeddings', 'extract_cell_embeddings', 'fine_tune_foundation_model', 'train_cell_type_classifier', 'predict_cell_types', 'train_imputation_model', 'impute_accessibility', 'evaluate_cell_predictions', 'evaluate_reference_integration', 'invoke_native_function', 'run_signac', 'run_scanpy', 'run_episcanpy', 'run_snapatac2', 'run_macs3', 'run_cicero', 'run_cicero_cds', 'run_monalisa', 'run_archr', 'run_chromap'):
-            from agent.tools.analysis.native_matrix import PACKAGES
-            from agent.tools.analysis.native_tables import PACKAGES as TABLES
-            from agent.tools.analysis import cicero_cds, monalisa, archr, native_callable
-            from agent.tools.data import chromap_native
-            from agent.tools.analysis.cell_representation import OWNERS as representation
-            from agent.tools.analysis import ccre_evolution, dna_variants, go_enrichment, gwas_enrichment, motif_enrichment, integration_evaluation, prediction_evaluation, tf_target_enrichment, variant_prioritization
-            owner = next(p for p in (*representation.values(), *ccre_evolution.OWNERS.values(), *variant_prioritization.OWNERS.values(), go_enrichment, gwas_enrichment, motif_enrichment, dna_variants, integration_evaluation, prediction_evaluation, tf_target_enrichment, *PACKAGES, *TABLES, cicero_cds, monalisa, archr, chromap_native, native_callable) if p.TOOL == step.tool_name)
-            try:
-                owner.verify_result(resolved_arguments, plain_result)
-            except (ValueError, TypeError, OSError, RuntimeError, KeyError):
-                checks.add('native_matrix_integrity', False, 'Native completion, exact ordered axes and artifact integrity.',
-                    'Native matrix verification failed.', 'NATIVE_MATRIX_VERIFICATION_FAILED', ErrorCategory.VERIFICATION_ERROR)
-            else:
-                checks.add('native_matrix_integrity', True, 'Native completion, exact ordered axes and artifact integrity.',
-                    'Native matrix verification failed.', 'NATIVE_MATRIX_VERIFICATION_FAILED')
         elif step.tool_name == 'call_scATAC_peaks':
             try:
                 from agent.tools.analysis.macs3 import verify_result
@@ -1313,10 +1299,9 @@ def verify_step(
             else:
                 checks.add('motif_publication_integrity', True, 'Native completion and exact motif/source/axis integrity.',
                     'Motif verification failed.', 'MOTIF_VERIFICATION_FAILED')
-        elif step.tool_name in ('predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences', 'interpret_regulatory_sequences', 'annotate_regulatory_motifs'):
+        elif publication is sequence_prediction:
             try:
-                from agent.tools.analysis.sequence_prediction import verify_result
-                verify_result(resolved_arguments, plain_result)
+                sequence_prediction.verify_result(resolved_arguments, plain_result)
             except (ValueError, OSError, TypeError, KeyError):
                 checks.add('sequence_publication_integrity', False,
                     'Native completion, exact sequences, conditions, measurements and artifact integrity.',
@@ -1337,6 +1322,15 @@ def verify_step(
                 checks.add('annotation_publication_integrity', True,
                     'Native annotation completion, accepted source lineage and exact H5AD propagation.',
                     'Annotation verification failed.', 'ANNOTATION_VERIFICATION_FAILED')
+        elif publication is not None:
+            try:
+                publication.verify_result(resolved_arguments, plain_result)
+            except (ValueError, TypeError, OSError, RuntimeError, KeyError):
+                checks.add('native_matrix_integrity', False, 'Native completion, exact ordered axes and artifact integrity.',
+                    'Native matrix verification failed.', 'NATIVE_MATRIX_VERIFICATION_FAILED', ErrorCategory.VERIFICATION_ERROR)
+            else:
+                checks.add('native_matrix_integrity', True, 'Native completion, exact ordered axes and artifact integrity.',
+                    'Native matrix verification failed.', 'NATIVE_MATRIX_VERIFICATION_FAILED')
         elif step.tool_name == "adopt_scATAC_cell_by_ccre":
             try:
                 from agent.tools.data.scatac_matrix_adoption import verify_public_result
@@ -1387,9 +1381,6 @@ def verify_step(
         step_id=step.step_id,
         tool_name=step.tool_name,
     )
-    if verification.passed and artifact_authority is not None:
-        from dataclasses import replace
-        verification = replace(verification, artifact_authority=artifact_authority)
     if verification.passed and authority_execution_identity is not None:
         from agent.tools.data.authority_context import current
         from agent.tools.scientific_authority import issue, supports_tool

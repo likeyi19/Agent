@@ -205,11 +205,9 @@ def test_nullable_fields_and_late_numeric_choice(tmp_path, monkeypatch):
                                        decision=execute([], target=target, roles=roles)))
             if 'semantic_prompt_version' in value:
                 sources = [request_source(k, v) for k, v in ports.items()]
-                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[
+                return json.dumps(dict(schema_version=4, decision=dict(kind='plan', retain=[],
+                products=[dict(name='score',step_id='score',product='clustering_evaluation',use=[])], steps=[
                     dict(step_id='score', tool=target, sources=sources, control_dependencies=[])])))
-            if 'output_selection_schema_version' in value:
-                return json.dumps(dict(outputs=[dict(name='score', step_id='score', output_key='report_path')],
-                    **({'retain': []} if value['output_selection_schema_version'] == 2 else {})))
             raise AssertionError(value.keys())
 
     data = ad.AnnData(np.eye(4))

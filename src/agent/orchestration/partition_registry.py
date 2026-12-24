@@ -55,7 +55,7 @@ def prepare_operation(args, context):
         raise ScientificDiagnostic('CELL_PARTITION_INVALID_ASSIGNMENT', str(exc)) from exc
 
     if method == 'groupwise' and declared is not None and observed is not None:
-        from agent.application.dialogue_evidence import _unsafe_fact_value
+        from agent.orchestration.scientific_inputs import _unsafe_fact_value
         from agent.application.subset_preparation import _token
         from agent.application.source_observations import observation_frame
         from agent.tools.analysis.cell_subsetting import observed_values

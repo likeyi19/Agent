@@ -37,7 +37,7 @@ def _proposal():
     steps.append(dict(step_id="labels", tool="annotate_scATAC_cell_types", control_dependencies=[], sources=[
         dict(target=target, source=dict(kind="step_port", step=step, source_port="dataset"))
         for target, step in [("source", "matrix"), ("groups", "cluster"), ("activity_source", "import")]]))
-    return dict(schema_version=4, decision=dict(kind="plan", steps=steps))
+    return dict(schema_version=4, decision=dict(kind="plan", steps=steps, retain=[], products=[dict(step_id="labels", product="dataset", name="annotation", use=[])]))
 
 
 @pytest.mark.parametrize('reference_answer', ['exact', 'prose'])
@@ -75,6 +75,8 @@ def test_bam_reference_and_regions_continue_with_one_population_answer(tmp_path,
                 matrix['sources'][0]['source']['step'] = 'filter'
                 proposal['decision']['steps'] = [extract, imported, qc('tsse', 'metrics.tsse', 'import'),
                     qc('filter', 'pp.filter_cells', 'tsse'), matrix, qc('sibling', 'pp.filter_cells', 'tsse')]
+                proposal['decision']['products'] = [dict(name='Peak counts', product='dataset',
+                    step_id=matrix['step_id'], use=[])]
                 return json.dumps(proposal)
             return super().complete(prompt=prompt, response_schema=response_schema)
 
@@ -189,9 +191,6 @@ def test_scoped_answer_recompiles_the_captured_graph_without_interpretation_or_p
                     source.pop("source_port")
                     source["kind"] = "step"
                 return json.dumps(proposal)
-            if "output_selection_schema_version" in value:
-                return json.dumps(dict(outputs=[dict(name="annotation", step_id="labels",
-                                                     output_key="annotated_h5ad_path")]))
             raise AssertionError("Unexpected model phase: " + str(list(value)))
 
     registry = build_default_tool_registry()

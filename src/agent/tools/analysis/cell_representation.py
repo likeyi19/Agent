@@ -776,7 +776,7 @@ def reference_grouping(result, context, references, common, columns, batches, co
         return result
     if not separate:
         # File provenance alone cannot decide how to group multi-batch references.
-        from agent.application.dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
+        from agent.orchestration.scientific_inputs import _unsafe_fact_field, _unsafe_fact_value
         fields = sorted(f for f in common if not _unsafe_fact_field(f) and not _unsafe_fact_value(f))
         offers = [dict(handle=f'batch.column.{i}', label=f, batch_label=f) for i, f in enumerate(fields)]
         offers.append(dict(handle='batch.files', label='One batch per input file'))
@@ -807,9 +807,9 @@ def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=
     source = arguments.get(input_key)
     choice = getattr(context, 'answers', {}).get(measurement_key, {})
     selected = choice.get('parameter_change', {}).get(measurement_key)
-    scope = getattr(context, 'admitted', {}).get('scientific_context')
-    prior = {} if scope is None else scope.source_facts(source, getattr(context, 'selected', {}))
-    declared = selected or arguments.get(measurement_key) or prior.get('matrix_semantics')
+    declared = selected or arguments.get(measurement_key)
+    if not declared and getattr(context, 'admitted', {}).get('scientific_context'):
+        declared = context.source_facts(source).get('matrix_semantics')
     fields = ('measurement.X','fragment_storage')
     if isinstance(source, StepOutputRef) and not declared:
         fields += ('count_values.X', 'count_like.X')

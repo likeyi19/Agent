@@ -11,7 +11,7 @@ from test_structured_interaction import setup
 
 @pytest.mark.parametrize('advance,change_source', [(False,False),(True,False),(True,True)])
 def test_explicit_resume_reissues_question_without_replanning_or_reservation(tmp_path, advance, change_source, direct=False):
-    app, executor, model, inputs = setup(tmp_path, missing=(dict(
+    app, executor, model, inputs = setup(tmp_path, context='new', missing=(dict(
         tool='run_scanpy', native_function='pp.scale', argument='kwargs', member='max_value'),))
     owner=LocalResourceAdmission(app._application._workspace,approved_source_roots=(tmp_path,))
     source=owner.register('counts',inputs['input_path'],input_type='h5ad',session_id='session',label='Counts',attribution='Fixture')
@@ -60,7 +60,7 @@ def test_explicit_resume_reissues_question_without_replanning_or_reservation(tmp
     else:
         assert result.status=='clarification', result.to_dict()
         assert result.clarification_choices[0]['handle']!=first.clarification_choices[0]['handle']
-        assert result.response.text == ''
+        assert 'max_value' in result.response.text
         assert saved.interactions[-1].admitted['preparation_result']['status']=='NEEDS_INPUT'
         rejected=app.submit_turn('session','stale','',expected_generation=state.generation,
             clarification_choice=dict(question_turn_id='task',handle=first.clarification_choices[0]['handle']),
@@ -144,7 +144,7 @@ def test_interrupted_answer_can_resume_once_without_reacquiring_candidate(tmp_pa
     assert resume('another-resume').error.code == 'PREPARATION_RESUME_UNAVAILABLE'
     assert len(executor.plans) == 1
     assert executor.plans[0].steps[0].arguments['kwargs']['max_value'] == 5
-    assert len(model.calls) == len(calls) + 1 and 'output_selection_schema_version' in model.calls[-1]
+    assert model.calls == calls
     after = app._application.sessions.load('session')
     assert after.interactions[:len(before.interactions)] == before.interactions
     assert after.interactions[-2].preparation['candidate_id'] == before.interactions[0].preparation['candidate_id']

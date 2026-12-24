@@ -56,11 +56,6 @@ class Model:
         self.calls.append(value)
         if 'turn_schema_version' in value:
             return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan', target='run_' + self.package)))
-        if 'output_selection_schema_version' in value:
-            outputs = [dict(name='analysis', step_id='umap' if self.umap else 'clusters', output_key='matrix_path')]
-            if self.retain_neighbors:
-                outputs.append(dict(name='neighbor_matrix', step_id='neighbors', output_key='matrix_path'))
-            return json.dumps(dict(outputs=outputs))
         steps = []
         if self.infer:
             steps.append(dict(step_id='embed', tool='extract_cell_embeddings', sources=[
@@ -86,7 +81,11 @@ class Model:
                 sources.append(dict(target='use_rep', source=dict(kind='registered_choice',
                     choice='X_epizoo' if self.embedding else 'X_spectral' if self.package == 'snapatac2' else 'X_pca')))
             steps.append(dict(step_id=name, tool='run_' + self.package, sources=sources, control_dependencies=[]))
-        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps)))
+        products = [dict(name='analysis', step_id='umap' if self.umap else 'clusters', product='dataset', use=[])]
+        if self.retain_neighbors:
+            products.append(dict(name='neighbor_matrix', step_id='neighbors', product='dataset', use=[]))
+        return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps,
+            **(dict(products=products, retain=[]) if 'products' in value else {}))))
 
 
 @pytest.mark.parametrize('package', ['scanpy', 'episcanpy', 'snapatac2'])
@@ -336,3 +335,72 @@ def _scanpy_runtime(monkeypatch):
         pytest.skip('Optional Scanpy/epiScanpy runtime unavailable')
     for package in ('SCANPY', 'EPISCANPY'):
         monkeypatch.setenv('AGENT_' + package + '_PYTHON', str(runtime))
+
+
+def test_failed_run_partition_members_feed_a_later_analysis(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from agent.application import OutputSelection
+    from agent.application.result_reading import dependency, handoff
+    from agent.application.turn_context import revision_results
+    from agent.orchestration.prior_outputs import prior_output_store, resolve, validate_binding, validated_output
+    from agent.schemas import AgentPlan, AgentRequest, PlanStep, PriorOutputRef, StepStatus
+    from agent.schemas.verification_authority import AuthorityError
+    from agent.tools import _native_process
+    from agent.tools.analysis.native_matrix import SCANPY
+
+    _scanpy_runtime(monkeypatch)
+    app = InteractiveAgentApplication(tmp_path/'workspace', model_profiles=(), default_profile_id=None)
+    app.create_session('session')
+    service = app._application
+    store = service.run_store
+    root = service._workspace.run_paths('groups:run').scientific
+    source = tmp_path/'samples.h5ad'
+    obs = pd.DataFrame({'batch': ['a','a','a','b','b','b']}, index=list('abcdef'))
+    ad.AnnData(sparse.eye(6, format='csr', dtype='f4'), obs=obs).write_h5ad(source)
+    split = PlanStep('split', 'split_cells', dict(input_path=str(source), output_dir=str(root/'split'),
+        method='groupwise', field='batch'), materialize=True)
+    unrelated = PlanStep('other', 'run_scanpy', dict(input_path=str(source), output_dir=str(root/'other'),
+        function_name='pp.pca'), ('split',))
+    monkeypatch.setattr(_native_process, 'call', lambda operation, args, local: local())
+    with monkeypatch.context() as patch:
+        def fail(*args, **kwargs):
+            raise ValueError('Controlled independent failure')
+        patch.setattr(SCANPY, 'native', fail)
+        state = service.sessions.run('session', 'partition', AgentRequest('groups', 'Split and analyze', {}),
+            [OutputSelection('Subsets', 'split', 'manifest_path'), OutputSelection('PCA', 'other', 'matrix_path')],
+            expected_generation=0, prepared_plan=AgentPlan('p', 'groups', 'fixture', (split, unrelated)))
+    assert state.turn('partition').status == 'failed' and not state.revisions
+    run = store.load('groups:run')
+    assert run.steps[0].verification.passed and run.steps[1].status is StepStatus.FAILED
+    products = service.sessions.recoverable_outputs(state, 'partition')
+    assert [b.source_port for b in products] == ['partition', 'dataset_1', 'dataset_2']
+    _, first, second = products
+    assert first.manifest_sha256 == second.manifest_sha256
+    with pytest.raises(AuthorityError):
+        validate_binding(replace(second, source_port='dataset_3'), store=store, registry=service.registry)
+    with pytest.raises(AuthorityError):
+        validate_binding(replace(second, accepted_step_sha256='f'*64), store=store, registry=service.registry)
+    root = service._workspace.run_paths('analysis:run').scientific
+    pca = PlanStep('pca', 'run_scanpy', dict(function_name='pp.pca', kwargs={'n_comps': 1},
+        output_dir=str(root/'pca'), input_path=PriorOutputRef(second, 'dataset_2_path')))
+    state = service.sessions.run('session', 'continue', AgentRequest('analysis', 'Analyze the second subset', {}),
+        [OutputSelection('Second subset PCA', 'pca', 'matrix_path')], expected_generation=0,
+        prepared_plan=AgentPlan('a', 'analysis', 'fixture', (pca,)))
+    assert state.turn('continue').status == 'activated', store.load('analysis:run').errors
+    assert dependency(store, 'analysis:run', 'pca', 'input_path') == ('groups:run', 'split')
+    assert handoff(store, 'analysis:run', 'pca')['file']['path'] == store.load('analysis:run').steps[0].result['matrix_path']
+    result, = revision_results(service.sessions, state, state.revisions[0])
+    assert result['tool'] == 'run_scanpy'
+    assert ad.read_h5ad(store.load('analysis:run').steps[0].result['matrix_path']).obs_names.tolist() == list('def')
+    assert store.load('groups:run').lifecycle_status == run.lifecycle_status
+
+    with pytest.raises(AuthorityError):
+        validated_output(second, store=store, registry=service.registry, output_key='dataset_1_path')
+    member = Path(run.steps[0].result['dataset_2_path'])
+    member.write_bytes(b'changed')
+    with prior_output_store(store):
+        with pytest.raises(ValueError):
+            resolve(PriorOutputRef(second, 'dataset_2_path'), registry=service.registry)
+        member.unlink()
+        with pytest.raises((ValueError, OSError)):
+            resolve(PriorOutputRef(second, 'dataset_2_path'), registry=service.registry)

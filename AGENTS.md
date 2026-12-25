@@ -54,9 +54,18 @@ in `providers/`, and browser and HTTP code in `web/`.
 
 **AI Research** uses the model for interpretation, scientific decisions and
 grounded explanations. Offer methods and Session objects together. Supply the chosen
-definitions for the operation and argument decision. See
+definitions for the operation and argument decision. Keep scientific intent
+in the Session task and its operations in `application/scientific_task.py`.
+Use operation-local arguments for file and product references. Update pending
+operations by ID. Execution records preserve the submitted work. See
 `application/turn_decisions.py`, `orchestration/semantic_prompt.py`,
-`orchestration/semantic_compiler.py` and `application/scientific_preparation.py`.
+`orchestration/semantic_compiler.py` and `application/operation_questions.py`.
+
+Resolve each call against its registered ports after applying edits. Keep
+unavailable inputs, questions and failures on the affected operation. Submit
+independent calls when ready. A result edit starts new operations from accepted
+arguments and recorded dependencies. Native Functions supplies structured
+operations directly. Both modes use the same call resolver and Run records.
 
 - Register an ordinary trusted scalar calculation with `ToolSpec.from_callable`.
   For files, ordered inputs and published objects keep binding and extraction
@@ -68,7 +77,7 @@ definitions for the operation and argument decision. See
 - Respect explicit values, structured choices and edits to a selected result.
   Bind each to the intended source, operation and parameter. Preserve the
   distinction between user instructions, proposed values and native defaults.
-- When a supported objective needs a file, role, resource or decision, preserve
+- When a supported objective needs a file, argument, resource or decision, preserve
   the objective and captured inputs through the existing typed clarification
   flow. Ask only for what remains unresolved. Avoid guessing from names,
   matching the first candidate or inferring dependencies from step order.
@@ -96,7 +105,8 @@ infrastructure. Look for existing responsibilities before adding another path.
 - **Invocation.** `orchestration/registry.py` defines the executable
   `ToolRegistry` and tool contracts. The Executor preflights the whole
   `AgentPlan` before scientific side effects and runs registered steps
-  sequentially. `PLAN_ONLY` executes no scientific tools. Keep providers away
+  when their inputs and execution prerequisites are ready. Only explicitly
+  concurrent tools without durable hooks may overlap. `PLAN_ONLY` executes no scientific tools. Keep providers away
   from callables, the filesystem and RunStore. Never run arbitrary Python,
   shell or R supplied through a request or model output.
 - **Scientific work.** `tools/` contains scientific integrations, model

@@ -268,9 +268,11 @@ def test_captured_sankey_aligns_five_sources_in_six_stages(tmp_path, monkeypatch
                             label=f'Stage {i}'))
     group = RegisteredInputGroup(members, {}, attachment_candidates=True)
     selected = context()
-    selected.admitted = dict(source_group=group)
+    from types import SimpleNamespace
+    selected.admitted = dict(scientific_context=SimpleNamespace(
+        files={'source.' + m['resource_id']:m for m in group.members}))
     output = tmp_path / 'output'
-    stages = [f'source.{i}:label' for i in (0, 1, 2, 3, 4, 0)]
+    stages = ['source.' + members[i]['resource_id'] + ':label' for i in (0, 1, 2, 3, 4, 0)]
     args = owner.prepare_operation(dict(input_path=members[0]['source_path'], output_dir=str(output),
                                        evaluation='label_correspondence', label_stages=stages), selected)
     assert len(args['stage_sources']) == 5

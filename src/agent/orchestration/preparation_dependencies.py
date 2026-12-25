@@ -17,7 +17,8 @@ def operation_sources(step_id, operations, registry=None, *, lineage=False):
     if registry is None:
         from agent.orchestration.registry import build_default_tool_registry
         registry = build_default_tool_registry()
-    by_id = {op.step_id: op for op in operations}
+    by_id = operations if isinstance(operations, Mapping) else {
+        op.step_id: (op.tool_name, op.arguments) for op in operations}
     def visit(value, seen):
         if isinstance(value, PriorOutputRef):
             return {accepted_source_identity(value.binding)}
@@ -31,25 +32,25 @@ def operation_sources(step_id, operations, registry=None, *, lineage=False):
     def operation(identifier, seen, output_key=None):
         if identifier in seen or identifier not in by_id:
             return set()
-        op = by_id[identifier]
-        tool = registry.get(op.tool_name)
+        tool_name, arguments = by_id[identifier]
+        tool = registry.get(tool_name)
         specs = {**tool.required_arguments, **tool.optional_arguments}
         fields = None
         if lineage:
             semantic = tool.semantic_planning
-            producers = [p for p in tool.available_ports(op.arguments)
+            producers = [p for p in tool.available_ports(arguments)
                          if output_key is None or any(m.field_name == output_key for m in p.members)]
             ports = {p.lineage_from_port for p in producers if p.lineage_from_port is not None}
             if not ports and output_key is None:
                 physical = [p for p in semantic.consumer_ports if p.name in tool.source_input_types
-                            and any(op.arguments.get(m.field_name) is not None for m in p.members)]
+                            and any(arguments.get(m.field_name) is not None for m in p.members)]
                 ports = {p.name for p in physical if p.required} or {p.name for p in physical}
             # A consumer receives declarations only on its dataset lineage.
             # Ambiguous/missing lineage is not permission to inherit all inputs.
             if len(ports) != 1:
                 return set()
             fields = {m.field_name for p in semantic.consumer_ports if p.name in ports for m in p.members}
-        return set().union(*(visit(value, seen | {identifier}) for name, value in op.arguments.items()
+        return set().union(*(visit(value, seen | {identifier}) for name, value in arguments.items()
             if (fields is None or name in fields) and (isinstance(value, (StepOutputRef, PriorOutputRef)) or name in specs and specs[name].planning is not None
                 and specs[name].planning.accepted_artifact_kinds)))
     return sorted(operation(step_id, frozenset()))

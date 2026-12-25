@@ -80,31 +80,28 @@ def test_context_lowering_roundtrip_fingerprint():
 
 
 def test_canonical_candidate_retains_exact_dynamic_member_after_context_reorder():
-    from agent.application.scientific_preparation import _bind_candidate_history
-    from agent.orchestration.semantic_compiler import (analyze_candidate, candidate_from_record,
-                                                       candidate_record)
+    from agent.orchestration.semantic_compiler import (analyze_candidate)
 
     registry = build_default_tool_registry()
     member = replace(binding(), tool_name='split_cells', source_port='dataset_2')
     other_member = replace(member, source_port='dataset_1')
-    before = replace(context(), items=(ActiveContextItem('ctx.0', member),
-                                       ActiveContextItem('ctx.1', other_member)))
-    after = replace(before, items=(ActiveContextItem('ctx.0', other_member),
-                                   ActiveContextItem('ctx.1', member)))
+    before = replace(context(), items=(ActiveContextItem('gac2', member),
+                                       ActiveContextItem('gac1', other_member)))
+    after = replace(before, items=before.items[::-1])
     with planning_context(before):
-        candidate = parse_semantic_wire_v4(json.dumps(wire()), request(), registry)
-        analysis = analyze_candidate(request(), candidate, registry)
-        canonical = candidate_from_record(candidate_record(_bind_candidate_history(analysis, registry, before)))
+        candidate = parse_semantic_wire_v4(json.dumps(wire('gac2')), request(), registry)
     with planning_context(after):
-        plan = compile_semantic_plan(request(), canonical, registry)
+        plan = compile_semantic_plan(request(), candidate, registry)
     assert plan.steps[0].arguments['input_path'] == PriorOutputRef(member, 'dataset_2_path')
 
     unavailable = replace(after, items=after.items[:1])
     with planning_context(unavailable):
-        assert analyze_candidate(request(), canonical, registry).error.code == 'PRIOR_OUTPUT_INVALID'
+        assert analyze_candidate(request(), candidate, registry).error.code == 'PRIOR_OUTPUT_INVALID'
     conflict = replace(after, items=(replace(after.items[0], selected=True), after.items[1]))
     with planning_context(conflict):
-        assert analyze_candidate(request(), canonical, registry).error.code == 'EXPLICIT_INPUT_CONFLICT'
+        # A highlighted sibling cannot retarget the operation's exact operand.
+        plan = compile_semantic_plan(request(), candidate, registry)
+        assert plan.steps[0].arguments['input_path'] == PriorOutputRef(member, 'dataset_2_path')
 
 
 @pytest.mark.parametrize('handle,target', [('ctx.99','dataset'), ('ctx.0','output_dir')])

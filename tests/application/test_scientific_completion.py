@@ -96,7 +96,8 @@ def test_completion_reuses_r5_and_never_revokes_scientific_success(tmp_path, fai
     scientific = view.response.scientific
     if failure is None:
         assert scientific['availability']=='generated'
-        assert scientific['targets'] == (dict(revision_id=view.revision_id,output_name='cells',subject=None),)
+        assert scientific['targets'] == tuple(dict(revision_id=view.revision_id,output_name=name,subject=None)
+                                              for name in ('cells','features','sparse','source_file'))
         assert 'two cells' in view.response.text
         assert {c['field'] for c in scientific['citations']} == {'n_cells', 'x_is_sparse'}
         assert all(c['source']['revision_id'] == view.revision_id for c in scientific['citations'])
@@ -170,10 +171,10 @@ def test_simple_completion_groups_aliases_and_exposes_exact_fields(tmp_path):
     assert view.response.scientific['availability']=='generated' and 'two cells' in view.response.text
     assert models[0].phases == ['turn_schema_version','semantic_prompt_version','dialogue_schema_version'] and calls == ['inspect_scATAC']
     revision = facade.revision('session', view.revision_id)
-    assert len(revision.outputs) == 4 and len(revision.result_groups) == 1
-    group = revision.result_groups[0]
-    assert group['canonical_output'] == 'cells'
-    assert {o['name']: o['field'] for o in group['outputs']} == {
+    assert len(revision.outputs) == 4 and len(revision.result_groups) == 4
+    assert all(len(g['outputs']) == 1 and g['canonical_output'] == g['outputs'][0]['name']
+               for g in revision.result_groups)
+    assert {o['name']: o['field'] for group in revision.result_groups for o in group['outputs']} == {
         'cells': 'n_cells', 'features': 'n_features', 'sparse': 'x_is_sparse', 'source_file': 'input_path'}
     with TestClient(create_app(facade)) as client:
         path = f'/api/v1/sessions/session/revisions/{view.revision_id}/evidence'
@@ -757,6 +758,7 @@ def test_generic_figure_delivery_recognizes_existing_native_inventory(tmp_path,m
 ])
 def test_distinct_products_follow_data_edges_instead_of_step_order(train, infer, finish, last_field):
     from agent.application.dialogue_execution import planned_outputs
+    from agent.application.scientific_task import apply_proposal
     from agent.orchestration.registry import scientific_products
     from agent.orchestration.semantic_compiler import PlannedProduct, SemanticPlanCandidate, SemanticPlanStep
     from agent.orchestration import build_default_tool_registry
@@ -781,13 +783,16 @@ def test_distinct_products_follow_data_edges_instead_of_step_order(train, infer,
         products.append(PlannedProduct(op.step_id, port, label))
     candidate = SemanticPlanCandidate(tuple(SemanticPlanStep(op.step_id,op.tool_name)
                                            for op in plan.steps), tuple(products))
-    selections = planned_outputs(candidate, dict(product_uses=[]), plan, registry)
+    work = {}
+    apply_proposal(work, candidate, registry)
+    selections = planned_outputs(work, dict(product_uses=[]), plan, registry)
     assert [(s.step_id, s.output_key) for s in selections] == [
         ('train','model_path'), ('infer','analysis_path'), ('finish',last_field)]
 
 
 def test_explicit_product_requests_materialization_of_a_native_intermediate():
     from agent.application.dialogue_execution import planned_outputs
+    from agent.application.scientific_task import apply_proposal
     from agent.orchestration.registry import scientific_products
     from agent.orchestration.semantic_compiler import PlannedProduct, SemanticPlanCandidate, SemanticPlanStep
     from agent.orchestration import build_default_tool_registry
@@ -807,7 +812,9 @@ def test_explicit_product_requests_materialization_of_a_native_intermediate():
         products = [PlannedProduct(layout.step_id, 'dataset', 'UMAP', ('visualization_coordinates',))]
         if include_graph:
             products.append(PlannedProduct(graph.step_id, 'dataset', 'Neighbors'))
-        selected = planned_outputs(SemanticPlanCandidate(steps, tuple(products)),
+        work = {}
+        apply_proposal(work, SemanticPlanCandidate(steps, tuple(products)), registry)
+        selected = planned_outputs(work,
             dict(product_uses=['visualization_coordinates']), plan, registry)
         actual = retain_plan_outputs(plan, selected)
         assert bool(actual.steps[0].materialize) == include_graph
@@ -816,6 +823,7 @@ def test_explicit_product_requests_materialization_of_a_native_intermediate():
 
 def test_prepared_product_availability():
     from agent.application.dialogue_execution import planned_outputs
+    from agent.application.scientific_task import apply_proposal
     from agent.orchestration import build_default_tool_registry
     from agent.orchestration.semantic_compiler import PlannedProduct, SemanticPlanCandidate, SemanticPlanStep
     from agent.schemas import AgentPlan, PlanStep
@@ -829,10 +837,13 @@ def test_prepared_product_availability():
     candidate = SemanticPlanCandidate((original, remaining), products)
     def resolve(function):
         step = PlanStep(remaining.step_id, remaining.tool_name, dict(function_name=function))
-        return planned_outputs(candidate, dict(product_uses=roles), AgentPlan('p', 'r', 'fixture', (step,)),
+        work = {}
+        apply_proposal(work, candidate, registry)
+        return planned_outputs(work, dict(product_uses=roles), AgentPlan('p', 'r', 'fixture', (step,)),
                                registry)
 
     result, = resolve('pp.import_fragments')
     assert (result.step_id, result.output_key, result.use) == (remaining.step_id, 'matrix_path', roles)
-    with pytest.raises(ValueError, match='cannot supply the requested product'):
+    from agent.orchestration.planner import PlannerError
+    with pytest.raises(PlannerError, match='cannot supply the selected product'):
         resolve('pp.make_fragment_file')

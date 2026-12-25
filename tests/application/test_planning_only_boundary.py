@@ -48,11 +48,14 @@ class PlanningBoundaryReached(BaseException):
 
 def install_operator_stop(monkeypatch):
     """Inspect the compiled plan at the last boundary before reservation."""
-    def stopped(sessions, interaction, admitted, *, prepared, state):
+    def stopped(sessions, interaction, admitted, *, calls, work, delivery, state, effective, workspace):
         application = sessions._application
-        plan, context, _ = prepared
-        effective, _ = application._prepare_request(AgentRequest(admitted['request_id'],
-            context.parameter_utterance, admitted['inputs'], RunMode.PLAN_ONLY))
+        from dataclasses import replace
+        from agent.orchestration.semantic_compiler import submission
+        ops = {op['step_id']: op for op in work['operations']}
+        assert calls and all(ops[call.step_id]['status']=='pending' for call in calls)
+        plan = submission(effective, calls, application.runtime.planner.name)
+        effective = replace(effective, mode=RunMode.PLAN_ONLY)
         runtime = AgentRuntime(planner=SimpleNamespace(plan=lambda request, registry: plan),
             registry=application.registry, executor=application.runtime.executor)
         assert runtime.run_store is None
@@ -96,15 +99,21 @@ class ScriptedPlanningModel:
         payload = json.loads(prompt)
         self.calls.append((payload, response_schema))
         if 'turn_schema_version' in payload:
-            decision = self.decision or dict(kind='execute_plan', target='run_scanpy',
-                roles=[dict(tool='run_scanpy', port='dataset', source='source.0')],
-                arguments=[dict(tool='run_scanpy', native_function='pp.pca', argument='kwargs',
-                    members=[dict(name='n_comps',kind='number',literal='3',evidence='PCA with 3 components')])])
+            self.files = payload['dialogue']['current_turn_sources']
+            decision = self.decision or dict(kind='execute_plan', target='run_scanpy', candidates=['run_scanpy'])
+            if decision['kind'] == 'execute_plan':
+                decision.update(input_files=self.files, input_results=[])
             return json.dumps(dict(turn_schema_version=1, decision=decision))
         if 'semantic_prompt_version' in payload:
             if self.after_plan is not None:
                 self.after_plan()
             steps = wire_steps() if self.steps is None else self.steps
+            for step in steps:
+                for row in step['sources']:
+                    if row['source'].get('input') == 'input_path':
+                        row['source']['input'] = self.files[0]
+            if self.decision is None:
+                steps[0]['sources'].append(dict(target='kwargs',source=dict(kind='json',json='{"n_comps":3}')))
             layout = next(row for row in steps if any(
                 src['source'].get('choice') == 'tl.umap' for src in row['sources']))
             return json.dumps(dict(schema_version=4, decision=dict(kind='plan',steps=steps,
@@ -190,7 +199,7 @@ def test_uploaded_turn_reaches_same_detailed_planner_and_validated_plan_without_
     assert {step.tool_name for step in steps.values()} == {'run_scanpy'}
     state = assert_no_scientific_records(case)
     assert state.interactions[-1].status == 'admitted'
-    assert next(v for k,v in state.interactions[-1].admitted['inputs'].items() if k.endswith('kwargs'))['n_comps'] == 3
+    assert state.current_task['operations'][0]['sources'][-1]['value']['n_comps'] == 3
     assert Path(case.record.source_path).read_bytes() == case.original
     assert case.record.source_sha256 == case.original_sha256
     # The deliberate operator stop uses the existing interruption closure. A
@@ -212,9 +221,16 @@ def test_invalid_detailed_plan_cannot_reach_planned_status(tmp_path, monkeypatch
         steps[1]['sources'][0]['source']['step'] = 'absent'
     case = setup_upload(tmp_path, steps=steps)
     install_operator_stop(monkeypatch)
-    view = submit(case)
-    assert view.status == 'failed', view.to_dict()
-    assert view.error.code == {'unknown_tool':'UNKNOWN_TOOL','missing_dependency':'UNKNOWN_DEPENDENCY'}[invalid]
+    if invalid == 'missing_dependency':
+        with pytest.raises(PlanningBoundaryReached) as caught:
+            submit(case)
+        assert [s.step_id for s in caught.value.result.plan.steps] == ['pca']
+        _, graph, clusters, umap = assert_no_scientific_records(case).current_task['operations']
+        assert graph['failure'] == 'UNKNOWN_DEPENDENCY'
+        assert tuple(clusters['waiting_for']) == ('graph',) and tuple(umap['waiting_for']) == ('clusters',)
+    else:
+        view = submit(case)
+        assert view.status == 'failed' and view.error.code == 'UNKNOWN_TOOL', view.to_dict()
     assert sum('turn_schema_version' in p or 'semantic_prompt_version' in p for p,_ in case.models[0].calls) == 2
     assert_no_scientific_records(case)
 
@@ -258,12 +274,9 @@ DEFAULT_REQUEST = ('Inspect the uploaded matrix and explore cellular heterogenei
     'Explain the methods used.')
 
 
-def shared_source_decision(pca_source='source.0'):
-    # Exact response structure authored by the real Interpreter in UAT-02.
+def shared_source_decision():
     return dict(kind='execute_plan', target='run_scanpy', delivery=['explanation'],
-        unfulfilled=[], arguments=[], roles=[
-            dict(tool='inspect_scATAC', port='dataset', source='source.0'),
-            dict(tool='run_scanpy', port='dataset', source=pca_source)])
+                candidates=['inspect_scATAC', 'run_scanpy'])
 
 
 def test_authentic_shared_source_roles_reach_inspection_pca_plan_without_science(tmp_path, monkeypatch):
@@ -296,14 +309,15 @@ def test_authentic_shared_source_roles_reach_inspection_pca_plan_without_science
     assert compiled['umap'].arguments['input_path'] == StepOutputRef('clusters', 'matrix_path')
     state = assert_no_scientific_records(case)
     admitted = state.interactions[-1].admitted
-    assert admitted['roles'] == tuple(shared_source_decision()['roles'])
-    assert admitted['inputs'] == dict(input_path=case.record.source_path)
-    assert len(admitted['registered_input']['members']) == 1
+    assert admitted['file_inputs']['inspect']['path'][0]['resource_id'] == case.record.resource_id
+    assert state.current_task['operations'][1]['sources'][0]['step_id'] == 'inspect'
     assert Path(case.record.source_path).read_bytes() == case.original
 
 
 def test_shared_request_alias_cannot_bind_different_registered_sources(tmp_path, monkeypatch):
-    case = setup_upload(tmp_path, decision=shared_source_decision('source.1'))
+    steps = wire_steps()
+    steps[0]['sources'][0]['source']['input'] = 'unknown-file'
+    case = setup_upload(tmp_path, decision=shared_source_decision(), steps=steps)
     async def chunks():
         yield case.original
     other = asyncio.run(case.uploads.receive('other-matrix', 'other-simulated.h5ad', chunks(),
@@ -315,7 +329,7 @@ def test_shared_request_alias_cannot_bind_different_registered_sources(tmp_path,
     install_operator_stop(monkeypatch)
     view = case.facade.submit_turn('session', 'request', DEFAULT_REQUEST, expected_generation=0,
         attachment_ids=(case.record.resource_id, other.resource_id))
-    assert view.status == 'failed' and view.error.code == 'MULTI_INPUT_ROLE_INVALID'
+    assert view.status == 'failed' and view.error.code == 'UNKNOWN_REQUEST_INPUT'
     assert sum('turn_schema_version' in p for p,_ in case.models[0].calls) == 1
-    assert not any('semantic_prompt_version' in p for p,_ in case.models[0].calls)
+    assert any('semantic_prompt_version' in p for p,_ in case.models[0].calls)
     assert_no_scientific_records(case)

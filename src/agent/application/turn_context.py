@@ -4,6 +4,7 @@ from pathlib import Path
 from agent.schemas.orchestration import _serialize, freeze_json_mapping
 from .session_state import OutputLocator
 from .turn_decisions import IntentError
+from .session_state import digest
 
 
 
@@ -34,6 +35,11 @@ def stored_step(sessions, locator):
 
 def result_reference(sessions, state, identity, *, step=None):
     """Read a display label from the exact selected Revision and publication."""
+    if 'object_id' in identity:
+        identity = next((g['canonical'] for g in result_groups({'dialogue': {'direct': True}}, state)
+                         if g['handle'] == identity['object_id']), None)
+        if identity is None:
+            return None
     revision_id = identity['revision_id']
     for number, revision in enumerate(state.results, 1):
         if revision.revision_id == revision_id:
@@ -84,7 +90,7 @@ def result_reference(sessions, state, identity, *, step=None):
 
 
 def result_groups(captured, state):
-    """Stable handles use the immutable reservation and member positions.
+    """Address results by producing Run, step and actual output field.
 
     Historical responses keep their original local handles. New interactions
     only need the boundary of the Session at the time of the decision.
@@ -104,7 +110,9 @@ def result_groups(captured, state):
                 if output.run_id != turn.run_id:
                     continue  # v1 alias, already available on its producer
                 rid = turn.revision_id
-                item = dict(handle=f'r{index}' + (f'_{pos}' if pos else ''), revision_id=rid,
+                identity = (output.identity
+                            if dialogue.get('direct') else f'r{index}' + (f'_{pos}' if pos else ''))
+                item = dict(handle=identity, revision_id=rid,
                     output_name=output.name, accepted_step_sha256=output.accepted_step_sha256,
                     version=versions[rid], relations=[k for k,v in captured.get('relations', {}).items() if v == rid])
                 rows.append((item, output))
@@ -112,13 +120,17 @@ def result_groups(captured, state):
         if item['accepted_step_sha256'] != output.accepted_step_sha256:
             raise IntentError('unavailable_context')
         key = (item['revision_id'], output.run_id, output.step_id)
-        if output.output_key.startswith('dataset_') and output.output_key.endswith('_path'):
+        if dialogue.get('direct'):
+            key = (output.identity,)
+        elif output.output_key.startswith('dataset_') and output.output_key.endswith('_path'):
             key += (output.output_key,)
         grouped.setdefault(key, []).append((item, output))
     groups = []
-    for members in grouped.values():
+    for key, members in grouped.items():
         canonical, locator = min(members, key=lambda pair: (pair[1].name, pair[1].output_key))
         handle = f'g{len(groups)}' if legacy is not None else 'g' + members[0][0]['handle'][1:]
+        if dialogue.get('direct'):
+            handle = locator.identity
         groups.append(dict(handle=handle, members=[item for item, _ in members], canonical=canonical,
                            locator=locator, outputs=[o for _, o in members]))
     return groups
@@ -142,17 +154,25 @@ def input_origins(state, groups, files):
         for output in group['outputs']:
             key = output.run_id, output.step_id
             members[(*key, output.output_key)] = group['handle']
-            if not (output.output_key.startswith('dataset_') and output.output_key.endswith('_path')):
+            if not output.object_id:
                 products[key] = group['handle']
     interactions = {i.turn_id: i for i in state.interactions}
     sources = {}
+    pins = {}
     for turn in state.results:
         origin = interactions.get(turn.turn_id)
         if origin is None:
             continue
         admitted = origin.admitted or {}
         submission = origin.submission or {}
+        for step, arguments in admitted.get('file_inputs', {}).items():
+            for name, rows in arguments.items():
+                for row in rows:
+                    pins[turn.run_id, step, name, row.get('index')] = dict(
+                        source=row.get('object_id') or 'source.' + row['resource_id'], label=row['label'])
         registration = admitted.get('registered_input') or submission.get('registered_input') or {}
+        if 'file_inputs' in admitted:
+            continue
         by_path = {}
         for m in registered_members(registration):
             path = m['source_path']
@@ -168,13 +188,15 @@ def input_origins(state, groups, files):
 
     def inputs(run_id, planned):
         result = []
-        for argument, _, value in argument_items(planned.arguments):
+        for argument, index, value in argument_items(planned.arguments):
             if isinstance(value, (StepOutputRef, PriorOutputRef)):
                 parent = (run_id, value.step_id) if isinstance(value, StepOutputRef) else (
                     value.binding.run_id, value.binding.step_id)
                 handle = members.get((*parent, value.output_key), products.get(parent))
                 if handle:
                     result.append(dict(argument=argument, result=handle))
+            elif pin := pins.get((run_id, planned.step_id, argument, index)):
+                result.append(dict(argument=argument, **pin))
             elif isinstance(value, str) and value in sources.get(run_id, {}):
                 result.append(dict(argument=argument, **sources[run_id][value]))
         return result
@@ -348,7 +370,7 @@ def result_descriptions(sessions, state, captured, *, groups, accepted=None, off
 
 def revision_results(sessions, state, revision):
     """Read one Run's results with the same identities as discovery."""
-    captured = dict(relations={'current':state.active_revision_id})
+    captured = dict(relations={'current':state.active_revision_id}, dialogue={'direct':True})
     offered = result_groups(captured, state)
     groups = [g for g in offered if g['canonical']['revision_id'] == revision.revision_id]
     descriptions = result_descriptions(sessions, state, captured, groups=groups, offered=offered)
@@ -375,26 +397,6 @@ def public_context(captured):
     relations = captured['relations']
     return dict(relations=tuple(relations) + ('previous',) if relations else ('current',),
                 previous_is_ambiguous=len({v for k, v in relations.items() if k != 'current'}) > 1)
-
-
-def fragment_declaration_quote(state, run_id, *, source_sha256=None):
-    """Project original words from one accepted task's exact declared source."""
-    turns = [turn for turn in state.results if turn.run_id == run_id]
-    if len(turns) != 1:
-        return None
-    interactions = {item.turn_id: item for item in state.interactions}
-    accepted = interactions.get(turns[0].turn_id)
-    if accepted is None or accepted.preparation is None:
-        return None
-    origin = interactions.get(accepted.preparation['task_origin'])
-    if origin is None or origin.preparation is None or not (origin.admitted or {}).get('fragments'):
-        return None
-    pins = origin.preparation.get('source_pins', ())
-    if len(pins) != 1 or source_sha256 is not None and pins[0]['source_sha256'] != source_sha256:
-        return None
-    if (origin.admitted['fragments'].get('tissue_context') is not None or not origin.utterance):
-        return None
-    return origin.utterance
 
 
 def ordinary_clarification(captured, state):

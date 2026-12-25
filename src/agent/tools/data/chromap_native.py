@@ -19,6 +19,7 @@ from agent.tools.analysis.sequence_prediction import write
 from .authority_context import current
 from agent.tools._file_identity import pins as file_pins
 
+package = 'Chromap'
 TOOL = 'run_chromap'
 KIND = 'native_chromap'
 CONTRACT = 'native-chromap.v1'

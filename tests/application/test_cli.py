@@ -101,7 +101,7 @@ def _semantic_planning_response() -> str:
                     {
                         "step_id": "inspect",
                         "tool": "inspect_scATAC",
-                        "sources": [],
+                        "sources": [{"target": "dataset", "source": {"kind": "input", "input": "input_path"}}],
                         "control_dependencies": [],
                     }
                 ],

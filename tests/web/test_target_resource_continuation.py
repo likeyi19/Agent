@@ -10,7 +10,7 @@ from helpers import submission, wait_turn
 from test_h5ad_composition_api import web_composition
 from test_upload_api import attach
 from agent.web.config import ScientificInputSet
-from agent.application.resource_continuation import catalog, offers
+from agent.application.resource_continuation import catalog
 
 
 def target_choice():
@@ -48,11 +48,13 @@ def test_inspection_keeps_explicit_context_without_preplan_resource_intake(tmp_p
         else:
             assert result['status']=='succeeded',result
             current=state.interactions[0]
-            assert current.preparation['candidate_id'] is not None
-            assert current.admitted['inputs']['input_path']==uploads.resources.load(source['resource_id']).source_path
+            assert current.preparation['task_id'] == state.current_task['task_id']
+            run = backend.service._application.run_store.load(state.turns[0].run_id)
+            assert run.steps[0].resolved_arguments['path'] == uploads.resources.load(source['resource_id']).source_path
             if structured_context:
                 assert current.submission['registered_input']['resource_choice']==choice.resource_choice()
-                assert current.submission['execution_inputs']['target_model_manifest_path']==choice.inputs()['target_model_manifest_path']
+                assert state.current_task['context']['inputs']['target_model_manifest_path'] == choice.inputs()['target_model_manifest_path']
+                assert 'target_model_manifest_path' not in run.steps[0].resolved_arguments
             assert backend.science_calls==['inspect_scATAC']
             assert client.post('/api/v1/sessions/session/turns',json=body).status_code==202
             assert backend.science_calls==['inspect_scATAC']
@@ -60,12 +62,10 @@ def test_inspection_keeps_explicit_context_without_preplan_resource_intake(tmp_p
             assert all('/operator/target' not in json.dumps(prompt) for prompt in model.calls)
 
 
-def test_target_catalog_does_not_change_legacy_resource_selection():
+def test_recorded_catalog_keeps_all_operator_definitions():
     target = target_choice()
     legacy = ScientificInputSet('human', 'Human defaults', {'species': 'human'}, h5ad_companion=True)
-    assert [row['input_set_id'] for row in catalog((legacy, target))] == ['target']
-    assert offers(dict(registered_input={'composition': 'h5ad-science.v1'}), (legacy, target)) == [
-        dict(handle='resource.target', label=target.label)]
+    assert [row['input_set_id'] for row in catalog((legacy, target))] == ['human', 'target']
 
 
 def test_resource_continuation_catalog_keeps_all_qualified_choices():
@@ -75,6 +75,3 @@ def test_resource_continuation_catalog_keeps_all_qualified_choices():
                     for i in range(129))
     assert [row['input_set_id'] for row in catalog(choices)] == [
         choice.input_set_id for choice in choices]
-    assert [row['handle'] for row in offers(
-        dict(registered_input={'composition': 'h5ad-science.v1'}), choices)] == [
-        f'resource.{choice.input_set_id}' for choice in choices]

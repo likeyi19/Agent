@@ -9,17 +9,12 @@ def prepare_operation(arguments, context):
     from agent.tools.analysis.peak_h5ad import _axis_names, inspect, metadata_item
     import h5py
 
-    from agent.tools.analysis.cell_representation import reference_consumers, reference_grouping
-    from agent.tools.analysis.categorical import selected_observations
-
     check_join = 'join' not in arguments
-    references = reference_consumers(context)
-    automatic = references and not any(ref.get('batch_label') for ref in references)
-    proposed = arguments.get('source_label') if 'label' not in arguments else None
-    if not context.observe_existing or not (check_join or proposed or references or arguments.get('label')):
+    label = arguments.get('label') or arguments.get('source_label')
+    if not context.observe_existing or not (check_join or label):
         return arguments
     baseline = None
-    columns, batches, common = set(), [], None
+    columns = set()
     paths = arguments.get('input_paths', ())
     for source in paths:
         if isinstance(source, (str, Path)):
@@ -30,15 +25,9 @@ def prepare_operation(arguments, context):
                 break
             path = existing.path
         with h5py.File(path, 'r') as handle:
-            if references or proposed or arguments.get('label'):
+            if label:
                 fields = metadata_item(handle, 'obs').attrs.get('column-order', ())
                 columns.update(fields)
-            if automatic:
-                common = set(fields) if common is None else common.intersection(fields)
-            if automatic and 'dataset' in fields:
-                values = selected_observations(handle, ('dataset',), include_index=False)['dataset']
-                labels = set(values.dropna())
-                batches.append(labels if not values.isna().any() and all(str(v).strip() for v in labels) else set())
             if check_join:
                 index = metadata_item(handle, 'var').attrs['_index']
                 inspect(handle, metadata_paths=('var/' + index,), storage_only=True, max_logical_bytes=None)
@@ -47,16 +36,10 @@ def prepare_operation(arguments, context):
                     break
                 baseline = names
     else:
-        result = dict(arguments)
-        if references and proposed:
-            result.pop('source_label', None)
-        label = result.get('label')
-        if (label or result.get('source_label')) in columns:
+        if label in columns:
             raise ScientificInputRequired(ScientificInputRequirement('label', 'label', 'scalar',
                 dependencies=('source:bytes',), messages=('Choose a new column to preserve existing annotations.',)))
-        if not automatic:
-            return result
-        return reference_grouping(result, context, references, common, columns, batches, len(paths))
+        return arguments
     if not check_join:
         return arguments
     raise ScientificInputRequired(ScientificInputRequirement('join', 'join', 'scalar',
@@ -78,9 +61,9 @@ def _output_properties(port, context, *, seen, names):
     unknown = False
     checks = []
     arguments = context.selected[context.step_id][1]
-    common = None
-    for source in arguments.get('input_paths', ()):
-        prior = scope.source_facts(source, context.selected).get('matrix_semantics') if scope else None
+    for index, source in enumerate(arguments.get('input_paths', ())):
+        prior = scope.source_facts(source, context.selected, port=context.tool.ordered_arguments['input_paths'],
+                                   index=index).get('matrix_semantics') if scope else None
         path = source if context.observe_existing and isinstance(source, (str, Path)) else None
         if path is None and (existing := context.existing(source)) is not None:
             path = existing.path
@@ -99,7 +82,6 @@ def _output_properties(port, context, *, seen, names):
                 fields = metadata_item(handle, 'obs').attrs.get('column-order', ())
             unchanged({str(path): before})
             unchecked.append((path, before))
-        common = set(fields) if common is None else common.intersection(fields)
         if observed == 'unspecified_retained_measurement':
             observed = None
         known.update(value for value in (observed, prior) if value)
@@ -117,10 +99,6 @@ def _output_properties(port, context, *, seen, names):
             checks.append(prepared_count_like(*row))
         if False in checks or all(checks):
             result['count_like.X'] = all(checks)
-    if 'source_column' in names:
-        choice = context.admitted.get('operation_answers', {}).get(context.step_id, {}).get('source_label', {})
-        result['source_column'] = choice.get('batch_label') or arguments.get('label') or arguments.get('source_label')
-        result['common_fields'] = common or set()
     return result
 
 

@@ -12,7 +12,7 @@ from test_structured_interaction import setup, PROFILE
 def test_annotation_parameter_operations_decode_self_contained_effective_arrays(tmp_path, monkeypatch):
     import hashlib
     from types import SimpleNamespace as N
-    from agent.application.structured_parameters import annotation_operations
+    from agent.tools.analysis.hierarchical_annotation import annotation_operations
     from agent.tools.analysis.hierarchical_annotation import scientific_evidence
     from agent.report.annotation import method_facts
     binding=dict(run_id='child', step_id='operation', tool_name='run_snapatac2',
@@ -32,7 +32,7 @@ def test_annotation_parameter_operations_decode_self_contained_effective_arrays(
         verification=N(passed=True))
     child=N(result=native)
     monkeypatch.setattr('agent.orchestration.prior_outputs.validate_binding', lambda *a, **k:child)
-    rows=annotation_operations(N(steps=[parent]), None, None)
+    rows, _=annotation_operations(parent, None, None)
     assert len(rows)==1
     assert next(iter(rows.values()))['step'].result == native
     assert method_facts(result)['native_methods'][0]['parameters'] == native['parameters']
@@ -41,7 +41,7 @@ def test_annotation_parameter_operations_decode_self_contained_effective_arrays(
     path.write_text(json.dumps(changed))
     result['hierarchy_sha256']=hashlib.sha256(path.read_bytes()).hexdigest()
     with pytest.raises(ValueError, match='differs from accepted evidence'):
-        annotation_operations(N(steps=[parent]), None, None)
+        annotation_operations(parent, None, None)
 
 
 @pytest.mark.parametrize('changed', ['scale', 'again', 'both'])
@@ -106,7 +106,9 @@ def test_native_repeated_step_edits_preserve_defaults_and_lineage(tmp_path, monk
     assert _serialize(selected.arguments['kwargs']) == {'max_value':3,'zero_center':False}
     if changed == 'again':
         assert isinstance(selected.arguments['input_path'], PriorOutputRef)
-        assert state.revisions[-1].outputs[1].run_id == revision.run_id
+        prior = run.plan.steps[0].arguments['input_path'].binding
+        assert (prior.run_id, prior.step_id) == (revision.run_id, 'scale')
+        assert any(o.run_id == prior.run_id and o.step_id == prior.step_id for o in state.results[0].outputs)
     elif changed == 'scale':
         assert 'kwargs' not in run.plan.steps[1].arguments
     else:
@@ -117,6 +119,28 @@ def test_native_repeated_step_edits_preserve_defaults_and_lineage(tmp_path, monk
     assert reopened.submit_turn('session', 'edited', '', expected_generation=1,
         rerun_revision_id=revision.revision_id, parameter_overrides=rows).status == 'succeeded'
     assert len(calls) == count
+
+    if changed == 'both':
+        from test_direct_task import edit, operand
+        def amend(**kwargs):
+            prompt = json.loads(kwargs['prompt'])
+            if 'turn_schema_version' in prompt:
+                return json.dumps(dict(turn_schema_version=1, language='en', decision=dict(
+                    kind='update_task', task_id=state.active_task_id, target='run_scanpy',
+                    candidates=['run_scanpy'], input_files=[], input_results=[])))
+            if 'semantic_prompt_version' in prompt:
+                return json.dumps(dict(schema_version=4, decision=edit(changes=[dict(
+                    step_id='again', clear=[], control_dependencies=None,
+                    sources=[operand('kwargs','keywords',json=json.dumps({'max_value': 7}))])])))
+            return original_complete(**kwargs)
+        model.complete = amend
+        modified = reopened.submit_turn('session', 'modify', 'Change only the second maximum to seven.',
+                                        expected_generation=state.generation)
+        assert modified.status == 'succeeded', modified.to_dict()
+        actual, = reopened._application.run_store.load(modified.run_id).steps
+        assert _serialize(actual.resolved_arguments['kwargs']) == {'max_value':7, 'zero_center':True}
+        assert actual.resolved_arguments['input_path'] == run.steps[0].result['matrix_path']
+        assert reopened._application.run_store.load(run.run_id) == run
 
     from dataclasses import replace
     corrupt = _serialize(state.interactions[-1].admitted)
@@ -146,7 +170,8 @@ def test_result_parameter_fields_share_one_invocation_local_hierarchy_decode(tmp
         reads.append(args)
         return original(*args)
     monkeypatch.setattr(annotation, 'read_evidence', observed)
-    sessions=N(_application=N(registry=None, run_store=None))
+    from agent.orchestration import build_default_tool_registry
+    sessions=N(_application=N(registry=build_default_tool_registry(), run_store=None))
     response=owner.result_parameters(sessions, 'session', 'revision')
     assert len(reads)==1
     assert {row['argument']:row['value'] for row in response['steps'][0]['parameters']} == values

@@ -34,7 +34,6 @@ const state = {
   selectedResourceIds: [],
   parameterEditor: null, parameterRequest: null, clusterRefinementDraft: null, requestOptions: null, optionsEpoch: 0,
   fastqMembers: [], fastqCompletion: null,
-  inputSets: [],
   scientificFiles: new Map(),
   artifactPreview: false, pendingArtifactRefresh: false,
 };
@@ -122,7 +121,7 @@ function saveConveniences() {
     profileId: element("model-choice").value,
     polledTurnId: state.activeTurn ? state.activeTurn.turn_id : "",
     draft: element("utterance").value,
-    inputSetId: element("input-choice").value,
+    inputSetId: element("input-choice").selectedOptions[0]?.dataset.trainedModel ? "" : element("input-choice").value,
     viewedRevisionId: state.session && state.viewedRevisionId !== presentedActiveRevision(state.session) ? state.viewedRevisionId : null,
     workspacePanel: element("research-layout").dataset.panel,
   };
@@ -2111,8 +2110,7 @@ function renderAttachments(refreshHistory = true) {
     row.append(remove); return row;
   }));
   const pending = state.session?.turns.find((turn) => turn.turn_id === state.session.active_preparation_turn_id) || state.session?.turns.at(-1);
-  if (refreshHistory && (pending?.preparation_question?.kind === "input_role"
-      || pending?.clarification_choices?.some((row) => ["input_role", "upload_source"].includes(row.action)))) renderHistory();
+  if (refreshHistory && pending?.clarification_choices?.some(row => row.action === "upload_source")) renderHistory();
   bindLocaleText(element("chat-attachment-status"), language, locale => draftFiles.some((a) => a.status !== "uploaded")
     ? uiMessage(locale, "attachment.waitForUploads")
     : draftFiles.length ? uiMessage(locale, "attachment.eligibilityNotice") : "");
@@ -3337,6 +3335,13 @@ const UI_CATALOG = {
     "recent.clearHelp": "Leert die Liste dieses Browsers. Das geöffnete Gespräch und gespeicherte Analysen bleiben über ihre ID verfügbar.",
     "recent.hint": "Bekannte Sitzungs-ID eingeben",
     "recent.noRecentConversations": "Keine letzten Gespräche",
+    "resource.decline": "Privat behalten",
+    "resource.private": "Privat geblieben.",
+    "resource.reconsider": "Erneut prüfen",
+    "resource.registered": "In der Laborbibliothek verfügbar.",
+    "resource.retry": "Erneut versuchen",
+    "resource.scope": "Alle im Labor können diese Datei in anderen Unterhaltungen verwenden.",
+    "resource.share": "Für Labor freigeben",
     "results.acceptedAndEffective": "Akzeptiert und wirksam",
     "results.acceptedArgument": "Akzeptiertes Argument",
     "results.acceptedArtifact": "Akzeptiertes Artefakt",
@@ -4824,6 +4829,13 @@ const UI_CATALOG = {
     "recent.clearHelp": "Clears this browser’s list. The open conversation and saved analyses remain available by ID.",
     "recent.hint": "Enter a known session ID",
     "recent.noRecentConversations": "No recent conversations",
+    "resource.decline": "Keep private",
+    "resource.private": "Kept private.",
+    "resource.reconsider": "Reconsider",
+    "resource.registered": "Available in the shared lab library.",
+    "resource.retry": "Retry sharing",
+    "resource.scope": "Sharing makes this file available to everyone using this laboratory library in other conversations.",
+    "resource.share": "Share with lab",
     "results.acceptedAndEffective": "Accepted and effective",
     "results.acceptedArgument": "Accepted argument",
     "results.acceptedArtifact": "Accepted artifact",
@@ -6311,6 +6323,13 @@ const UI_CATALOG = {
     "recent.clearHelp": "Borra la lista de este navegador. La conversación abierta y los análisis guardados seguirán disponibles por ID.",
     "recent.hint": "Introduzca un ID de sesión conocido",
     "recent.noRecentConversations": "Sin conversaciones recientes",
+    "resource.decline": "Mantener privado",
+    "resource.private": "Privado.",
+    "resource.reconsider": "Reconsiderar",
+    "resource.registered": "Disponible en la biblioteca compartida.",
+    "resource.retry": "Reintentar",
+    "resource.scope": "Todo el laboratorio podrá usar este archivo en otras conversaciones.",
+    "resource.share": "Compartir con el laboratorio",
     "results.acceptedAndEffective": "Aceptado y efectivo",
     "results.acceptedArgument": "Argumento aceptado",
     "results.acceptedArtifact": "Artefacto aceptado",
@@ -7798,6 +7817,13 @@ const UI_CATALOG = {
     "recent.clearHelp": "Efface la liste dans ce navigateur. La conversation ouverte et les analyses enregistrées restent accessibles par ID.",
     "recent.hint": "Saisir un ID de session connu",
     "recent.noRecentConversations": "Aucune conversation récente",
+    "resource.decline": "Garder privé",
+    "resource.private": "Privé.",
+    "resource.reconsider": "Reconsidérer",
+    "resource.registered": "Disponible dans la bibliothèque partagée.",
+    "resource.retry": "Réessayer",
+    "resource.scope": "Tout le laboratoire pourra utiliser ce fichier dans les autres conversations.",
+    "resource.share": "Partager avec le laboratoire",
     "results.acceptedAndEffective": "Accepté et appliqué",
     "results.acceptedArgument": "Argument accepté",
     "results.acceptedArtifact": "Artefact accepté",
@@ -9285,6 +9311,13 @@ const UI_CATALOG = {
     "recent.clearHelp": "このブラウザーの一覧を消去します。開いている会話と保存済みの解析は引き続き ID で利用できます。",
     "recent.hint": "既知のセッション ID を入力",
     "recent.noRecentConversations": "最近の会話はありません",
+    "resource.decline": "非公開のまま",
+    "resource.private": "非公開です。",
+    "resource.reconsider": "再検討",
+    "resource.registered": "共有ライブラリに登録済みです。",
+    "resource.retry": "再試行",
+    "resource.scope": "共有すると研究室の全員が他の会話でもこのファイルを利用できます。",
+    "resource.share": "研究室で共有",
     "results.acceptedAndEffective": "受理された値と実際に使用した値",
     "results.acceptedArgument": "受理された引数",
     "results.acceptedArtifact": "受理された成果物",
@@ -10772,6 +10805,13 @@ const UI_CATALOG = {
     "recent.clearHelp": "이 브라우저의 목록을 지웁니다. 열려 있는 대화와 저장된 분석은 ID로 계속 이용할 수 있습니다.",
     "recent.hint": "알고 있는 세션 ID 입력",
     "recent.noRecentConversations": "최근 대화 없음",
+    "resource.decline": "비공개 유지",
+    "resource.private": "비공개입니다.",
+    "resource.reconsider": "다시 검토",
+    "resource.registered": "공유 라이브러리에 등록되었습니다.",
+    "resource.retry": "다시 시도",
+    "resource.scope": "공유하면 연구실의 모든 사용자가 다른 대화에서도 이 파일을 사용할 수 있습니다.",
+    "resource.share": "연구실에 공유",
     "results.acceptedAndEffective": "승인된 값 및 실제 적용값",
     "results.acceptedArgument": "승인된 인수",
     "results.acceptedArtifact": "승인된 산출물",
@@ -12259,6 +12299,13 @@ const UI_CATALOG = {
     "recent.clearHelp": "仅清空此浏览器的列表。仍可通过 ID 打开当前对话和已保存的分析。",
     "recent.hint": "输入已知的会话 ID",
     "recent.noRecentConversations": "暂无最近对话",
+    "resource.decline": "保持私有",
+    "resource.private": "已保持私有。",
+    "resource.reconsider": "重新考虑",
+    "resource.registered": "已加入实验室共享资源库。",
+    "resource.retry": "重试共享",
+    "resource.scope": "共享后，使用此资源库的所有实验室成员都能在其他对话中使用该文件。",
+    "resource.share": "共享到实验室",
     "results.acceptedAndEffective": "已验收且实际生效",
     "results.acceptedArgument": "已验收参数",
     "results.acceptedArtifact": "已验收产物",
@@ -13746,6 +13793,13 @@ const UI_CATALOG = {
     "recent.clearHelp": "清除此瀏覽器的清單。您仍可透過 ID 開啟目前的對話和已儲存的分析。",
     "recent.hint": "輸入已知的工作階段 ID",
     "recent.noRecentConversations": "沒有最近的對話",
+    "resource.decline": "保持私人",
+    "resource.private": "已保持私人。",
+    "resource.reconsider": "重新考慮",
+    "resource.registered": "已加入共用資源庫。",
+    "resource.retry": "重試分享",
+    "resource.scope": "共享後，所有實驗室成員都能在其他對話中使用這個檔案。",
+    "resource.share": "分享至實驗室",
     "results.acceptedAndEffective": "已接納且已生效",
     "results.acceptedArgument": "已接納的引數",
     "results.acceptedArtifact": "已接納的產物",
@@ -14516,6 +14570,7 @@ function referenceLabel(reference) {
 }
 
 function sameSelectedResult(left, right) {
+  if (left.object_id && right.object_id) return left.object_id === right.object_id;
   return left.revision_id === right.revision_id && left.output_name === right.output_name
     && left.accepted_step_sha256 === right.accepted_step_sha256;
 }
@@ -14644,6 +14699,52 @@ function clarificationAnswerText(answers, language) {
   }).join("\n");
 }
 
+function resourceSuggestion(item, session, language) {
+  const panel = document.createElement("aside");
+  panel.className = "resource-suggestion";
+  panel.dataset.objectId = item.object_id;
+  const label = document.createElement("strong");
+  label.textContent = item.label;
+  const note = document.createElement("p");
+  const feedback = document.createElement("span");
+  feedback.setAttribute("role", "status");
+  panel.append(label, note);
+  const wording = id => uiMessage(language, id);
+  function action(key, title) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary";
+    button.textContent = wording(title);
+    button.addEventListener("click", async () => {
+      for (const control of panel.querySelectorAll("button")) control.disabled = true;
+      try {
+        const result = await api('/sessions/' + encodeURIComponent(session.session_id) + '/resources',
+          "POST", {object_id: item.object_id, action: key});
+        if (state.session?.session_id !== session.session_id) return;
+        const row = state.session.resource_choices?.find(row => row.object_id === item.object_id);
+        if (row) Object.assign(row, result, {confirmed: false});
+        renderHistory();
+      } catch (error) {
+        feedback.textContent = error.message;
+        for (const control of panel.querySelectorAll("button")) control.disabled = false;
+        if (key === "share") button.textContent = wording("resource.retry");
+      }
+    });
+    panel.append(button);
+  }
+  if (item.status === "registered") note.textContent = wording("resource.registered");
+  else if (item.status === "declined") {
+    note.textContent = wording("resource.private");
+    action("reconsider", "resource.reconsider");
+  } else {
+    note.textContent = item.reason + " " + wording("resource.scope");
+    action("share", item.confirmed ? "resource.retry" : "resource.share");
+    action("decline", "resource.decline");
+  }
+  panel.append(feedback);
+  return panel;
+}
+
 function renderHistory({presentationOnly = false} = {}) {
   const language = state.session?.language;
   const wording = (id) => uiMessage(language, id);
@@ -14688,11 +14789,11 @@ function renderHistory({presentationOnly = false} = {}) {
     const currentQuestion = question && turn.turn_id === state.session.active_preparation_turn_id;
     const accepted = acceptedInputs.get(turn.preparation_task_id);
     const continuation = state.continuationRevision && turn.result_actions?.continue === state.continuationRevision;
-    const filesAffectQuestion = currentQuestion && (question.kind === "input_role"
-      || turn.clarification_choices?.some(option => option.action === "upload_source"));
+    const filesAffectQuestion = currentQuestion && turn.clarification_choices?.some(option => option.action === "upload_source");
     const partial = hasCompletedSteps(turn);
     const completedFiles = partial && state.scientificFiles.get(requestedArtifactKey(state.session.session_id, turn))?.artifacts;
-    const key = JSON.stringify([turn, displayLocale(language), Boolean(currentQuestion), liveHere, completedFiles,
+    const suggestions = (state.session.resource_choices || []).filter(row => row.turn_id === turn.turn_id);
+    const key = JSON.stringify([turn, suggestions, displayLocale(language), Boolean(currentQuestion), liveHere, completedFiles,
       accepted ? Array.from(accepted) : null,
       continuation ? [state.requestOptions?.results, state.selectedResults] : null,
       filesAffectQuestion ? state.attachments.map(file => [file.resource?.resource_id, file.status]) : null]);
@@ -14740,9 +14841,9 @@ function renderHistory({presentationOnly = false} = {}) {
     const failureText = locale => finalization ? uiMessage(locale, finalization) : !error.message || diagnosticCodeText(error.message, error.code)
       ? uiMessage(locale, "status.resultUnavailable") : publicErrorMessage(error, locale);
     const text = explanation || question?.text || (errorFallback ? failureText(language)
-      : options.some((o) => o.action === "execute_preparation") ? wording("conversation.readyToRun") : "");
+      : "");
     const confirming = currentQuestion && question.mode === "confirm" && options.length === 1;
-    const needsSourceUpload = currentQuestion && question.kind === "input_role" && turn.preparation_recheck;
+    const needsSourceUpload = currentQuestion && question.kind === "external_input" && turn.preparation_recheck;
     const stagedSource = question && (needsSourceUpload || options.some((o) => o.action === "upload_source"))
       && state.attachments.some((a) => a.status === "uploaded") && state.attachments.every((a) => a.status === "uploaded");
     const questionMessage = question?.question_message
@@ -14807,7 +14908,7 @@ function renderHistory({presentationOnly = false} = {}) {
         } else if (!presentationOnly) {
           const choices = document.createElement("div"); choices.className = "clarification-choices";
           const oneClick = !referenceUpload && !needsSourceUpload && !question?.single_selection
-            && options.every(option => !["parameter", "input_role", "upload_source"].includes(option.action));
+            && options.every(option => !["parameter", "upload_source"].includes(option.action));
           const list = oneClick && !confirming && !question?.items;
           if (list) choices.classList.add("clarification-list");
           const actions = confirming ? document.createElement("div") : choices;
@@ -14839,25 +14940,6 @@ function renderHistory({presentationOnly = false} = {}) {
             choices.append(select, confirm);
           }
           for (const option of question?.items || question?.single_selection ? [] : options) {
-            if (option.action === "input_role") {
-              const label = document.createElement("label"); label.textContent = (question?.label || option.port) + " ";
-              const select = document.createElement("select");
-              bindMessageLabel(select, "clarification.roleFile", language, {role: label.textContent.trim()});
-              const files = new Map((option.sources || []).map((row) => [row.resource_id, row.label]));
-              state.attachments.filter((row) => row.status === "uploaded").forEach((row) => files.set(row.resource.resource_id, row.resource.label));
-              selectOptions(select, [["", wording("conversation.chooseFile")], ...files]);
-              bindMessage(select.options[0], "conversation.chooseFile", language);
-              const apply = document.createElement("button"); apply.type = "button";
-              apply.dataset.requiresSelection = "true";
-              bindMessage(apply, "conversation.useThisFile", language);
-              select.disabled = state.posting || Boolean(state.activeTurn && !terminal(state.activeTurn)) || !files.size;
-              apply.disabled = true;
-              select.addEventListener("change", () => { apply.disabled = select.disabled || !select.value; });
-              apply.addEventListener("click", () => { if (select.value) submitRequest("", null,
-                {question_turn_id: turn.turn_id, handle: option.handle + ":" + select.value}, null, files.get(select.value)); });
-              label.append(select, apply); choices.append(label);
-              continue;
-            }
             if (option.action === "parameter") {
               const fields = document.createElement("fieldset");
               if (question?.operand_message) bindMessageLabel(fields, question.operand_message, language);
@@ -14873,10 +14955,10 @@ function renderHistory({presentationOnly = false} = {}) {
               choices.append(divider);
             }
             actions.append(button);
-            if (!list && !confirming && option.action !== "execute_preparation") button.className = "secondary";
+            if (!list && !confirming) button.className = "secondary";
             if (option.action === "upload_source") button.classList.add("preparation-upload");
             button.textContent = option.display_label || option.description || (option.action === "upload_source" ? wording("conversation.attachAFile")
-              : option.action === "execute_preparation" ? wording("conversation.runPreparedAnalysis") : option.label);
+              : option.label);
             const field = option.field_presentation;
             if (confirming) {
               button.classList.add("clarification-confirm");
@@ -14928,8 +15010,7 @@ function renderHistory({presentationOnly = false} = {}) {
                 openAttachments(null, button, turn);
               } else {
                 const value = option.field_presentation?.label ?? option.display_label ?? option.label;
-                const answer = option.action === "execute_preparation" ? wording("conversation.runPreparedAnalysis")
-                  : clarificationAnswerText([{value}], language);
+                const answer = clarificationAnswerText([{value}], language);
                 submitRequest("", null, {question_turn_id: turn.turn_id, handle: option.handle}, null, answer);
               }
             });
@@ -14964,6 +15045,7 @@ function renderHistory({presentationOnly = false} = {}) {
       }
       if (stagedSource) response.append(preparationButton(turn, "conversation.useUploadedFiles"));
     }
+    for (const item of suggestions) (response || article).append(resourceSuggestion(item, state.session, language));
     if (partial || (turn.response && !presentationOnly)) loadRequestedArtifacts(turn);
     if (completedFiles?.length) {
       const list = document.createElement("ul");
@@ -15053,7 +15135,7 @@ function renderHistory({presentationOnly = false} = {}) {
       }
       if (continuation) {
         const resultRevision = targets.continue;
-        const outputs = (state.requestOptions?.results || []).filter(result => result.identity.revision_id === resultRevision);
+        const outputs = (state.requestOptions?.results || []).filter(result => result.reference.revision_id === resultRevision);
         const choices = document.createElement("fieldset");
         choices.className = "continuation-outputs";
         bindMessage(choices.appendChild(document.createElement("legend")), "workspace.selectAcceptedInputs", language);
@@ -16177,40 +16259,13 @@ function inputContext() {
   element("resource-choice").refreshSelection();
   // Repeat the operator-admitted display label without deriving scientific context.
   const choice = element("input-choice").selectedOptions[0];
-  const resources = [...selectedResourceIds().map((id) => state.resources.find((choice) => choice.resource_id === id)),
-    ...state.attachments.filter((a) => a.resource && a.resource.input_type === "h5ad").map((a) => a.resource)];
-  const multiple = resources.length > 1 || state.selectedResourceIds.length > 0;
   const context = [selectedResourceIds().length ? uiMessage(state.session?.language, "attachment.registeredInputs") : "",
     choice?.value ? choice.textContent : ""].filter(Boolean);
   renderSelectedResults();
   element("selected-input-context").textContent = context.join(" · ");
   element("selected-input-context").hidden = !context.length;
-  const fragments = selectedResourceType() === "external_fragments";
-  const bam = selectedResourceType() === "bam";
-  const fastq = selectedResourceType() === "fastq";
-  const configuredDefaults = state.inputSets.filter((item) => item.fragments_default === true);
-  const bamDefaults = state.inputSets.filter((item) => item.bam_default === true);
-  const fastqDefaults = state.inputSets.filter((item) => item.fastq_default === true);
-  element("input-choice").options[0].textContent = fragments
-    ? configuredDefaults.length === 1 ? chromeMessage("attachment.fragmentDefault") : chromeMessage("attachment.fragmentChoice")
-    : bam ? bamDefaults.length === 1 ? chromeMessage("attachment.bamDefault") : chromeMessage("attachment.bamChoice")
-      : fastq ? fastqDefaults.length === 1 ? chromeMessage("attachment.fastqDefault") : chromeMessage("attachment.fastqChoice")
-        : chromeMessage("attachment.noStructuredInputs");
-  element("input-choice-help").textContent = fragments
-    ? chromeMessage("attachment.fragmentHelp")
-    : bam ? chromeMessage("attachment.bamHelp")
-      : fastq ? chromeMessage("attachment.fastqHelp")
-        : multiple ? uiMessage(state.session?.language, "attachment.inputRoles")
-          : chromeMessage("attachment.configuredHint");
-  for (const option of element("input-choice").options) {
-    const configured = state.inputSets.find((item) => item.input_set_id === option.value);
-    option.disabled = Boolean(option.value) && (multiple && configured && (configured.h5ad_companion === true
-      || configured.fragments_companion === true || configured.bam_companion === true || configured.fastq_companion === true)
-      || fragments && !(configured && configured.fragments_companion === true)
-      || bam && !(configured && configured.bam_companion === true)
-      || fastq && !(configured && configured.fastq_companion === true));
-    option.hidden = option.disabled;
-  }
+  element("input-choice").options[0].textContent = chromeMessage("attachment.noStructuredInputs");
+  element("input-choice-help").textContent = chromeMessage("attachment.configuredHint");
   element("configured-input-controls").hidden = !Array.from(element("input-choice").options)
     .some((option) => option.value && !option.disabled);
   const irrelevant = element("configured-input-controls").hidden;
@@ -16224,9 +16279,7 @@ function selectedResourceIds() {
 }
 
 function canAddScientificInput() {
-  const ids = selectedResourceIds();
-  return Boolean(element("resource-choice").value)
-    && ids.every((id) => state.resources.some((resource) => resource.resource_id === id && ["h5ad", "groups"].includes(resource.input_type)));
+  return Boolean(element("resource-choice").value);
 }
 
 function renderSelectedResources() {
@@ -16253,23 +16306,6 @@ function renderSelectedResources() {
   }));
 }
 
-function selectedResourceType() {
-  if (selectedResourceIds().length > 1) return null;
-  const resource = state.resources.find((choice) => choice.resource_id === selectedResourceIds()[0]);
-  const attached = state.attachments.filter((a) => a.resource && a.resource.input_type === "h5ad");
-  return resource ? resource.input_type : state.upload ? state.upload.inputType : attached.length === 1 ? "h5ad" : null;
-}
-
-function selectedCompanion(inputType = selectedResourceType()) {
-  if (selectedResourceIds().length > 1) return false;
-  return state.inputSets.some((choice) => choice.input_set_id === element("input-choice").value &&
-    (inputType === "external_fragments" ? choice.fragments_companion === true :
-      inputType === "h5ad" ? choice.h5ad_companion === true :
-        inputType === "bam" ? choice.bam_companion === true :
-          inputType === "fastq" ? choice.fastq_companion === true :
-            choice.h5ad_companion === true || choice.fragments_companion === true || choice.bam_companion === true || choice.fastq_companion === true));
-}
-
 function saveResourceSelection() {
   // This convenience is rechecked against the server catalog and sent per turn.
   try { sessionStorage.setItem(RESOURCE_STORAGE_KEY, element("resource-choice").value); } catch (_) {}
@@ -16284,8 +16320,7 @@ function uploadStatus(text, failed = false, completed = false) {
 
 function renderResources(selectedId = "", restoreSavedSelection = false) {
   const selected = state.resources.find((choice) => choice.resource_id === selectedId);
-  const canSelect = selected && (restoreSavedSelection || !state.selectedResourceIds.length || ["h5ad", "groups"].includes(selected.input_type));
-  if (selected && !canSelect) state.selectedResourceIds = selectedResourceIds();
+  const canSelect = Boolean(selected);
   const none = document.createElement("option");
   none.value = "";
   bindMessage(none, "attachment.noUploadedInputSelected", state.session?.language);
@@ -16295,15 +16330,13 @@ function renderResources(selectedId = "", restoreSavedSelection = false) {
     const roleId = {external_fragments: choice.has_source_index === true ? "attachment.indexedFragments" : "attachment.fragments",
       fastq: "attachment.fastqLibrary", groups: "attachment.cellGroups"}[choice.input_type];
     bindLocaleText(option, state.session?.language, locale => uiMessage(locale, "attachment.fileRegistered",
-      {name: choice.label, role: roleId ? uiMessage(locale, roleId) : choice.input_type === "bam" ? "BAM" : "H5AD"}));
-    option.disabled = state.selectedResourceIds.includes(choice.resource_id)
-      || state.selectedResourceIds.length > 0 && !["h5ad", "groups"].includes(choice.input_type);
+      {name: choice.label, role: roleId ? uiMessage(locale, roleId) : choice.input_type.toUpperCase()}));
+    option.disabled = state.selectedResourceIds.includes(choice.resource_id);
     return option;
   }));
   if (canSelect) {
     element("resource-choice").value = selectedId;
   }
-  if (selectedResourceIds().length === 1 && !state.selectedResourceIds.length && !selectedCompanion()) element("input-choice").value = "";
   renderSelectedResources();
   saveResourceSelection();
   saveConveniences();
@@ -16339,9 +16372,7 @@ async function loadResources() {
       state.selectedResourceIds = savedIds.slice(0, -1);
     }
     renderFastqMembers();
-    const selected = state.resources.find((choice) => choice.resource_id === selectedId);
-    renderResources(element("input-choice").value && !state.selectedResourceIds.length
-      && !selectedCompanion(selected && selected.input_type) ? "" : selectedId, true);
+    renderResources(selectedId, true);
     uploadStatus(uiMessage(state.session?.language, state.resourcesEnabled
       ? "attachment.help"
       : "attachment.unavailable"));
@@ -16560,13 +16591,8 @@ function prepareDeclaredUpload(file, inputType) {
   // Selection creates a new transfer identity; Retry keeps this same File and ID.
   state.upload = { uploadId: newTurnId(), file, inputType, index: null, status: "selected", request: null,
     fastq: inputType === "fastq" ? fastqAttribution() : null, referenceQuestion: state.referenceQuestion };
-  if (state.selectedResourceIds.length && state.upload.inputType !== "h5ad") {
-    state.selectedResourceIds = selectedResourceIds();
-  }
-  if (state.upload.inputType !== "fasta") {
-    element("resource-choice").value = "";
-    if (!selectedCompanion()) element("input-choice").value = "";
-  }
+  state.selectedResourceIds = selectedResourceIds();
+  element("resource-choice").value = "";
   saveResourceSelection();
   saveConveniences();
   inputContext();
@@ -16607,12 +16633,6 @@ element("upload-file-button").addEventListener("click", () => state.upload ? upl
 element("clear-upload").addEventListener("click", () => clearPendingUpload());
 element("resource-choice").addEventListener("change", () => {
   if (state.upload) clearPendingUpload();
-  if (element("resource-choice").value && !selectedCompanion()
-      && (selectedResourceIds().length === 1 || state.inputSets.some((choice) =>
-        choice.input_set_id === element("input-choice").value && (choice.h5ad_companion === true
-          || choice.fragments_companion === true || choice.bam_companion === true || choice.fastq_companion === true)))) {
-    element("input-choice").value = "";
-  }
   renderSelectedResources();
   saveResourceSelection();
   saveConveniences();
@@ -18765,19 +18785,19 @@ async function refreshRequestOptions(sessionId = state.session?.session_id) {
     const view = await api(`${sessionPath(sessionId)}/interaction-options`);
     if (epoch !== state.optionsEpoch || state.session?.session_id !== sessionId) return;
     const selector = element("input-choice");
-    const previousModel = selector.value;
+    const previousModel = selector.selectedOptions[0]?.dataset.trainedModel && selector.value;
     for (const option of selector.querySelectorAll("option[data-trained-model]")) option.remove();
-    state.inputSets = state.inputSets.filter(choice => !choice.input_set_id.startsWith("session-model-"));
     for (const result of view.results) {
       if (!result.model) continue;
-      const model = {...result, input_set_id: "session-model-" + result.identity.accepted_step_sha256};
-      state.inputSets.push(model);
-      const option = bindLocaleText(nativeOption(model.input_set_id, ""), model.reference.language,
-        () => referenceLabel(model.reference));
+      const option = bindLocaleText(nativeOption(result.object_id, ""), result.reference.language,
+        () => referenceLabel(result.reference));
       option.dataset.trainedModel = "true";
       selector.append(option);
     }
-    selector.value = previousModel;
+    if (previousModel) {
+      const previous = Array.from(selector.options).find(option => option.dataset.trainedModel && option.value === previousModel);
+      if (previous) previous.selected = true;
+    }
     selector.disabled = selector.options.length <= 1;
     if (state.selectedResults?.length) {
       state.selectedResults = state.selectedResults.filter(selected => view.results.some(({identity}) =>
@@ -18894,38 +18914,18 @@ function submitRequest(utterance, predecessorTurnId = null, clarificationChoice 
   }
   if (state.selectedResults?.length) body.selected_results = [...state.selectedResults];
   if (predecessorTurnId !== null) body.predecessor_turn_id = predecessorTurnId;
-  const model = state.inputSets.find(choice => choice.identity && choice.input_set_id === element("input-choice").value);
-  if (model) {
+  const choice = element("input-choice").selectedOptions[0];
+  if (choice?.dataset.trainedModel) {
     const selected = body.selected_results ||= [];
-    if (!selected.some(item => sameSelectedResult(item, model.identity))) selected.push(model.identity);
-  }
-  const selectedIds = selectedResourceIds();
-  const h5ads = state.attachments.filter((a) => a.resource.input_type === "h5ad").map((a) => a.resource.resource_id);
-  if (state.attachments.length) body.attachment_ids = Object.freeze(state.attachments.map((a) => a.resource.resource_id));
-  if (h5ads.length && selectedIds.length) {
-    showError(new Error(chromeMessage("attachment.mixedInputs"))); return;
-  }
-  const lastTurn = state.session.turns[state.session.turns.length - 1];
-  const pendingRoles = lastTurn && lastTurn.response && lastTurn.response.clarification && ["missing_input_roles", "missing_fastq_declarations", "missing_bam_declarations", "missing_fragments_declarations", "missing_annotation_declarations"].includes(lastTurn.response.clarification.reason);
-  if (h5ads.length === 1 && state.attachments.length === 1 && !pendingRoles) {
-    body.resource_id = h5ads[0];
-    if (element("input-choice").value) body.input_set_id = element("input-choice").value;
-  }
-  else if (selectedIds.length > 1 || state.selectedResourceIds.length || selectedResourceType() === "groups") {
-    body.resource_ids = Object.freeze(selectedIds);
-    if (element("input-choice").value) body.input_set_id = element("input-choice").value;
-  }
-  else if (selectedIds.length) {
-    if (!element("resource-choice").value) element("resource-choice").value = selectedIds[0];
-    body.resource_id = element("resource-choice").value;
-    if (selectedCompanion()) body.input_set_id = element("input-choice").value;
-  }
-  else if (element("input-choice").value && !selectedCompanion()) body.input_set_id = element("input-choice").value;
-  if (document.activeElement === element("submit-turn")) element("utterance").focus({preventScroll: true});
-  if (model) {
-    delete body.input_set_id;
+    if (!selected.some(item => item.object_id === choice.value)) selected.push({object_id: choice.value});
     element("input-choice").value = "";
-  }
+  } else if (choice?.value) body.input_set_id = choice.value;
+  if (body.selected_results) body.selected_results = body.selected_results.map(
+    item => item.object_id ? {object_id: item.object_id} : item);
+  const selectedIds = selectedResourceIds();
+  if (state.attachments.length) body.attachment_ids = Object.freeze(state.attachments.map((a) => a.resource.resource_id));
+  if (selectedIds.length) body.resource_ids = Object.freeze(selectedIds);
+  if (document.activeElement === element("submit-turn")) element("utterance").focus({preventScroll: true});
   startSubmission(body, answer);
 }
 
@@ -18968,12 +18968,6 @@ element("evidence-download").prepend(element("download-mark").content.cloneNode(
 guardDownload(element("evidence-download"));
 element("input-choice").addEventListener("change", () => {
   if (state.upload) clearPendingUpload();
-  if (element("input-choice").value && !selectedCompanion()) {
-    if (selectedResourceIds().length < 2 && !state.selectedResourceIds.length) {
-      state.selectedResourceIds = [];
-      element("resource-choice").value = "";
-    }
-  }
   renderSelectedResources();
   saveResourceSelection();
   saveConveniences();
@@ -19064,7 +19058,6 @@ async function initialize() {
   try {
     const [, models, inputs] = await Promise.all([api("/health"), api("/models"), api("/input-sets")]);
     state.models = models.choices;
-    state.inputSets = inputs.choices;
     renderModelChoices(conveniences.profileId);
     const none = document.createElement("option");
     none.value = "";
@@ -19072,12 +19065,11 @@ async function initialize() {
     element("input-choice").replaceChildren(none, ...inputs.choices.map((choice) => {
       const option = document.createElement("option");
       option.value = choice.input_set_id;
-      bindLocaleText(option, state.session?.language, locale => choice.display_label + (choice.fragments_default === true
-        ? uiMessage(locale, "workspace.fragmentDefaultSuffix") : choice.bam_default === true ? uiMessage(locale, "workspace.bamDefaultSuffix") : ""));
+      option.textContent = choice.display_label;
       return option;
     }));
     element("input-choice").disabled = !inputs.choices.length;
-    if (state.inputSets.some((choice) => choice.input_set_id === conveniences.inputSetId)) {
+    if (inputs.choices.some((choice) => choice.input_set_id === conveniences.inputSetId)) {
       element("input-choice").value = conveniences.inputSetId;
     }
     resources = loadResources();

@@ -13,7 +13,7 @@ from agent.application.turn_decisions import parse_decision, decision_schema
 from agent.schemas.orchestration import _serialize
 from agent.orchestration.executor import PlanExecutor
 from test_dialogue_evidence import app, accepted, forbid_work
-from test_scientific_dialogue import annotation, Model as ScientificModel, question
+from test_scientific_dialogue import choose_result, annotation, Model as ScientificModel, question
 from test_guidance_representation import expand_context
 
 
@@ -38,7 +38,7 @@ class Model:
             p['context'] = expand_context(p['context'])
         self.calls.append(p)
         if 'turn_schema_version' in p:
-            return json.dumps(dict(turn_schema_version=1, decision=self.choice))
+            return json.dumps(dict(turn_schema_version=1, decision=choose_result(self.choice,p)))
         if p.get('focus') == 'outcome':
             return json.dumps(dict(support='insufficient_evidence',paragraphs=[dict(
                 text='Please identify the intended result.',kind='limitation',citations=[],comparisons=[])]))
@@ -79,7 +79,7 @@ def test_installed_model_conditions_reach_generation_without_science(app, monkey
     from agent.application.local_resources import LocalResourceAdmission
     resources = LocalResourceAdmission(tmp_path / 'resources', scientific_resource_root=tmp_path / 'library')
     # Contract fixture only: no weights, native execution or real qualification.
-    entries = [dict(kind='sequence_predictor', resource=dict(family='DeepPBMC',
+    entries = [dict(id='model', label='Test model', version='1', kind='sequence_predictor', resource=dict(family='DeepPBMC',
         conditions=['B_cell', 'CD4_T_cell'], measurements={'accessibility': 'fixture'},
         checkpoint='/private/model'))]
     monkeypatch.setattr(resources.library, 'entries', lambda: entries)
@@ -89,7 +89,7 @@ def test_installed_model_conditions_reach_generation_without_science(app, monkey
         def complete(self, *, prompt, response_schema):
             p = json.loads(prompt)
             if 'guidance_schema_version' in p:
-                self.metadata = p['context']['sequence_models']
+                self.metadata = p['context']['shared_resources']
                 assert self.metadata[0]['conditions'] == ['B_cell', 'CD4_T_cell']
                 assert '/private/model' not in prompt
                 assert not p['context']['evidence']['claims']

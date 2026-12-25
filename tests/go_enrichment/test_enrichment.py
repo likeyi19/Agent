@@ -68,6 +68,14 @@ is_obsolete: true
     return lib
 
 
+def selected(resources, *, symbols=False):
+    ids = {e['kind']:e['id'] for e in resources.entries()}
+    chosen = dict(ontology_resource=ids[refs.ONTOLOGY], annotation_resources={'9606':ids[refs.ANNOTATION]})
+    if symbols:
+        chosen['mapping_resources'] = {'9606:gene_symbol':ids[refs.MAPPING]}
+    return chosen
+
+
 def read(directory, name):
     with gzip.open(directory / name, 'rt') as stream:
         return list(csv.DictReader(stream, delimiter='\t'))
@@ -80,7 +88,7 @@ def test_native_go_terms_and_custom_populations(tmp_path, resources, monkeypatch
 
     monkeypatch.setattr(go, 'call', lambda _operation, _arguments, local: local())
     root = tmp_path / 'result'
-    options = dict(output_dir=str(root), species='human', identifier_namespace='gene_symbol', namespaces=['BP', 'MF'],
+    options = dict(**selected(resources, symbols=True), output_dir=str(root), species='human', identifier_namespace='gene_symbol', namespaces=['BP', 'MF'],
         gene_sets={'Annotated': ['A', 'A2', 'B', 'B', 'U', 'Unknown', 'F'],
                    'Custom': {'genes': ['A', 'I', 'G'], 'background': ['A', 'B', 'C', 'D', 'F', 'I', 'H']},
                    'Empty': ['Unknown']})
@@ -147,7 +155,7 @@ def test_registry_run_acceptance_and_reuse(tmp_path, resources, monkeypatch):
 
     def analyze(request, args, generation):
         output = workspace / 'runs' / ManagedWorkspace.run_digest(request + ':run') / 'scientific'
-        planner.args = dict(args, output_dir=str(output), propagate_counts=False)
+        planner.args = dict(args, **selected(resources), output_dir=str(output), propagate_counts=False)
         state = app.sessions.run('go-fixture', request, AgentRequest(request, 'Fixture GOEA', {}),
             (OutputSelection('go_result', 'go', 'manifest_path'),), expected_generation=generation)
         if state.turn(request).status == 'run_succeeded':
@@ -175,7 +183,7 @@ def test_render_only_reuses_identical_scientific_files(tmp_path, resources, monk
     monkeypatch.setattr(go, 'call', lambda _operation, _arguments, local: local())
     root = tmp_path / 'original'
     new_root = tmp_path / 'rendered'
-    arguments = dict(genes=['1', '2'], species='human', identifier_namespace='ncbi_gene', alpha=.9)
+    arguments = dict(**selected(resources), genes=['1', '2'], species='human', identifier_namespace='ncbi_gene', alpha=.9)
     with scientific_resource_scope(resources):
         result = go.execute(dict(arguments, output_dir=str(root)), 'original')
 
@@ -308,7 +316,7 @@ def test_mixed_background_identity_and_independent_numerics(tmp_path, resources,
         f'{gene}\tHomo sapiens\tgene_symbol\n' for gene in ['A', 'A2', 'B', 'C', 'D', 'I', 'U', 'unknown']))
     root = tmp_path / 'result'
     with scientific_resource_scope(resources):
-        args = dict(study_path=str(study), background_path=str(background), species='9606',
+        args = dict(**selected(resources, symbols=True), study_path=str(study), background_path=str(background), species='9606',
                     identifier_namespace='ncbi_gene', namespaces=['BP','MF'], output_dir=str(root))
         result = go.execute(args, 'mixed')
     go.verify_result(args, result)
@@ -375,6 +383,10 @@ def test_planned_macro_prepares_actual_choices_and_reference_versions(resources,
         go_inputs.prepare(args, context)
     assert missing.value.requirements[0].applicability['reference_upload']['kind'] == refs.ONTOLOGY
     catalog.append(next(row for row in resources.entries() if row['kind'] == refs.ONTOLOGY))
+    with pytest.raises(ScientificInputRequired) as ontology:
+        go_inputs.prepare(args, context)
+    choice, = ontology.value.requirements[0].offers
+    args[choice['argument']] = choice['value']
     annotation = next(row for row in catalog if row['kind'] == refs.ANNOTATION)
     catalog.append(dict(annotation, id='alternate', label='Second version'))
     with pytest.raises(ScientificInputRequired) as multiple:
@@ -400,8 +412,8 @@ def test_planned_gene_table_prepares_using_producer_schema(resources, monkeypatc
     context = OperationPreparationContext(
         registry.get(go.TOOL), 'consumer', registry,
         {'producer': (go.TOOL, {'annotation_resources': {'9606': annotation}})},
-        {}, {}, [], None, None, {})
-    options = go_inputs.prepare(dict(study_path=source, output_dir='/output'), context)
+        {}, {}, [], None, None)
+    options = go_inputs.prepare(dict(**selected(resources), study_path=source, output_dir='/output'), context)
     assert options['study_path'] == source
     assert options['gene_table_schema']['study'] == {'column': 'gene_id', 'group_column': 'group'}
     assert options['annotation_resources'] == {'9606': annotation}
@@ -428,14 +440,14 @@ def test_signed_heatmap_preserves_two_sided_direction(tmp_path, monkeypatch, met
             'Equal':[term(1, 1, 1, False)], 'Missing':[]}
     selected = {name: go_figures.leading(results, metric, 10) for name, results in rows.items()}
     matrices = []
-    save = go_figures._save
+    save = go_figures.save_pair
 
-    def capture(fig, root, stem):
+    def capture(fig, stem, **kwargs):
         image, = fig.axes[0].images
         matrices.append((image.get_array(), image.norm.vcenter))
-        save(fig, root, stem)
+        save(fig, stem, **kwargs)
 
-    monkeypatch.setattr(go_figures, '_save', capture)
+    monkeypatch.setattr(go_figures, 'save_pair', capture)
     go_figures._heatmap(plt, tmp_path, groups, rows, selected, metric)
     (matrix, center), = matrices
     assert matrix[0,:3].tolist() == [enriched, depleted, equal]

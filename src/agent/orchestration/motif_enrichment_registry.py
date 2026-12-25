@@ -109,7 +109,7 @@ def tool_spec():
     return ToolSpec(name=owner.TOOL, function=owner.analyze_motif_enrichment,
         required_arguments=required, optional_arguments=options,
         preparation_owner=motif_inputs.prepare,
-        application_inputs=frozenset(('genome_resources', 'motif_collection_id', 'source_declarations', *owner.PLOT_SOURCE,
+        plot_parameters=owner.PLOT_PARAMETERS, application_inputs=frozenset(('genome_resources', 'motif_collection_id', 'source_declarations', *owner.PLOT_SOURCE,
                                       *(role+'_sha256' for role in motif_inputs.ROLES))),
         source_input_types=input_types, source_encodings=encodings,
         result_contract=ResultContract(owner.TOOL, owner.RESULT_FIELDS, planning_fields={

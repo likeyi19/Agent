@@ -182,8 +182,9 @@ def test_field_selection_structured_table_and_bound_citations(app, monkeypatch):
     before=files(app)
     def decision(payload):
         rows=payload['dialogue']['result_groups']
-        assert len(rows)==1
-        assert rows[0]['categorical'] is True
+        assert len({row['handle'] for row in rows}) == len(rows) == 2
+        assert len({row['step_id'] for row in rows}) == 1
+        assert all(row['categorical'] for row in rows)
         return dict(question(rows[0]['handle']),detail=selected())
     def reply(payload):
         c=next(c for c in payload['evidence']['claims'] if c['field']=='detail.category_counts')
@@ -231,7 +232,7 @@ def test_independent_sources_keep_counts_without_correspondence(app, monkeypatch
     # Make the source identities genuinely different, not just filenames.
     def decision(payload):
         groups=payload['dialogue']['result_groups']
-        return dict(question(groups[-1]['handle'],comparison=dict(output=groups[-2]['handle'],subject=None)),
+        return dict(question(groups[-1]['handle'],comparison=dict(output=next(g['handle'] for g in reversed(groups) if g['version'] != groups[-1]['version']),subject=None)),
             detail=selected('category_association','result:cell_type_final','result:cell_type_final'))
     # Use a third accepted source with a different experimental observation.
     root=app.workspace_root/'fixture';source=root/'third-source.h5ad'
@@ -391,7 +392,7 @@ def test_direct_independent_counts_bind_each_field_to_its_result(app,monkeypatch
     def decision(payload):
         groups=payload['dialogue']['result_groups']
         assert all(g['categorical'] for g in groups)
-        return dict(question(groups[0]['handle'],comparison=dict(output=groups[1]['handle'],subject=None)),
+        return dict(question(groups[0]['handle'],comparison=dict(output=next(g['handle'] for g in groups if g['version'] != groups[0]['version']),subject=None)),
             detail=selected('category_counts','source:treatment','source:cohort'))
     def reply(payload):
         evidence=payload['evidence']

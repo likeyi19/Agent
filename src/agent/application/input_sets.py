@@ -36,26 +36,14 @@ class ScientificInputSet:
         if type(self.input_set_id) is not str or not _IDENTIFIER.fullmatch(self.input_set_id):
             raise WebConfigurationError("Input-set identifiers must be safe lowercase identifiers.")
         _label(self.label)
-        if type(self.h5ad_companion) is not bool:
-            raise WebConfigurationError("H5AD companion designation must be boolean.")
-        if type(self.fragments_companion) is not bool or type(self.fragments_default) is not bool:
-            raise WebConfigurationError("Fragments companion and default designations must be boolean.")
-        if type(self.bam_companion) is not bool or type(self.bam_default) is not bool:
-            raise WebConfigurationError("BAM companion and default designations must be boolean.")
-        if type(self.fastq_companion) is not bool or type(self.fastq_default) is not bool:
-            raise WebConfigurationError("FASTQ companion and default designations must be boolean.")
-        if sum((self.h5ad_companion, self.fragments_companion, self.bam_companion,
-                self.fastq_companion)) > 1:
-            raise WebConfigurationError("An input set must have one explicit scientific companion role.")
-        if self.fragments_default and not self.fragments_companion:
-            raise WebConfigurationError("A fragments default must designate a fragments companion.")
-        if self.bam_default and not self.bam_companion:
-            raise WebConfigurationError("A BAM default must designate a BAM companion.")
-        if self.fastq_default and not self.fastq_companion:
-            raise WebConfigurationError("A FASTQ default must designate a FASTQ companion.")
+        # Preserve operator metadata in recorded definitions, without choosing
+        # a consumer or limiting the same resource to one kind of upload.
+        for name in self.__dataclass_fields__:
+            if name.endswith(('_default', '_companion')) and type(getattr(self, name)) is not bool:
+                raise WebConfigurationError("Invalid operator designation.")
         if self.fastq_whitelist is not None:
             from agent.tools.data.scatac_library_context import _whitelist
-            if not self.fastq_companion or {'library_context_path', 'library_context_sha256'}.intersection(self.execution_inputs):
+            if {'library_context_path', 'library_context_sha256'}.intersection(self.execution_inputs):
                 raise WebConfigurationError('Reusable FASTQ resources cannot carry a source-specific context.')
             try:
                 _whitelist(_serialize(self.fastq_whitelist))
@@ -69,37 +57,17 @@ class ScientificInputSet:
             inputs = _inputs(self.execution_inputs)
             if self.h5ad_companion and {"checkpoint_path", "expected_resource_identity"}.intersection(inputs):
                 raise ValueError("Qualified resources must use the separate resource selection.")
-            if self.fragments_companion and {"source_path", "source_sha256", "source_index_path",
-                                              "source_index_sha256"}.intersection(inputs):
-                raise ValueError("Fragments source identities must come from the selected registration.")
-            if self.bam_companion and {"source_path", "source_sha256", "raw_input_paths",
-                                      "source_index_path", "source_index_sha256"}.intersection(inputs):
-                raise ValueError("BAM source identities must come from the selected registration.")
-            if self.fastq_companion and {"source_path", "source_sha256", "raw_input_paths",
-                    "source_index_path", "source_index_sha256", "raw_assay", "fastq_layout"}.intersection(inputs):
-                raise ValueError("FASTQ source, assay and layout declarations must come from the completed library.")
+            if (self.fragments_companion or self.bam_companion or self.fastq_companion) and {
+                    "source_path", "source_sha256", "source_index_path", "source_index_sha256",
+                    "raw_input_paths", "raw_assay", "fastq_layout"}.intersection(inputs):
+                raise ValueError("Source identity and layout belong to the selected registration.")
             object.__setattr__(self, "execution_inputs", freeze_json_mapping(inputs, "execution_inputs"))
         except (ValueError, TypeError, RecursionError) as exc:
             raise WebConfigurationError("Input-set structured inputs are invalid.") from exc
 
     def choice(self):
         """Client-safe metadata; deliberately contains no scientific paths."""
-        choice = {"input_set_id": self.input_set_id, "display_label": self.label}
-        if self.h5ad_companion:
-            choice["h5ad_companion"] = True
-        if self.fragments_companion:
-            choice["fragments_companion"] = True
-        if self.fragments_default:
-            choice["fragments_default"] = True
-        if self.bam_companion:
-            choice["bam_companion"] = True
-        if self.bam_default:
-            choice["bam_default"] = True
-        if self.fastq_companion:
-            choice["fastq_companion"] = True
-        if self.fastq_default:
-            choice["fastq_default"] = True
-        return choice
+        return {"input_set_id": self.input_set_id, "display_label": self.label}
 
     def inputs(self):
         """Return a fresh mapping suitable for the existing submit contract."""

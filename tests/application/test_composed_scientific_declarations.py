@@ -1,11 +1,12 @@
 """Existing statistical tools admit explicit research intent without a manual spec."""
+from tests.argument_examples import literal_values
 from dataclasses import asdict, replace
 import json
 
 import pytest
 
 from agent.application.dialogue_execution import (
-    _bind_arguments, _check_parameter_plan, scientific_parameters,
+    scientific_parameters,
 )
 from agent.application.turn_decisions import (
     IntentError, ScopedArgument, ScalarChoiceArgument,
@@ -49,52 +50,29 @@ def test_composed_statistical_intent_binds_and_checks_each_explicit_consumer():
     wire = dict(turn_schema_version=1, decision=dict(kind='execute_plan',
         target='run_replicate_differential_accessibility', arguments=[asdict(d) for d in declarations]))
     parsed = parse_decision(json.dumps(wire))
-    inputs = _bind_arguments(registry, utterance, {}, parsed.arguments)
-    admitted = dict(inputs=inputs, arguments=[asdict(d) for d in declarations])
-    plan = AgentPlan('plan', 'request', 'Explicit scientific declarations.', tuple(
-        PlanStep(f's{i}', tool, args) for i, (tool, args) in enumerate(expected.items())))
-    _check_parameter_plan(registry, plan, admitted, ())
-    changed = dict(expected['run_replicate_differential_accessibility'], condition_key='other')
-    with pytest.raises(IntentError):
-        _check_parameter_plan(registry, replace(plan, steps=plan.steps[:-1] + (
-            replace(plan.steps[-1], arguments=changed),)), admitted, ())
+    projected = operation_settings(registry, utterance, parsed.arguments)
+    assert {(r['tool'],r['argument']):r['value'] for r in projected} == {
+        (tool,name):value for tool, settings in expected.items() for name,value in settings.items()}
 
 
-def test_shared_input_never_authorizes_an_undeclared_consumer():
-    registry, utterance, declarations, expected = declared_workflow()
-    declarations = tuple(d for d in declarations if not (
-        d.tool == 'run_replicate_differential_accessibility' and d.argument == 'condition_key'))
-    inputs = _bind_arguments(registry, utterance, {}, declarations)
-    plan = AgentPlan('plan', 'request', 'Do not fan out.', tuple(
-        PlanStep(f's{i}', tool, args) for i, (tool, args) in enumerate(expected.items())))
-    admitted=dict(inputs=inputs, arguments=[asdict(d) for d in declarations])
-    # An undeclared consumer may make its own choice; the explicit bulk
-    # declaration must still be checked against its own operation.
-    independent=replace(plan, steps=plan.steps[:-1]+(replace(plan.steps[-1],
-        arguments=dict(plan.steps[-1].arguments,condition_key='independent')),))
-    _check_parameter_plan(registry, independent, admitted, ())
-    changed=tuple(replace(s,arguments=dict(s.arguments,condition_key='wrong'))
-        if s.tool_name=='build_replicate_pseudobulk' else s for s in independent.steps)
-    with pytest.raises(IntentError):
-        _check_parameter_plan(registry, replace(independent,steps=changed), admitted, ())
-
-
-def test_conflicting_shared_declarations_fail_even_when_replacing_pending_values():
+def test_two_operations_can_use_distinct_condition_keys():
     registry = build_default_tool_registry()
     utterance = 'Use "condition" and "other".'
     declarations = tuple(ScopedArgument(tool, 'condition_key', value,
         utterance.index(value), utterance.index(value) + len(value))
         for tool, value in (('build_replicate_pseudobulk', 'condition'),
                             ('run_replicate_differential_accessibility', 'other')))
-    with pytest.raises(IntentError, match='conflicting_scientific_parameter'):
-        _bind_arguments(registry, utterance, {}, declarations, replace_existing=True)
+    from agent.application.dialogue_execution import argument_value
+    assert [argument_value(d, registry.get(d.tool).optional_arguments.get(d.argument)
+                           or registry.get(d.tool).required_arguments[d.argument], utterance)
+            for d in declarations] == ['condition', 'other']
 
 
 def test_nullable_registered_names_keep_the_exact_user_string():
     registry = build_default_tool_registry()
     text = 'Use layer "raw_counts".'
     declaration = ScopedArgument('validate_scATAC_feature_space', 'layer_key', 'raw_counts', 11, 21)
-    assert _bind_arguments(registry, text, {}, (declaration,))['layer_key'] == 'raw_counts'
+    assert literal_values(registry, text, {}, (declaration,))['layer_key'] == 'raw_counts'
 
 
 def expand(schema):
@@ -122,47 +100,60 @@ def test_cooutput_references_preserve_all_handles_and_differing_evidence():
     assert json.dumps(public) == frozen
 
 
+def operation_settings(registry, text, declarations):
+    from agent.application.scientific_task import _apply_settings, _settings
+    from types import SimpleNamespace
+    interaction = SimpleNamespace(utterance=text, turn_id='turn', snapshot={})
+    operations = {d.tool: dict(tool_name=d.tool, sources=[]) for d in declarations}
+    for d in declarations:
+        _apply_settings(interaction, dict(argument_step=d.tool, arguments=[asdict(d)]), registry, operations)
+    return _settings(operations)
+
+
 def test_composed_declarations_survive_persisted_record_validation():
     from types import SimpleNamespace
-    from agent.application.dialogue_execution import _validate_argument_record
-    from agent.application.session_state import digest
-    registry, utterance, declarations, _ = declared_workflow()
-    values = _bind_arguments(registry, utterance, {}, declarations)
-    record = SimpleNamespace(utterance=utterance, submission=None, preparation=None, admitted=dict(
-        kind='execute', operation='plan', inputs=values,
-        arguments=[asdict(d) for d in declarations],
-        arguments_received_inputs_sha256=digest({})))
-    _validate_argument_record(record)
-    record.admitted['inputs']['numerator_condition'] = 'different'
-    with pytest.raises(ValueError):
-        _validate_argument_record(record)
+    from agent.application.dialogue_evidence import _explicit_user_parameter_facts, _Unavailable
+    from agent.application.session_state import Interaction
+    registry, text, declarations, expected = declared_workflow()
+    rows = operation_settings(registry, text, declarations)
+    interaction = Interaction('turn', text, None, 0, {}, status='admitted', admitted=dict(
+        kind='execute', operation='plan', request_id='science', explicit_settings=rows))
+    state = SimpleNamespace(turns=[SimpleNamespace(run_id='run', turn_id='turn')], interactions=[interaction])
+    run = SimpleNamespace(run_id='run', request_id='science')
+    for tool, args in expected.items():
+        planned = PlanStep(tool, tool, args)
+        step = SimpleNamespace(step_id=tool, tool_name=tool, resolved_arguments=args)
+        fact, = _explicit_user_parameter_facts(None, state, run, step, planned)
+        assert set(fact.value['parameters']) == set(args)
+        step.resolved_arguments = dict(args, **{next(iter(args)): 'different'})
+        with pytest.raises(_Unavailable, match='session_parameter_binding_mismatch'):
+            _explicit_user_parameter_facts(None, state, run, step, planned)
 
 
 def test_statistical_source_and_annotation_ground_truth_are_offered_roles():
-    from agent.application.local_resources import _group_port
-    registry = build_default_tool_registry()
-    for tool, name in (('validate_scATAC_feature_space', 'input_path'),
-                       ):
-        port, source, argument = _group_port(registry, tool, name)
-        assert port.name == name and len(source.members) == 1
-        assert argument.planning.accepted_artifact_kinds
+    tool = build_default_tool_registry().get('validate_scATAC_feature_space')
+    port = tool.input_ports['input_path']
+    assert len(port.members) == 1
+    assert tool.required_arguments[port.members[0].field_name].planning.accepted_artifact_kinds
 
 
 def test_group_binding_retains_composed_scalar_intent_without_new_file_authority():
-    from agent.application.local_resources import RegisteredInputGroup, group_role_inputs, ResourceAdmissionError
+    from agent.application.local_resources import RegisteredInputGroup, group_parameters, group_sources, ResourceAdmissionError
     registry, utterance, declarations, _ = declared_workflow()
-    values = _bind_arguments(registry, utterance, {}, declarations)
+    values = literal_values(registry, utterance, {}, declarations)
     member = dict(resource_id='local-' + 'a'*64, record_sha256='b'*64,
         source_path='/registered/counts.h5ad', source_sha256='c'*64, input_type='h5ad', label='Counts')
-    roles = [dict(tool='validate_scATAC_feature_space', port='input_path', source='source.0')]
     binding = RegisteredInputGroup([member], values, attachment_candidates=True)
-    assert group_role_inputs(binding, roles, registry) == values | {'input_path': member['source_path']}
+    assert group_parameters(binding, registry) == values
+    offered, = group_sources(binding)
+    assert offered['source'] == 'source.' + member['resource_id']
+    assert member['source_path'] not in json.dumps(offered)
     independent_species = values | {'species': 'Danio rerio'}
-    assert group_role_inputs(RegisteredInputGroup([member], independent_species,
-        attachment_candidates=True), roles, registry)['species'] == 'Danio rerio'
+    assert group_parameters(RegisteredInputGroup([member], independent_species,
+        attachment_candidates=True), registry)['species'] == 'Danio rerio'
     with pytest.raises(ResourceAdmissionError):
-        group_role_inputs(RegisteredInputGroup([member], values | {'hidden_path':'/other.h5ad'},
-            attachment_candidates=True), roles, registry)
+        group_parameters(RegisteredInputGroup([member], values | {'hidden_path':'/other.h5ad'},
+            attachment_candidates=True), registry)
 
 
 def test_parameter_projection_preserves_registry_names_and_canonical_details():

@@ -3,6 +3,7 @@
 All data are small simulated fixtures. Scientific operations execute installed
 SnapATAC2; tests may inspect native results without adding production algorithms.
 """
+from tests.argument_examples import literal_values
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -94,7 +95,7 @@ def test_selected_qc_population_coordinates_only_exact_import(population,options
     assert 'qc_selection' not in effective['unrelated'][1]
     assert 'qc_selection' not in selected['filter'][1]
     if method is None:
-        context=OperationPreparationContext(registry.get(raw),'filter',registry,effective,{}, {},[],None,None,{})
+        context=OperationPreparationContext(registry.get(raw),'filter',registry,effective,{}, {},[],None,None)
         with pytest.raises(ScientificInputRequired) as exc:
             SNAPATAC2.prepare_operation(effective['filter'][1],context)
         requirement,=exc.value.requirements
@@ -125,7 +126,7 @@ def test_canonical_qc_reconciles_optimistic_declaration_with_exact_prefilter(mon
     from agent.tools.analysis.snapatac_raw import active_qc
     registry=build_default_tool_registry()
     tool=registry.get('run_snapatac2')
-    context=OperationPreparationContext(tool,'filter',registry,{}, {},{},[],None,None,{})
+    context=OperationPreparationContext(tool,'filter',registry,{}, {},{},[],None,None)
     source=SimpleNamespace(publication_parameters={'population':dict(stage='native_import',min_num_fragments=200)})
     monkeypatch.setattr(type(context),'existing',lambda self,value:source)
     args=dict(function_name='pp.filter_cells',input_path='/accepted',qc_population='uncalled_single_sample',
@@ -253,12 +254,11 @@ def test_qc_result_edit_uses_native_defaults_without_refitting(native,sample):
 
 def test_explicit_natural_source_order_uses_existing_choice_binding():
     from agent.application.turn_decisions import _ground_declaration,_scientific_arguments
-    from agent.application.dialogue_execution import _bind_arguments
     text='These fragments are already grouped by barcode.'
     raw=dict(tool='run_snapatac2',argument='fragment_order',native_function='pp.import_fragments',
         value='barcode',literal='already grouped by barcode',evidence='already grouped by barcode')
     declaration=_scientific_arguments([_ground_declaration(raw,text)])
-    values=_bind_arguments(build_default_tool_registry(),text,{},declaration)
+    values=literal_values(build_default_tool_registry(),text,{},declaration)
     assert values=={ORDER:'barcode'}
     assert SNAPATAC2.native_arguments(dict(function_name='pp.import_fragments',
         input_path='/captured/source',chrom_sizes_path='/captured/sizes',fragment_order=values[ORDER]))=={'sorted_by_barcode':True}

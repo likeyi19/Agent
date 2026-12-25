@@ -1,4 +1,5 @@
 """Native adapter contracts; numerical parity is independently exercised opt-in."""
+from tests.argument_examples import literal_values
 import hashlib
 import json
 from pathlib import Path
@@ -247,7 +248,6 @@ def test_accepted_delivery_restart_and_deleted_source(source, simulated, tmp_pat
 
 def test_grounded_native_members_use_shared_binding():
     from agent.application.turn_decisions import parse_decision
-    from agent.application.dialogue_execution import _bind_arguments
     from agent.orchestration import build_default_tool_registry
     text = 'Run Signac RunTFIDF with method=2 and scale.factor=5000.'
     wire = dict(turn_schema_version=1, decision=dict(kind='execute_plan', target='run_signac', arguments=[
@@ -255,7 +255,7 @@ def test_grounded_native_members_use_shared_binding():
             dict(name='method', kind='number', literal='2', evidence='method=2'),
             dict(name='scale.factor', kind='number', literal='5000', evidence='scale.factor=5000')])]))
     decision = parse_decision(json.dumps(wire), utterance=text)
-    assert _bind_arguments(build_default_tool_registry(), text, {}, decision.arguments) == {'kwargs': {'method': 2, 'scale.factor': 5000}}
+    assert literal_values(build_default_tool_registry(), text, {}, decision.arguments) == {'kwargs': {'method': 2, 'scale.factor': 5000}}
 
 
 @pytest.mark.parametrize('same_package', [False, True])

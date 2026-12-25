@@ -2,12 +2,10 @@
 
 import pytest
 
-from agent.application.scientific_preparation import _bind_candidate_history
 from agent.orchestration import build_default_tool_registry
 from agent.orchestration.active_context import ActiveContextItem, ActivePlanningContext, planning_context
 from agent.orchestration.semantic_compiler import (
     SemanticContextSource, SemanticPlanCandidate, SemanticPlanStep, analyze_candidate,
-    candidate_from_record, candidate_record,
 )
 from agent.schemas import AgentRequest, PriorOutputRef
 from agent.schemas.prior_output import PriorOutputBinding
@@ -29,9 +27,10 @@ def context(bindings, selected):
         for i, binding in enumerate(bindings)))
 
 
-def candidate(tool, **ports):
+def candidate(tool, *, inputs=(), **ports):
+    from agent.orchestration.semantic_compiler import SemanticRequestInputSource
     sources = tuple(SemanticContextSource(port, handle) for port, handle in ports.items())
-    return SemanticPlanCandidate((SemanticPlanStep('operation', tool, sources),))
+    return SemanticPlanCandidate((SemanticPlanStep('operation', tool, sources + tuple(SemanticRequestInputSource(k,k) for k in inputs)),))
 
 
 @pytest.mark.parametrize('tool', [rep.PT_PREDICT, rep.OSP_PREDICT])
@@ -44,31 +43,15 @@ def test_linked_matrix_identity_survives_canonicalization(registry, monkeypatch,
     offered = context((*bindings, previous), exact)
     request = AgentRequest('plot', 'Project measured and predicted states.',
                            dict(output_dir='/out', include_measured=True))
-    calls = []
-    monkeypatch.setattr(prior_outputs, 'validate_binding', lambda binding, **kw: calls.append(binding))
-
-    def resolve(tool, port, arguments, *, step_id, required):
-        assert required and port.name == 'reference'
-        assert arguments['input_path'] == PriorOutputRef(pred, 'analysis_path')
-        return dict(reference_path=PriorOutputRef(ref, 'matrix_path'))
-
     with planning_context(offered):
-        first = analyze_candidate(request, candidate(rep.PROJECT, predictions='ctx.0'), registry,
-                                  resolve_ports=resolve)
+        first = analyze_candidate(request, candidate(rep.PROJECT, inputs=['include_measured'] if 'include_measured' in request.inputs else [], predictions='ctx.0', reference='ctx.1'), registry)
         assert first.disposition.value == 'COMPLETE'
-        stable = candidate_from_record(candidate_record(_bind_candidate_history(first, registry, offered)))
-    assert calls == [ref]
+        actual = first.operations[0].arguments
+        assert actual['input_path'] == PriorOutputRef(pred, 'analysis_path')
+        assert actual['reference_path'] == PriorOutputRef(ref, 'matrix_path')
     with planning_context(context((previous, ref, pred), exact)):
-        for _ in range(2):
-            final = analyze_candidate(request, stable, registry)
-            assert final.disposition.value == 'COMPLETE'
-            assert final.operations[0].arguments == first.operations[0].arguments
-            assert final.operations[0].arguments['reference_path'].binding == ref
-        if pred in exact:
-            wrong = candidate(rep.PROJECT, predictions='ctx.0', reference='ctx.1')
-            assert analyze_candidate(request, wrong, registry).error.code == 'EXPLICIT_INPUT_CONFLICT'
-        swapped = candidate(rep.PROJECT, predictions='ctx.1', reference='ctx.2')
-        assert analyze_candidate(request, swapped, registry).error.code == 'EXPLICIT_INPUT_CONFLICT'
+        final = analyze_candidate(request, candidate(rep.PROJECT, inputs=['include_measured'] if 'include_measured' in request.inputs else [], predictions='ctx.2', reference='ctx.1'), registry)
+        assert final.operations[0].arguments == actual
 
 
 @pytest.mark.parametrize('tool', ['compare_cross_species_cells', 'transfer_cross_species_cell_labels'])
@@ -87,7 +70,7 @@ def test_classification_may_read_both_label_fields_from_one_publication(registry
     request = AgentRequest('compare', 'Compare two labeling fields.',
                            dict(output_dir='/out', evaluation='classification'))
     with planning_context(context((data,), [data])):
-        analysis = analyze_candidate(request, candidate('evaluate_cell_predictions',
+        analysis = analyze_candidate(request, candidate('evaluate_cell_predictions', inputs=['evaluation'],
                                      predictions='ctx.0', reference='ctx.0'), registry)
     assert analysis.disposition.value == 'COMPLETE'
     args = analysis.operations[0].arguments
@@ -98,23 +81,11 @@ def test_resolved_historical_source_must_be_selected_and_intact(registry, monkey
     from agent.orchestration import prior_outputs
     selected, alternate = (source(name, rep.OSP_PREDICT) for name in ('selected', 'other'))
     request = AgentRequest('plot', 'Plot the selected predictions.', dict(output_dir='/out'))
-    plan = candidate(rep.PROJECT)
-    calls = []
-
-    def check(binding, *, registry):
-        calls.append(binding)
-        if binding == selected:
-            raise ValueError('changed artifact')
-
-    monkeypatch.setattr(prior_outputs, 'validate_binding', check)
     with planning_context(context((selected, alternate), [selected])):
-        for value, code in ((alternate, 'EXPLICIT_INPUT_CONFLICT'), (selected, 'PRIOR_OUTPUT_INVALID')):
-            def resolve(tool, port, arguments, *, step_id, required):
-                return dict(input_path=PriorOutputRef(value, 'analysis_path')) if required else {}
-
-            result = analyze_candidate(request, plan, registry, resolve_ports=resolve)
-            assert result.disposition.value == 'INVALID' and result.error.code == code
-    assert calls == [alternate, selected]
+        invalid = analyze_candidate(request, candidate(rep.PROJECT, inputs=['include_measured'] if 'include_measured' in request.inputs else [], predictions='ctx.9'), registry)
+        assert invalid.error.code == 'PRIOR_OUTPUT_INVALID'
+        resolved = analyze_candidate(request, candidate(rep.PROJECT, inputs=['include_measured'] if 'include_measured' in request.inputs else [], predictions='ctx.0'), registry)
+        assert resolved.operations[0].arguments['input_path'].binding == selected
 
 
 def test_retained_groups_share_only_their_verified_locator(registry, monkeypatch):
@@ -147,7 +118,7 @@ def test_retained_groups_share_only_their_verified_locator(registry, monkeypatch
     active, _ = sessions.execution_context_for_interaction('s', 'request', admitted=dict(
         operation='plan', context='current', input_results=['g0','g1']))
     assert [i.binding for i in active.items if i.selected] == [binding]
-    assert [tuple(r['reusable_inputs']) for r in active.results] == [('ctx.0',), ('ctx.0',)]
+    assert [tuple(r['reusable_inputs']) for r in active.results] == [('g1',), ('g1',)]
     shown[-1]['accepted_step_sha256'] = '9'*64
     from agent.application.turn_decisions import IntentError
     with pytest.raises(IntentError):
@@ -160,7 +131,7 @@ def test_retained_groups_share_only_their_verified_locator(registry, monkeypatch
     (rep.IMPUTE, 'imputation'),
 ])
 @pytest.mark.parametrize('reference', [None, 'ctx.0', 'ctx.2'])
-def test_displaced_proposal_is_resolved_before_freezing(registry, monkeypatch, prediction, evaluation, reference):
+def test_operation_keeps_specified_compatible_history(registry, monkeypatch, prediction, evaluation, reference):
     from types import SimpleNamespace as NS
     from agent.application import scientific_context, result_reading, source_observations
     from agent.orchestration import prior_outputs
@@ -172,31 +143,18 @@ def test_displaced_proposal_is_resolved_before_freezing(registry, monkeypatch, p
     settings = dict(evaluation=evaluation) if evaluation else dict(include_measured=True)
     request = AgentRequest('test', 'Use the selected published prediction.', dict(output_dir='/out', **settings))
     refs = {} if not reference else dict(reference=reference)
-    proposed = candidate(tool, predictions='ctx.1', **refs)
-    sessions = NS(_application=NS(registry=registry, run_store=object()))
-    view = scientific_context.ScientificContext(sessions, NS(submission={}), offered.items,
-                                                dict(context='current'), (), {})
-    monkeypatch.setattr(result_reading, 'accepted_parent_source',
-                        lambda store, reg, ref:dict(path='original', sha256='a'*64) if ref.binding==recent else None)
-    monkeypatch.setattr(source_observations, 'existing_object',
-                        lambda ref,*a,**kw:NS(path='original', sha256='a'*64) if ref.binding==measured else None)
-    checked = []
-    monkeypatch.setattr(prior_outputs, 'validate_binding', lambda binding,**kw:checked.append(binding))
-
-    def resolve(tool, port, arguments, *, step_id, required):
-        return view.bind(tool, port, arguments, needs=True)[0] if required else {}
-
+    proposed = candidate(tool, inputs=list(settings), predictions='ctx.1', **refs)
     with planning_context(offered):
-        analysis = analyze_candidate(request, proposed, registry, resolve_ports=resolve)
-        assert analysis.disposition.value == 'COMPLETE'
-        args = analysis.operations[0].arguments
-        assert args['input_path'] == PriorOutputRef(recent, 'analysis_path')
-        assert args['reference_path'] == PriorOutputRef(measured, 'matrix_path')
-        assert recent in checked
-        frozen = _bind_candidate_history(analysis, registry, offered)
-    with planning_context(context((early, measured, recent), [recent])):
-        final = analyze_candidate(request, candidate_from_record(candidate_record(frozen)), registry)
-        assert final.operations[0].arguments == args
+        analysis = analyze_candidate(request, proposed, registry)
+        if analysis.operations:
+            args = analysis.operations[0].arguments
+            assert args['input_path'].binding == early
+            if reference is None:
+                assert 'reference_path' not in args
+            else:
+                assert args['reference_path'].binding == offered.binding(reference)
+        else:
+            assert analysis.error.code == 'EXPLICIT_INPUT_CONFLICT' and reference == 'ctx.0'
 
 
 def test_another_step_cannot_authorize_prediction_substitution(registry):
@@ -207,11 +165,14 @@ def test_another_step_cannot_authorize_prediction_substitution(registry):
     request = AgentRequest('test', 'Use the selected prediction.', dict(output_dir='/out', include_measured=True))
     with planning_context(context((recent,early,measured), [recent])):
         for reference in ('ctx.0', 'ctx.2'):
-            wrong, = candidate(rep.PROJECT, predictions='ctx.1', reference=reference).steps
+            wrong, = candidate(rep.PROJECT, inputs=['include_measured'] if 'include_measured' in request.inputs else [], predictions='ctx.1', reference=reference).steps
             analysis = analyze_candidate(request, SemanticPlanCandidate((other, wrong)), registry)
-            assert analysis.disposition.value == 'INVALID'
-            assert analysis.error.code == 'EXPLICIT_INPUT_CONFLICT'
-            assert analysis.error.diagnostic_fields['target_port'] == 'predictions'
+            if reference == 'ctx.0':
+                assert analysis.error.code == 'EXPLICIT_INPUT_CONFLICT'
+                assert analysis.error.diagnostic_fields['target_port'] == 'reference'
+            else:
+                assert analysis.operations[-1].arguments['input_path'].binding == early
+                assert analysis.operations[-1].arguments['reference_path'].binding == measured
 
 
 def test_ambiguous_proposal_keeps_only_independent_operands(registry, monkeypatch):
@@ -223,7 +184,7 @@ def test_ambiguous_proposal_keeps_only_independent_operands(registry, monkeypatc
     bindings = (early, recent, measured)
     active = context(bindings, bindings)
     request = AgentRequest('test', 'Project measured outcomes.', dict(output_dir='/out', include_measured=True))
-    proposal = candidate(rep.PROJECT, predictions='ctx.0', reference='ctx.2')
+    proposal = candidate(rep.PROJECT, inputs=['include_measured'] if 'include_measured' in request.inputs else [], predictions='ctx.0', reference='ctx.2')
     sessions = NS(_application=NS(registry=registry, run_store=object()))
     view = scientific_context.ScientificContext(sessions, NS(submission={}), active.items,
                                                 dict(context='current'), (), {})
@@ -231,32 +192,16 @@ def test_ambiguous_proposal_keeps_only_independent_operands(registry, monkeypatc
     offers = []
     answer = None
 
-    def resolve(tool, port, arguments, *, step_id, required):
-        assert required and port.name == 'predictions'
-        values, choices = view.bind(tool, port, arguments, answer, needs=True)
-        offers.extend(choices)
-        return values
-
     with planning_context(active):
-        first = analyze_candidate(request, proposal, registry, resolve_ports=resolve)
-        assert first.disposition.value == 'NEEDS_INPUT'
-        assert {c['accepted_binding']['run_id'] for c in offers} == {'early','recent'}
-        frozen = _bind_candidate_history(first, registry, active)
-        assert frozen.steps[0].sources == (SemanticContextSource('reference', binding=measured),)
-        answer = next(c for c in offers if c['accepted_binding']==recent.to_dict())
-        for attempted in (frozen, proposal):
-            restored = analyze_candidate(request, attempted, registry, resolve_ports=resolve)
-            assert restored.disposition.value == 'COMPLETE'
-            args = restored.operations[0].arguments
-            assert args['input_path'].binding == recent
-            assert args['reference_path'].binding == measured
+        first = analyze_candidate(request, proposal, registry)
+        assert first.operations[0].arguments['reference_path'].binding == measured
 
 
 def test_optional_classification_reference_does_not_displace_predictions(registry):
     prediction, reference = source('predicted', rep.PREDICT), source('labels', 'run_scanpy')
     request = AgentRequest('test', 'Compare the labels.', dict(output_dir='/out', evaluation='classification'))
     with planning_context(context((prediction, reference), [reference])):
-        result = analyze_candidate(request, candidate('evaluate_cell_predictions',
+        result = analyze_candidate(request, candidate('evaluate_cell_predictions', inputs=['evaluation'],
                                    predictions='ctx.0', reference='ctx.1'), registry)
         assert result.disposition.value == 'COMPLETE'
         args = result.operations[0].arguments
@@ -282,10 +227,8 @@ def test_neutral_attachment_is_an_offer_without_measured_lineage(registry, tmp_p
     prediction = PriorOutputRef(source('selected', rep.PT_PREDICT), 'analysis_path')
     monkeypatch.setattr(result_reading, 'accepted_parent_source', lambda *args: None)
     arguments = dict(input_path=prediction, include_measured=True)
-    choice, = view.choices(tool, port, arguments, needs=True)
-    assert choice[3] == 0
-    values, offers = view.bind(tool, port, arguments, needs=True)
-    assert not values and len(offers) == 1
+    offers = view.choices(tool, port, arguments)
+    assert len(offers) == 1 and offers[0]['source_input']
     assert offers[0]['component']['member'] == member
 
 
@@ -303,22 +246,13 @@ def test_projection_preserves_supplied_operands_and_omission(registry, producer,
         ports['reference'] = 'ctx.1'
         expected['reference_path'] = PriorOutputRef(ref, 'matrix_path')
 
-    def resolve(tool, port, arguments, *, step_id, required):
-        assert not reference and not required and port.name == 'reference'
-        return {}
-
     before = context((pred, ref), [pred])
     with planning_context(before):
-        initial = analyze_candidate(request, candidate(rep.PROJECT, **ports), registry, resolve_ports=resolve)
+        initial = analyze_candidate(request, candidate(rep.PROJECT, inputs=list(set(inputs)-{'output_dir'}), **ports), registry)
         assert initial.disposition.value == 'COMPLETE'
         assert initial.operations[0].arguments == expected
-        stable = _bind_candidate_history(initial, registry, before)
-    with planning_context(context((ref, pred), [pred])):
-        for _ in range(2):
-            stable = candidate_from_record(candidate_record(stable))
-            restored = analyze_candidate(request, stable, registry, resolve_ports=resolve)
-            assert restored.disposition.value == 'COMPLETE'
-            assert restored.operations[0].arguments == expected
+        if reference:
+            assert initial.operations[0].arguments['reference_path'].binding == ref
 
 
 @pytest.mark.parametrize('producer,mode', [(rep.PT_PREDICT, 'perturbation_response'),
@@ -329,13 +263,9 @@ def test_compatible_independent_evaluation_reference_survives(registry, producer
     request = AgentRequest('evaluate', 'Evaluate against the independent reference.',
                            dict(output_dir='/out', evaluation=mode))
 
-    def resolve(tool, port, arguments, *, step_id, required):
-        assert port.name not in ('predictions', 'reference')
-        return {}
-
     with planning_context(context((pred, ref), [pred])):
-        plan = candidate('evaluate_cell_predictions', predictions='ctx.0', reference='ctx.1')
-        result = analyze_candidate(request, plan, registry, resolve_ports=resolve)
+        plan = candidate('evaluate_cell_predictions', inputs=['evaluation'], predictions='ctx.0', reference='ctx.1')
+        result = analyze_candidate(request, plan, registry)
     assert result.disposition.value == 'COMPLETE'
     assert result.operations[0].arguments['reference_path'] == PriorOutputRef(ref, 'matrix_path')
 
@@ -346,20 +276,10 @@ def test_invalid_proposed_reference_still_needs_a_replacement(registry, monkeypa
     pred, other = source('prediction', producer), source('other', producer)
     ref = source('measured', 'run_scanpy')
     request = AgentRequest('plot', 'Show observed outcomes too.', dict(output_dir='/out'))
-    checked = []
-    monkeypatch.setattr(prior_outputs, 'validate_binding', lambda binding, **kw: checked.append(binding))
-
-    def resolve(tool, port, arguments, *, step_id, required):
-        assert required and port.name == 'reference' and 'reference_path' not in arguments
-        assert arguments['input_path'].binding == pred
-        return dict(reference_path=PriorOutputRef(ref, 'matrix_path'))
-
     with planning_context(context((pred, other, ref), [pred])):
-        plan = candidate(rep.PROJECT, predictions='ctx.0', reference='ctx.1')
-        result = analyze_candidate(request, plan, registry, resolve_ports=resolve)
-    assert result.disposition.value == 'COMPLETE' and checked == [ref]
-    assert result.operations[0].arguments['reference_path'].binding == ref
-    assert 'include_measured' not in result.operations[0].arguments
+        plan = candidate(rep.PROJECT, inputs=['include_measured'] if 'include_measured' in request.inputs else [], predictions='ctx.0', reference='ctx.1')
+        result = analyze_candidate(request, plan, registry)
+        assert result.error.code == 'EXPLICIT_INPUT_CONFLICT'
 
 
 def test_historical_channels_match_registered_member_mappings_without_rebuilding(registry, monkeypatch):

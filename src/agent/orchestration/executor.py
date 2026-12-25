@@ -1,4 +1,4 @@
-"""Sequential, registry-bound execution of preflighted Agent plans."""
+"""Dependency-ordered, registry-bound execution of preflighted Agent plans."""
 
 from __future__ import annotations
 
@@ -84,6 +84,7 @@ class ExecutionProgress:
 ExecutionCheckpoint = Callable[[ExecutionProgress], None]
 CancellationCheck = Callable[[], str | None]
 ExecutionInputGuard = Callable[[PlanStep, Mapping[str, object]], None]
+_preflighted = ContextVar('agent_preflighted', default=None)
 _execution_input_guard: ContextVar[ExecutionInputGuard | None] = ContextVar(
     'agent_execution_input_guard', default=None)
 
@@ -222,6 +223,17 @@ def _preflight_failure(
     )
 
 
+def _check_execution_inputs(step, arguments):
+    guard = _execution_input_guard.get()
+    if guard is not None:
+        try:
+            guard(step, arguments)
+        except (ValueError, OSError) as exc:
+            raise _ReferenceResolutionError(
+                'LOCAL_RESOURCE_INTEGRITY_INVALID', 'A selected scientific input changed during execution.'
+            ) from exc
+
+
 class _ReferenceResolutionError(RuntimeError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -346,6 +358,16 @@ class PlanExecutor:
                 started_at=operation['native_started_at'], finished_at=operation['native_finished_at'],
                 duration_seconds=operation['native_seconds']))
         return tuple(members)
+
+    @contextmanager
+    def preflight_submission(self, plan):
+        """Share the verified immutable plan across reservation and immediate execution."""
+        result = self.preflight(plan)
+        token = _preflighted.set((self,plan,result))
+        try:
+            yield result
+        finally:
+            _preflighted.reset(token)
 
     def preflight(self, plan: AgentPlan) -> VerificationResult:
         """Validate the entire plan against the registry without side effects."""
@@ -642,7 +664,9 @@ class PlanExecutor:
             "Whole-plan preflight started.",
             details={"plan_id": plan.plan_id},
         )
-        preflight = self.preflight(plan)
+        checked = _preflighted.get()
+        preflight = (checked[2] if checked and checked[0] is self and checked[1] is plan
+                     else self.preflight(plan))
         if not preflight.passed:
             trace.add(
                 TraceEventType.PLAN_VALIDATION,
@@ -679,11 +703,12 @@ class PlanExecutor:
 
         units = self.execution_units(plan, already_published={
             step_id for step_id, saved in completed_by_id.items()
-            if 'execution_unit' not in saved.result and 'scientific_operations' not in saved.result})
+            if saved.result is not None and 'execution_unit' not in saved.result and 'scientific_operations' not in saved.result})
         verified_results: dict[str, Mapping[str, JsonValue]] = {}
         results_by_id: dict[str, StepExecutionResult] = {}
         errors: list[AgentError] = []
-        failed_step_id: str | None = None
+        failed = {}
+        restore_failed = False
         cancelled = False
 
         def observe_cancellation(
@@ -792,6 +817,11 @@ class PlanExecutor:
                     if any(member.step_id in completed_by_id for member in unit[:-1]):
                         raise _CompletedStepValidationError(
                             'PERSISTED_UNIT_INCOMPLETE', 'A native operation has no accepted execution unit.', step.step_id)
+                    continue
+                if persisted.status is StepStatus.FAILED:
+                    results_by_id[step.step_id] = persisted
+                    failed[step.step_id] = step.step_id
+                    errors.append(persisted.error)
                     continue
                 missing_dependencies = tuple(
                     dependency
@@ -941,7 +971,8 @@ class PlanExecutor:
                 )
             )
             errors.append(error)
-            failed_step_id = exc.step_id
+            restore_failed = True
+            failed[exc.step_id] = exc.step_id
             if exc.step_id is not None:
                 persisted = next(
                     (
@@ -982,12 +1013,12 @@ class PlanExecutor:
         planned = {member.step_id: member for member in plan.steps}
         deferred = {}
         deferred_results = {}
-        for unit in units:
+        from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+        from contextvars import copy_context
+
+        def execute_unit(unit, parallel):
+            # All progress, verification and publication stay on the owning thread.
             step = unit[-1]
-            if failed_step_id is not None or cancelled:
-                break
-            if step.step_id in results_by_id:
-                continue
             if source := pending_grouping(unit[0], planned, verified_results, deferred):
                 for member in unit:
                     # Retain the already resolvable source bindings for ordinary
@@ -1006,12 +1037,12 @@ class PlanExecutor:
                         resolved_arguments=resolved, error=error, started_at=now, finished_at=now, duration_seconds=0.0)
                     trace.add(TraceEventType.STEP_SKIPPED, MESSAGE, step_id=member.step_id,
                               details={'reason': WAITING, 'search_step_id': source})
-                continue
+                return
             started_at = _utc_now()
             started_clock = perf_counter()
             trace.add(
                 TraceEventType.STEP_EXECUTION,
-                "Step is ready for sequential execution.",
+                "Step dependencies are satisfied.",
                 step_id=step.step_id,
                 details={"tool_name": step.tool_name},
             )
@@ -1038,7 +1069,7 @@ class PlanExecutor:
                     duration_seconds=max(0.0, perf_counter() - started_clock),
                 )
                 errors.append(error)
-                failed_step_id = step.step_id
+                failed[step.step_id] = step.step_id
                 trace.add(
                     TraceEventType.STEP_EXECUTION,
                     "Step failed during output-reference resolution.",
@@ -1046,7 +1077,7 @@ class PlanExecutor:
                     details={"error_code": error.code},
                 )
                 notify("STEP_FAILED")
-                break
+                return
 
             spec = self._registry.get(step.tool_name)
             argument_snapshot = _copy_json_mapping(
@@ -1140,13 +1171,11 @@ class PlanExecutor:
                 cancel_path = getattr(_STORE.get(), 'cancellation_path', None)
                 cancellation_files = [str(cancel_path(rid)) for rid in (durable_run_id, child_cancellation_parent())
                                       if rid is not None and cancel_path is not None]
-                try:
-                    with cancellation_scope(lambda: observe_cancellation(
+                def invoke():
+                    with cancellation_scope(should_cancel if parallel else lambda: observe_cancellation(
                             'during_registered_tool',step_id=step.step_id,attempt=attempt),
                             files=cancellation_files):
-                        input_guard = _execution_input_guard.get()
-                        if input_guard is not None:
-                            input_guard(unit[0], attempt_arguments)
+                        _check_execution_inputs(unit[0], attempt_arguments)
                         from agent.tools.data.authority_context import current
                         from agent.tools.scientific_authority import supports_tool, tool_kind
                         from .durable_tool_recovery import execution_identity
@@ -1176,9 +1205,17 @@ class PlanExecutor:
                                 returned_result = spec.durable_hooks.execute(attempt_arguments, None)
                             else:
                                 returned_result = spec.function(**attempt_arguments)
-                        if input_guard is not None:
-                            input_guard(unit[0], attempt_arguments)
+                        _check_execution_inputs(unit[0], attempt_arguments)
+                    return returned_result
+                try:
+                    if parallel:
+                        future = pool.submit(copy_context().run, invoke)
+                        yield future
+                        returned_result = future.result()
+                    else:
+                        returned_result = invoke()
                 except ToolWorkCancelled:
+                    observe_cancellation('during_registered_tool', step_id=step.step_id, attempt=attempt)
                     interrupted_operations(attempt_arguments, step.step_id, attempt, 'cancelled')
                     if not cancelled:
                         raise RuntimeError('Tool cancellation requires observed run cancellation.')
@@ -1195,12 +1232,15 @@ class PlanExecutor:
                     from .run_store import CancellationRequestedError
                     if isinstance(exc, (AnnotationCheckpointError, CancellationRequestedError)) and spec.annotation_children:
                         raise
-                    tool_error = self._registry.classify_exception(
-                        step.tool_name,
-                        exc,
-                        step_id=step.step_id,
-                        attempt=attempt,
-                    )
+                    if isinstance(exc, _ReferenceResolutionError):
+                        tool_error = classified_agent_error(
+                            category=ErrorCategory.RESOURCE_ERROR, code=exc.code,
+                            tool_name=step.tool_name, step_id=step.step_id, attempt=attempt,
+                            safe_fallback_message=str(exc))
+                    else:
+                        tool_error = self._registry.classify_exception(
+                            step.tool_name, exc, step_id=step.step_id, attempt=attempt)
+
                     trace.add(
                         TraceEventType.STEP_EXECUTION,
                         "Registered tool attempt failed.",
@@ -1270,8 +1310,8 @@ class PlanExecutor:
                     )
                     break
 
-            if cancelled:
-                break
+            if cancelled and returned_result is None and tool_error is None:
+                return
             if tool_error is not None:
                 finished_at = _utc_now()
                 duration = max(0.0, perf_counter() - started_clock)
@@ -1289,7 +1329,7 @@ class PlanExecutor:
                     duration_seconds=duration,
                 )
                 errors.append(tool_error)
-                failed_step_id = step.step_id
+                failed[step.step_id] = step.step_id
                 trace.add(
                     TraceEventType.STEP_EXECUTION,
                     "Step permanently failed during tool execution.",
@@ -1298,7 +1338,7 @@ class PlanExecutor:
                     details={"error_code": tool_error.code},
                 )
                 notify("STEP_FAILED")
-                break
+                return
 
             dependency_results = {
                 dependency: verified_results[dependency]
@@ -1382,7 +1422,7 @@ class PlanExecutor:
                     duration_seconds=duration,
                 )
                 errors.append(error)
-                failed_step_id = step.step_id
+                failed[step.step_id] = step.step_id
                 trace.add(
                     TraceEventType.RECOVERY,
                     "Verification failure is not eligible for automatic rerun.",
@@ -1410,7 +1450,7 @@ class PlanExecutor:
                     details={"error_code": error.code},
                 )
                 notify("STEP_FAILED")
-                break
+                return
 
             if recordable_result is None:
                 raise RuntimeError(
@@ -1441,12 +1481,39 @@ class PlanExecutor:
                 attempt=attempt,
             )
             notify("STEP_SUCCEEDED")
-            if observe_cancellation(
-                "after_verified_success_checkpoint",
-                step_id=step.step_id,
-                attempt=attempt,
-            ):
-                break
+            observe_cancellation("after_verified_success_checkpoint", step_id=step.step_id, attempt=attempt)
+
+        remaining = [] if restore_failed else [u for u in units if u[-1].step_id not in results_by_id]
+        running = {}
+        def advance(work):
+            future = next(work, None)
+            if future is not None:
+                running[future] = work
+
+        with ThreadPoolExecutor() as pool:
+            while remaining or running:
+                for unit in tuple(remaining):
+                    if cancelled:
+                        remaining.clear()
+                        break
+                    dependencies = unit[0].depends_on
+                    blocked = next((failed[k] for k in dependencies if k in failed), None)
+                    if blocked is not None:
+                        failed.update((member.step_id, blocked) for member in unit)
+                        remaining.remove(unit)
+                        continue
+                    if any(k not in verified_results and k not in deferred for k in dependencies):
+                        continue
+                    spec = self._registry.get(unit[-1].tool_name)
+                    parallel = len(unit) == 1 and spec.concurrent and not spec.durable_hooks
+                    if running and not parallel:
+                        continue
+                    remaining.remove(unit)
+                    advance(execute_unit(unit, parallel and bool(remaining or running)))
+                if running:
+                    done, _ = wait(running, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        advance(running.pop(future))
 
         # A deferred prerequisite is derived again from verified outputs on recovery.
         # Publish the ordinary SKIPPED checkpoints only in the terminal result.
@@ -1479,11 +1546,12 @@ class PlanExecutor:
                     details={"reason": "cancellation"},
                 )
             notify("CANCELLATION_OBSERVED")
-        elif failed_step_id is not None:
+        elif failed:
             steps_by_id = {step.step_id: step for step in plan.steps}
             for step in plan.steps:
                 if step.step_id in results_by_id:
                     continue
+                failed_step_id = failed.get(step.step_id, next(iter(failed)))
                 dependency_failure = _depends_on(
                     step.step_id, failed_step_id, steps_by_id
                 )
@@ -1580,6 +1648,9 @@ class PlanExecutor:
                     f"Persisted step {result.step_id!r} does not match the plan.",
                     result.step_id,
                 )
+            if result.status is StepStatus.FAILED and result.error is not None:
+                completed_by_id[result.step_id] = result
+                continue
             if (
                 result.status is not StepStatus.SUCCEEDED
                 or result.result is None

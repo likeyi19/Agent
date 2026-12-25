@@ -60,7 +60,7 @@ def test_direct_handle_of_durable_focus_is_not_ambiguous(app):
 def test_annotation_subject_inventory_and_continuation(app):
     annotation(app)
     def decide(prompt):
-        subjects=prompt['dialogue']['outputs'][0]['subjects']
+        subjects=prompt['dialogue']['result_groups'][0]['subjects']
         assert [c['id'] for c in subjects['candidates']]==['3','7'] and subjects['complete']
         assert {c['id'] for c in subjects['candidates']}=={'3','7'}
         return dict(question(subject='3'),kind='answer_scientific')
@@ -80,6 +80,6 @@ def test_discovery_does_not_assert_unchecked_evidence_availability(app):
     _,path,_=accepted(app,'inspect_scATAC')
     path.write_text('{}')
     def decide(prompt):
-        assert 'evidence_status' not in prompt['dialogue']['outputs'][0]
+        assert 'evidence_status' not in prompt['dialogue']['result_groups'][0]
         return dict(kind='clarify',reason='unavailable_context')
     assert ask(app,'missing','What does this result show?',Model(decide)).status=='clarification'

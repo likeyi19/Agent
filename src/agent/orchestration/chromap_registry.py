@@ -25,6 +25,7 @@ def tool_spec():
     optional['kwargs'] = arg((dict,), 'Explicit native flags, forwarded unchanged; omitted flags retain native defaults.',
         scientific_parameter=True, conversational_json_object=True, conversational_members=owner.NATIVE_ARGUMENTS)
     ports = tuple(C(port, (member('dataset', field),), port == 'reference',
+        minimum_items=1 if port in ('read1','read2','barcode') else None,
         request_sources=(request(field, rm('dataset', field)),),
         accepted_upstream_types=('native_chromap_index.v1',) if port == 'index' else ()) for port, field in owner.PORTS.items())
     pub = owner.publication

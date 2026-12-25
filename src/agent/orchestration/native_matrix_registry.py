@@ -1,5 +1,6 @@
 """Package-level native matrix interfaces using the existing typed Registry."""
 from pathlib import Path
+from functools import partial
 from collections.abc import Mapping
 from agent.tools.analysis import native_matrix
 from agent.tools.analysis.native_clustering import TARGET_PARAMETERS
@@ -243,6 +244,8 @@ def tool_spec(owner):
             formats[port.name] = reference_formats[port.name]
             types[port.name] = ('attachment', 'scientific_reference')
     return ToolSpec(source_encodings=formats, source_input_types=types,
+        result_parameters=native_matrix.parameter_fields,
+        edit_arguments=partial(native_matrix.edit_arguments, package=owner.package),
         preparation_owner=prepare_operation, native_functions=native,scientific_contract=owner.scientific_contract,name=owner.TOOL, function=owner.invoke, required_arguments=required, optional_arguments=optional,
         application_inputs=frozenset({*raw_fields, 'kwargs',
             *({'root_group', 'root_group_field'} if owner.package in ('scanpy', 'episcanpy') else set()),

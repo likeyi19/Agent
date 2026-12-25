@@ -43,13 +43,14 @@ class Replay:
         if 'turn_schema_version' in value:
             decision = dict(kind='execute_plan', target=self.tool, context='none')
             if self.tool == TRAIN:
-                decision['roles'] = [dict(tool=self.tool, port='dataset', source='source.0')]
+                decision['input_files'] = value['dialogue']['current_turn_sources']
             if self.tool == EMBED:
                 d = value['dialogue']
                 files = d.get('current_turn_sources') or [row['source'] for row in d.get('session_files', ())
                                                         if row['label']=='SCI-1 original H5AD']
                 decision.update(context='current', input_files=files,
-                    input_results=[g['handle'] for g in d['result_groups'] if g['tool']==TRAIN][:1])
+                    input_results=[g['handle'] for g in d['result_groups'] if g['tool']==TRAIN and g['source_port']=='model'][:1])
+            self.selected = decision['input_files']
             response = dict(turn_schema_version=1, decision=decision)
             if 'language' in response_schema['properties']:
                 response['language'] = 'zh' if self.tool == EMBED else 'en'
@@ -57,9 +58,9 @@ class Replay:
         if 'semantic_prompt_version' in value:
             sources = []
             if self.tool == TRAIN or self.use_dataset:
-                sources.append(request_source('dataset', 'input_path' if self.tool == TRAIN else 'source.0'))
+                sources.append(request_source('dataset', self.selected[0]))
             if self.tool == EMBED and self.use_model:
-                sources.append(dict(target='model', source=dict(kind='context', handle='ctx.0')))
+                sources.append(dict(target='model', source=dict(kind='context', handle=value['active_outputs'][0]['handle'])))
             step = dict(step_id='model_step', tool=self.tool, sources=sources, control_dependencies=[])
             port = value['products'][self.tool]['complete']
             return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step],
@@ -130,7 +131,7 @@ def lab(tmp_path, monkeypatch, request):
     group = app.resources.compose_group([registered.resource_id], attachment_candidates=True)
     first = app.submit_turn('session','train','Fine-tune method=epiagent, steps=2, batch_size=8, learning_rate=0.0001, warmup_steps=1.',
         expected_generation=0, registered_input=group, attachment_ids=[registered.resource_id],
-        parameter_overrides=[dict(tool=TRAIN, argument=key, value=value) for key,value in
+        parameter_overrides=[dict(step_id='model_step',tool=TRAIN, argument=key, value=value) for key,value in
                              dict(method='epiagent',steps=2,batch_size=8,learning_rate=0.0001,warmup_steps=1).items()])
     assert first.status=='clarification', first.to_dict()
     first = choose(app, first, 'train-species', 'species', 'human', generation=0)
@@ -152,7 +153,7 @@ def lab(tmp_path, monkeypatch, request):
     assert step.resolved_arguments['species'] == 'human'
     assert step.resolved_arguments['assembly'] == 'hg38'
     assert step.resolved_arguments['model_resource_id'] == resource['id']
-    answers = [a for i in state.interactions if i.preparation for a in i.preparation['answers']]
+    answers = [a for i in state.interactions if i.preparation for a in i.preparation.get('answers', ())]
     assert any(a['argument']=='species' and a['value']=='human' for a in answers)
     assert any(a['argument']=='assembly' and a['value']=='hg38' for a in answers)
     manifest, _ = representation.OWNERS[TRAIN].load(step.result['manifest_path'], step.result['manifest_sha256'])
@@ -184,12 +185,12 @@ def state_and_question(app, outcome):
     state = app._application.sessions.load('session')
     interaction = state.interactions[-1]
     assert interaction.turn_id == outcome.turn_id
-    result = interaction.admitted['preparation_result']
+    result = interaction.preparation
     requirements = [dict(argument=r['argument'], port=r['port'], kind=r['kind'],
                          choices=list(r.get('choices', ())), offers=len(r.get('offers', ())))
-                    for r in result['requirements']]
-    print(outcome.turn_id, json.dumps(dict(status=result['status'], requirements=requirements,
-        candidate_id=interaction.preparation['candidate_id'], generation=state.generation, turns=len(state.turns))))
+                    for r in result.get('requirements', ())]
+    print(outcome.turn_id, json.dumps(dict(status=interaction.status, requirements=requirements,
+        task_id=interaction.preparation['task_id'], generation=state.generation, turns=len(state.turns))))
     return state, interaction, requirements
 
 
@@ -207,11 +208,15 @@ def test_training_reuses_source_and_model(lab, planned_dataset, planned_model):
     assert training.result['manifest_sha256']
     model.use_dataset, model.use_model = planned_dataset, planned_model
     result = submit_embedding(app)
+    if not planned_dataset:
+        assert result.status == 'clarification' and len(executed) == 1
+        assert any(c['argument'] == 'input_path' for c in result.clarification_choices)
+        return
     assert result.status == 'failed' and len(executed) == 2, result.to_dict()
     # The diagnosis deliberately withholds numerical work only after resolution
     # reaches the real Executor and exposes its worker arguments.
     state, interaction, requirements = state_and_question(app, result)
-    assert requirements == [] and interaction.admitted['preparation_result']['status'] == 'READY'
+    assert requirements == [] and state.current_task['operations'][0]['status']=='failed'
     step = executed[-1]['args']
     assert step['input_path'] == source.source_path
     assert step['trained_model_path'] == training.result['manifest_path']
@@ -237,13 +242,11 @@ def test_source_declarations_survive_failed_training(lab):
     app, source, provider, resource, executed = lab
     state = app._application.sessions.load('session')
     assert state.generation == 0 and state.active_revision_id is None and not state.revisions
-    recorded = [row for interaction in state.interactions
-                for row in (interaction.admitted or {}).get('scientific_declarations', ())]
-    assert any(row['source']['resource_id'] == source.resource_id and
-               row['facts'] == {'species':'human', 'assembly':'hg38'} for row in recorded)
-    provider.use_dataset, provider.use_model = False, False
+    assert state.objects['source.' + source.resource_id]['facts'] == {'species':'human', 'assembly':'hg38'}
+    provider.use_dataset, provider.use_model = True, False
     result = app.submit_turn('session','reuse-source','Use the same data with pretrained EpiAgent.',
-        expected_generation=0, parameter_overrides=[dict(tool=EMBED, argument='method', value='epiagent')])
+        expected_generation=0, parameter_overrides=[dict(step_id='model_step',tool=EMBED, argument='method', value='epiagent'),
+            dict(step_id='model_step', tool=EMBED, argument='model_resource_id', value=resource['id'])])
     assert result.status == 'failed' and len(executed) == 2, result.to_dict()
     args = executed[-1]['args']
     assert (args['input_path'], args['species'], args['assembly']) == (source.source_path,'human','hg38')
@@ -256,21 +259,20 @@ def test_explicit_historical_model_beats_current_model(lab):
     app, source, provider, resource, executed = lab
     state = app._application.sessions.load('session')
     historical, = state.revisions
-    old, = historical.outputs
+    old, = [o for o in historical.outputs if o.source_port == 'model']
     old_model = app._application.run_store.load(historical.run_id).steps[0].result
     provider.tool = TRAIN
     second = app.submit_turn('session','second-model','Fine-tune a second EpiAgent model on the same dataset.',
         expected_generation=1, attachment_ids=[source.resource_id],
-        parameter_overrides=[dict(tool=TRAIN, argument=key, value=value) for key,value in
+        parameter_overrides=[dict(step_id='model_step',tool=TRAIN, argument=key, value=value) for key,value in
                             dict(method='epiagent',steps=2,batch_size=8,learning_rate=0.0001,warmup_steps=1).items()])
     second = confirm_settings(app, second)
     assert second.status == 'succeeded', second.to_dict()
     current = app._application.sessions.load('session')
     assert app._application.run_store.load(current.results[-1].run_id).steps[0].result['manifest_sha256'] != old_model['manifest_sha256']
-    provider.tool, provider.use_dataset, provider.use_model = EMBED, False, False
+    provider.tool, provider.use_dataset, provider.use_model = EMBED, True, True
     result = app.submit_turn('session','historical','Use the first fine-tuned model with the original dataset.',
-        expected_generation=2, selected_results=[dict(revision_id=historical.revision_id,
-            output_name=old.name, accepted_step_sha256=old.accepted_step_sha256)])
+        expected_generation=2, selected_results=[dict(object_id=old.identity)])
     assert result.status == 'failed' and len(executed) == 3, result.to_dict()
     assert executed[-1]['args']['trained_model_sha256'] == old_model['manifest_sha256']
     assert executed[-1]['args']['input_path'] == source.source_path
@@ -292,13 +294,15 @@ def test_new_dataset_does_not_inherit_previous_source_coordinates(lab, tmp_path)
         label='Independently registered input', session_id='session', attribution='SCI-2 fixture')
     assert new.source_sha256 == previous.source_sha256
     assert new.resource_id != previous.resource_id
-    provider.use_dataset, provider.use_model = False, False
+    provider.use_dataset, provider.use_model = True, True
     result = submit_embedding(app, attachment_ids=[new.resource_id])
     _, interaction, requirements = state_and_question(app, result)
     assert {r['argument'] for r in requirements} == {'species'}
     assert len(executed) == 1
-    selection, = interaction.admitted['scientific_selection']['dataset']
-    assert selection['resource_id'] == new.resource_id
+    state = app._application.sessions.load('session')
+    operation, = state.current_task['operations']
+    selection, = [s for s in operation['sources'] if s['target_port'] == 'dataset']
+    assert selection['input_name'] == 'source.' + new.resource_id
 
 
 def test_current_source_remains_available_beyond_interpreter_offer_limit(lab, tmp_path):
@@ -311,7 +315,7 @@ def test_current_source_remains_available_beyond_interpreter_offer_limit(lab, tm
         path.write_bytes(content)
         app.resources.register(f'additional-{index}', path, input_type='h5ad',
             label=path.name, session_id='session', attribution='SCI-2 fixture')
-    provider.use_dataset, provider.use_model = False, False
+    provider.use_dataset, provider.use_model = True, True
     result = submit_embedding(app)
     assert result.status == 'failed' and len(executed) == 2, result.to_dict()
     _, interaction, requirements = state_and_question(app, result)

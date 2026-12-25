@@ -89,7 +89,7 @@ def tool_spec():
     publication = owner.publication
     return ToolSpec(name=owner.TOOL, function=owner.enrich_transcription_factor_targets, required_arguments=required,
         optional_arguments=options, preparation_owner=inputs.prepare,
-        application_inputs=frozenset((*managed, *owner.PLOT_SOURCE)),
+        plot_parameters=owner.PLOT_PARAMETERS, application_inputs=frozenset((*managed, *owner.PLOT_SOURCE)),
         source_input_types={role: ('attachment',) for role in inputs.FILES},
         source_encodings={'study': ('tsv', 'csv', 'txt'), 'archive': ('zip',), 'submitted': ('csv', 'tsv', 'txt')},
         result_contract=ResultContract(owner.TOOL, owner.RESULT_FIELDS, planning_fields={

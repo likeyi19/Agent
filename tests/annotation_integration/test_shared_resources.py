@@ -23,52 +23,49 @@ def test_qc_reference_reuses_existing_owner_across_task_roles(resources, tmp_pat
     monkeypatch.setattr(owner,'reinspect_scatac_qc_reference_bundle_sources',lambda *a:pytest.fail('Repeated QC qualification'))
     assert library.install('qc', resources[-1].inputs(), label='Simulated QC', version='test',
         provenance='Synthetic fixture', usage='Isolated test only') == entry
-    assert library.input_set(entry).inputs() == resources[-1].inputs()
+    assert entry['resource'] == resources[-1].inputs()
     library.check(entry)
     Path(entry['resource']['qc_reference_manifest_path']).write_text('corrupt')
     with pytest.raises(ValueError): library.check(entry)
 
 
 def test_qc_projects_native_inputs_without_companion_aliases(resources, tmp_path, monkeypatch):
-    from agent.application.native_raw_handoff import resource_evidence
+    from agent.application.shared_resources import resource_evidence
     from agent.tools.data import scatac_qc_reference as owner
     library = shared.ScientificResourceLibrary(tmp_path/'library')
     entry = library.install('qc', resources[-1].inputs(), label='Simulated QC', version='test',
         provenance='Synthetic fixture', usage='Isolated test only')
     monkeypatch.setattr(owner,'reinspect_scatac_qc_reference_bundle_sources',lambda *a:pytest.fail('Discovery repeated science'))
-    choice, = library.choices()
-    assert choice == library.input_set(entry) and not choice.fragments_companion and not choice.bam_companion
-    evidence = resource_evidence((choice,))[choice.input_set_id]
+    evidence = resource_evidence(entries=library.entries())[entry['id']]
+    row, = library.overview()
+    assert row['id'] == entry['id'] and set(row['components']) == set(evidence['components'])
     assert set(evidence['components']) == {'reference','chrom_sizes','peaks','gene_anno'}
     bundle = owner.load_scatac_qc_reference_bundle(entry['resource']['qc_reference_manifest_path'])[1]
     from agent.tools.data._fragment_reference import load
     parent=load(bundle.parent_manifest.path,bundle.parent_manifest.sha256)
     assert evidence['components']['chrom_sizes']['sha256']==parent.genome.fai.sha256
     assert evidence['components']['peaks']['sha256']==parent.ccre.bed.sha256
-    # Existing exact historical handles remain readable, with no new aliases.
-    admission=LocalResourceAdmission(tmp_path/'catalog',approved_source_roots=(tmp_path,),scientific_resource_root=library.root)
-    legacy='resource.fref-'+entry['id']
-    assert shared.check_choice(admission,'any',legacy)['reference_bundle_sha256']==bundle.parent_manifest.sha256
     Path(bundle.parent_manifest.path).write_text('substituted')
-    assert resource_evidence(library.choices())[choice.input_set_id] is None
-    with pytest.raises(ValueError):shared.check_choice(admission,'any',legacy)
+    assert resource_evidence(entries=library.entries())[entry['id']] is None
+    with pytest.raises(ValueError):
+        library.check(entry)
 
 
 def test_private_qc_parent_scope_and_loose_files_never_grant_reuse(resources, tmp_path):
     admission = LocalResourceAdmission(tmp_path/'catalog', approved_source_roots=(tmp_path,))
-    assert shared.discover(admission, 'one') == ()  # Fixture files exist, but are not admitted.
+    def references(sid):
+        return shared.resource_evidence(records=admission.session_records(sid))
+    assert references('one') == {}
     record = shared.persist(admission, resources[-1].inputs(), session_id='one', origin_turn_id='first', label='Private QC')
-    choices = shared.discover(admission, 'one')
-    assert len(choices) == 1 and shared.discover(admission, 'two') == ()
-    for choice in choices:
-        assert shared.check_choice(admission, 'one', 'resource.' + choice.input_set_id) == choice.inputs()
-        with pytest.raises(ValueError): shared.check_choice(admission, 'two', 'resource.' + choice.input_set_id)
+    key = 'source.' + record.resource_id
+    assert set(references('one')) == {key} and not references('two')
+    assert set(references('one')[key]['components']) == {'gene_anno','peaks','reference','chrom_sizes'}
     q = _serialize(record.reference_qualification)
     from agent.tools.data.scatac_qc_reference import load_scatac_qc_reference_bundle
     bundle = load_scatac_qc_reference_bundle(q['inputs']['qc_reference_manifest_path'])[1]
-    incomplete = [row for row in q['files'] if row['path'] != bundle.parent_manifest.path]
-    with pytest.raises(ValueError):
-        shared._raw_reference_choices(q['inputs'], 'a'*40, 'Forged closure', incomplete)
+    assert bundle.parent_manifest.path in {r['path'] for r in q['files']}
+    Path(bundle.parent_manifest.path).unlink()
+    assert references('one')[key] is None
 
 
 def test_experimental_uploads_cannot_enter_library(tmp_path):
@@ -91,11 +88,13 @@ def test_changed_genome_dependency_cannot_be_registered_as_qc(resources, tmp_pat
     admission = LocalResourceAdmission(root, approved_source_roots=(tmp_path,))
     with pytest.raises(ValueError):
         shared.persist(admission, values, session_id='one', origin_turn_id='qc', label='Invalid QC dependency')
-    assert not shared.discover(admission, 'one')
+    assert not shared.resource_evidence(records=admission.session_records('one'))
 
 
 def test_operator_resource_labels_do_not_claim_shared_catalog_identity():
-    assert shared.check_choice(None, 'session', 'resource.qualified-human') is None
+    from agent.application.input_sets import ScientificInputSet
+    choice = ScientificInputSet('operator','resource.qualified-human',dict(peaks_path='/operator',peaks_sha256='a'*64))
+    assert set(shared.resource_evidence((choice,))) == {'operator'}
 
 
 def test_external_genome_installs_without_task_or_run(tmp_path, monkeypatch):

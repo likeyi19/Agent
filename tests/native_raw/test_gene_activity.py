@@ -393,9 +393,11 @@ def test_registered_scanpy_ranks_activity_with_separate_accepted_grouping(native
         scientific = root / 'runs' / ManagedWorkspace.run_digest(name + ':run') / 'scientific'
         plan = AgentPlan(name, name, 'Explicit registered native functions', tuple(
             PlanStep(step, tool, dict(args, output_dir=str(scientific / step))) for step, tool, args in steps))
+        from agent.application.scientific_task import bound_operation
         state = app.sessions.run('ranking', name, AgentRequest(name, 'Explicit registered native functions', {}),
             (OutputSelection('dataset', output, 'matrix_path'),),
-            expected_generation=state.generation, prepared_plan=plan)
+            expected_generation=state.generation, operations=[bound_operation(s.step_id, s.tool_name, s.arguments,
+            app.sessions._application.registry, s.depends_on) for s in plan.steps])
         saved = app.run_store.load(name + ':run')
         assert state.turn(name).status == 'activated', saved.errors
         assert all(s.verification.passed and s.verification.artifact_authority for s in saved.steps)

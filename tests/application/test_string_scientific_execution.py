@@ -69,12 +69,9 @@ class StringModel:
         value = json.loads(prompt)
         self.calls.append(value)
         if 'turn_schema_version' in value:
-            return json.dumps(dict(turn_schema_version=1,
-                decision=self.decisions[value['utterance']]))
-        if 'selection_schema_version' in response_schema.get('properties', {}):
-            capability = 'embedding_analysis' if self.tool == CLUSTER_TOOL else 'reference_annotation'
-            return json.dumps(dict(selection_schema_version=1,
-                decision=dict(kind='select', capability_ids=[capability])))
+            decision = dict(self.decisions[value['utterance']])
+            self.arguments = decision.pop('arguments', [])
+            return json.dumps(dict(turn_schema_version=1,decision=decision))
         sources = [dict(target=port, source=dict(kind='input', input=input_name))
                    for port, input_name in SOURCE_PORTS[self.tool]]
         if self.plan_variant == 'wrong_ground_truth':
@@ -83,6 +80,8 @@ class StringModel:
             sources[0]['source']['input'] = 'query_input_path'
         if self.plan_variant == 'wrong_annotation_truth':
             sources[-1]['source']['input'] = 'annotation_path'
+        for arg in self.arguments:
+            sources.append(dict(target=arg['argument'],source=dict(kind='parameter_quote', literal=arg['literal'], evidence=arg['literal'])))
         steps = [dict(step_id='evaluation', tool=self.tool, sources=sources, control_dependencies=[])]
         if self.plan_variant == 'repeated':
             steps.append(deepcopy(steps[0]) | dict(step_id='other_evaluation'))
@@ -197,9 +196,10 @@ def test_initial_exact_string_uses_registered_production_verification_and_user_p
     accepted_evaluation(harness, view, string_inputs)
     state = harness.service._application.sessions.load('session')
     interaction, = state.interactions
-    assert _serialize(interaction.admitted['arguments']) == [declaration]
+    setting, = interaction.admitted['explicit_settings']
+    assert setting['argument'] == 'label_key' and setting['step_id'] == 'evaluation'
+    assert setting['origin'] == 'utterance' and setting['value'] == STRING_LITERAL
     assert 'label_key' not in interaction.submission['execution_inputs']
-    assert interaction.admitted['inputs']['label_key'] == STRING_LITERAL
     evidence = harness.service.evidence('session', view['revision_id'], 'evaluation')
     fact = next(item for item in evidence.facts if item.field == 'explicit_user_parameters')
     assert _serialize(fact.value) == dict(tool=CLUSTER_TOOL, step_id='evaluation',

@@ -3,9 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.application.annotation_preparation import preparer
-from agent.application.native_raw_handoff import _component, _source_inputs
-from agent.application.raw_handoff import AnnotationDeclaration, FragmentsDeclaration, declaration, declaration_dict
+from agent.application.native_raw_handoff import _component
 from agent.orchestration import build_default_tool_registry
 from agent.orchestration.scientific_inputs import OperationPreparationContext, ScientificDiagnostic, ScientificInputRequired
 from agent.schemas import StepOutputRef
@@ -27,7 +25,7 @@ def test_canonical_species_controls_reference_offers_and_macs3(value):
         components=dict(chrom_sizes=dict(path=f'/{n}.fai', sha256=str(n), contig_count=n)))
         for n in (194, 455)}
     with pytest.raises(ScientificInputRequired) as error:
-        _component(dict(catalog=catalog, selected=None, custom={}, species=value, assembly='hg38'), 'chrom_sizes')
+        _component(dict(catalog=catalog, species=value, assembly='hg38'), 'chrom_sizes')
     assert [row['component']['contig_count'] for row in error.value.options] == [194, 455]
     declarations = dict(species=value, assembly='hg38')
     assert macs3.recommendation_for({}, declarations, macs3.GRCH38_PRIMARY) == 'hs'
@@ -60,37 +58,19 @@ def test_normalized_taxonomy_ids_share_reference_and_parameter_decisions(
         species=dict(scientific_name=name, taxonomy_id=taxon), components=dict(chrom_sizes=component)))
     outputs = []
     for value in (taxon, float(taxon)):
-        raw = FragmentsDeclaration(species=value, assembly=assembly)
-        assert type(raw.species) is int and canonical_species(raw.species) == identity
-        original = declaration_dict(raw)
-        assert original['species'] == taxon and declaration(original, 'fragments') == raw
         context = OperationPreparationContext(tool, 'annotation', registry, {},
-            dict(source_coordinates=dict(species=raw.species, assembly=raw.assembly)), {}, [], None, None, {})
+            dict(source_coordinates=dict(species=value, assembly=assembly)), {}, [], None, None)
         coordinates = context.coordinate_context(None, observe=False)
         assert coordinates['species_id'] == identity
-        chosen = _component(dict(catalog=catalog, selected=None, custom={}, **coordinates), 'chrom_sizes')
-        assert chosen == (component, 'fixture', 'automatic')
+        chosen = _component(dict(catalog=catalog, component_selections=dict(chrom_sizes='fixture'), **coordinates), 'chrom_sizes')
+        assert chosen == (component, 'fixture', 'explicit')
         size = macs3.settings({}, contigs, coordinates)
         assert size['effective_genome_size'] == macs3.RECOMMENDATIONS[alias]['size']
-        prepare = preparer(None, None, dict(source_coordinates=coordinates,
-            annotation=declaration_dict(AnnotationDeclaration(species=value, tissue_scope='ALL'))))
-        annotation = prepare(tool, dict(group_column='groups', activity_path=StepOutputRef('activity', 'matrix_path')), {})
+        annotation = tool.preparation_owner(dict(group_column='groups', tissue='ALL',
+            activity_path=StepOutputRef('activity', 'matrix_path')), context)
         assert annotation['species'] == identity
-        outputs.append((original, coordinates, _source_inputs(raw, {}, {}), chosen, size, annotation))
+        outputs.append((coordinates, chosen, size, annotation))
     assert outputs[0] == outputs[1]
-
-
-@pytest.mark.parametrize('value', [True, False, float('nan'), float('inf'), float('-inf'), 9606.5, 0, -1])
-def test_species_declaration_constructors_reject_invalid_numeric_ids(value):
-    with pytest.raises(ValueError):
-        FragmentsDeclaration(species=value)
-
-
-def test_textual_species_declarations_keep_their_original_spelling():
-    for value in ('Human', '人类', 'Mus musculus', '小鼠', '9606', HUMAN):
-        raw = FragmentsDeclaration(species=value, assembly='hg38')
-        saved = declaration_dict(raw)
-        assert saved['species'] == value and declaration(saved, 'fragments').species == value
 
 
 @pytest.mark.parametrize('value,expected', [
@@ -132,32 +112,34 @@ def test_annotation_uses_exact_source_context_and_keeps_anatomy(monkeypatch, ana
     monkeypatch.setattr(sequence_prediction, 'library', lambda: SimpleNamespace(check=lambda _: {}))
     monkeypatch.setattr(unified_annotation, 'installed', lambda *_: entry)
     monkeypatch.setattr(unified_annotation, 'options', lambda _: ({HUMAN: 'Homo sapiens', MOUSE: 'Mus musculus'}, TISSUES))
-    declared = declaration_dict(AnnotationDeclaration(tissue_scope=override))
     arguments = dict(group_column='groups', activity_path=StepOutputRef('activity', 'matrix_path'))
-    tool = build_default_tool_registry().get('annotate_scATAC_cell_types')
+    if override is not None:
+        arguments['tissue'] = override
+    registry = build_default_tool_registry()
+    tool = registry.get('annotate_scATAC_cell_types')
     source = dict(species='Homo sapiens', assembly='hg38', tissue_context=anatomy)
-    prepare = preparer(None, None, dict(annotation=declared, source_coordinates=source))
-    # An ordinary Planner proposal never establishes permission for ALL.
-    arguments['tissue'] = 'ALL'
+    def invoke(values, answers=None, coordinates=source):
+        context = OperationPreparationContext(tool, 'annotation', registry, {},
+            dict(source_coordinates=coordinates), answers or {}, [], None, None)
+        return tool.preparation_owner(values, context)
     if expected is None:
         with pytest.raises(ScientificInputRequired) as error:
-            prepare(tool, arguments, {})
+            invoke(arguments)
         question, = error.value.requirements
         assert question.argument == 'tissue'
         assert question.applicability['tissue_context'] == anatomy
         assert [choice['value'] for choice in question.offers] == [*TISSUES, 'ALL']
         exact = dict(handle=f'annotation-tissue:pinned:{HEART}', value=HEART)
-        assert preparer(None, None, dict(annotation=declared, source_coordinates=source),
-            requirement_bindings={'tissue': exact})(tool, arguments, {})['tissue'] == HEART
+        assert invoke(arguments, {'tissue': exact})['tissue'] == HEART
     else:
-        prepared = prepare(tool, arguments, {})
+        prepared = invoke(arguments)
         assert prepared['species'] == HUMAN and prepared['tissue'] == expected
         assert prepared.get('tissue_context') == anatomy
     assert canonical_species('unresolved organism') is None
     with pytest.raises(ScientificDiagnostic, match='conflicts'):
-        prepare(tool, dict(arguments, species='mouse'), {})
+        invoke(dict(arguments, species='mouse'))
     with pytest.raises(ScientificInputRequired) as error:
-        preparer(None, None, dict(annotation=declared))(tool, arguments, {})
+        invoke(arguments, coordinates={})
     assert [need.argument for need in error.value.requirements] == ['species']
 
 
@@ -188,6 +170,8 @@ def test_accepted_annotation_preserves_exact_parameter_attribution():
         arguments=[dict(tool=tool, argument=name, literal=value, start=utterance.index(value),
                         end=utterance.index(value) + len(value))
                    for name, value in incoming.items()])
+    admitted['explicit_settings'] = [dict(row, step_id='annotation', value=row.get('value', row['literal']),
+        effective_value={'species': HUMAN, 'tissue': HEART}[row['argument']]) for row in admitted['arguments']]
     interaction = Interaction('turn', utterance, None, 0, {}, status='admitted', admitted=admitted)
     state = SimpleNamespace(turns=(SimpleNamespace(turn_id='turn', run_id='annotation:run'),),
                             interactions=(interaction,))
@@ -216,6 +200,8 @@ def test_embedding_evidence_reuses_scoped_species_projection(literal):
             dict(tool=tool, argument='species', literal=literal, start=0, end=len(literal)),
             dict(tool=tool, argument='method', literal='EpiAgent', start=len(literal)+1,
                  end=len(utterance), value='epiagent')])
+    admitted['explicit_settings'] = [dict(row, step_id='embedding', value=row.get('value', row['literal']),
+        effective_value={'species': 'human', 'method': 'epiagent'}[row['argument']]) for row in admitted['arguments']]
     interaction = Interaction('turn', utterance, None, 0, {}, status='admitted', admitted=admitted)
     state = SimpleNamespace(turns=(SimpleNamespace(turn_id='turn', run_id='embedding:run'),),
                             interactions=(interaction,))

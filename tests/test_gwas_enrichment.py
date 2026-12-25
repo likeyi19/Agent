@@ -222,7 +222,7 @@ def catalog_entry(identity, species, assembly, *, label=None):
 def preparation_context():
     registry = build_default_tool_registry()
     return OperationPreparationContext(registry.get(gwas_enrichment.TOOL), 'gwas', registry,
-                                       {}, {}, {}, [], None, None, {})
+                                       {}, {}, {}, [], None, None)
 
 
 def test_catalog_preparation_keeps_user_operands_and_binds_exact_release(monkeypatch):
@@ -236,13 +236,16 @@ def test_catalog_preparation_keeps_user_operands_and_binds_exact_release(monkeyp
     gwas_inputs.prepare_catalog(args, groups, set())
     assert args == dict(catalog_resource='release label', catalog_traits=['parent'],
         catalog_binding={'immutable-selected-id': offers})
-    defaults = {}
+    with pytest.raises(ScientificInputRequired) as question:
+        gwas_inputs.prepare_catalog({}, groups, set())
+    offer, = question.value.requirements[0].offers
+    defaults = {offer['argument']: offer['value']}
     gwas_inputs.prepare_catalog(defaults, groups, set())
-    assert defaults == {'catalog_binding': args['catalog_binding']}
+    assert defaults['catalog_binding'] == args['catalog_binding']
     assert gwas_inputs.selected_parameter('ontology_scope', defaults)
-    from agent.orchestration.semantic_compiler import AnalyzedOperation
+    from agent.schemas import PlanStep
 
-    frozen = AnalyzedOperation('gwas', gwas_enrichment.TOOL, defaults, ())
+    frozen = PlanStep('gwas', gwas_enrichment.TOOL, defaults, ())
     build_default_tool_registry().validate_arguments(gwas_enrichment.TOOL, frozen.arguments, require_complete=False)
 
 
@@ -254,6 +257,11 @@ def test_generic_catalog_reference_uses_the_installed_release_but_invalid_id_doe
     traits = [dict(id='MONDO:0000001', scope='exact')]
     args = dict(catalog_traits=traits, catalog_resource='installed NHGRI-EBI GWAS Catalog')
     groups = [{gwas_inputs.scope_id('human', 'hg38')}]
+    with pytest.raises(ScientificInputRequired) as question:
+        gwas_inputs.prepare_catalog(args, groups, set())
+    offer, = question.value.requirements[0].offers
+    assert offer['handle'] == 'exact'
+    args[offer['argument']] = offer['value']
     gwas_inputs.prepare_catalog(args, groups, set())
     assert args['catalog_binding'] == {'exact': traits}
     with pytest.raises(ValueError, match='exact installed'):
@@ -291,8 +299,12 @@ def test_standalone_preparation_uses_only_applicable_resources(tmp_path, monkeyp
     from contextlib import nullcontext
     monkeypatch.setattr(gwas_catalog, 'open_index', lambda entry: nullcontext() if entry == compatible else
                         pytest.fail('an inapplicable index was opened'))
-    with pytest.raises(ScientificInputRequired) as indexed:
+    with pytest.raises(ScientificInputRequired) as choice:
         gwas_inputs.prepare(args, preparation_context())
+    offer, = choice.value.requirements[0].offers
+    assert offer['handle'] == 'compatible'
+    with pytest.raises(ScientificInputRequired) as indexed:
+        gwas_inputs.prepare(dict(args, **{offer['argument']:offer['value']}), preparation_context())
     req, = indexed.value.requirements
     assert req.applicability['indexed_selection']['resource_id'] == 'compatible'
     args['snps_path'] = str(snps)

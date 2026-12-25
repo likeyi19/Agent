@@ -9,7 +9,7 @@ from agent.application.session_state import Interaction
 from agent.schemas import AgentRequest
 from agent.orchestration import build_default_tool_registry
 from agent.orchestration.semantic_compiler import (
-    SemanticPlanCandidate as Candidate, SemanticPlanStep as Step,
+    SemanticReview, SemanticPlanCandidate as Candidate, SemanticPlanStep as Step,
     SemanticRequestInputSource as Input, SemanticStepOutputSource as Output,
     SemanticRegisteredChoiceSource as Choice, analyze_candidate, AnalysisDisposition,
 )
@@ -20,100 +20,23 @@ def test_compiler_answer_invalidation_is_scoped_to_consumed_source():
     candidate = Candidate(tuple(step for side, name in [('left', 'reference_input_path'), ('right', 'query_input_path')] for step in (
         Step(side, 'inspect_scATAC', (Input('dataset', name),)),
         Step(side+'_cluster', 'run_episcanpy', (Output('dataset', side, 'dataset'),
-            Choice('function_name', 'tl.kmeans'), Input('parameter_selection', 'parameter_selection'))))))
+            Choice('function_name', 'tl.kmeans'), SemanticReview('kwargs', 'num_clusters'))))))
     analysis = analyze_candidate(AgentRequest('task', 'Cluster independently', dict(
         reference_input_path='/left.h5ad', query_input_path='/right.h5ad',
-        parameter_selection='native_defaults', output_dir='/out')), candidate, registry)
+        output_dir='/out')), candidate, registry)
     assert analysis.disposition is AnalysisDisposition.NEEDS_INPUT
     needs = [r.to_dict() for r in analysis.requirements if r.member == 'num_clusters']
     assert {r['step_id'] for r in needs} == {'left_cluster', 'right_cluster'}
-    origin = Interaction('origin', 'Cluster independently', None, 0, {})
-    start = records.start('s', origin, origin.utterance, candidate=candidate, contract_identity='registry')
-    origin = replace(origin, preparation=start, status='clarification', admitted=dict(
-        preparation_result=records.question(start, origin, needs)))
-    answer = Interaction('answer', 'Use 7', None, 0, {})
-    saved = records.record_answers(origin, answer, {r['requirement_id']:7 for r in needs}, provenance='interpreted_parameter')
-    answer = replace(answer, preparation=saved, status='clarification', admitted=dict(
-        preparation_result=records.question(saved, answer, [])))
-    chain = [origin, answer]
-    correction = records.record_answers(answer, Interaction('change', 'Change left source', None, 0, {}), {}, provenance='interpreted_source')
-    correction['declarations'] = [dict(scope=dict(owner='annotation', sources=[dict(source_path='/left.h5ad')]),
-        member='source', old_value='old', value='new')]
-    from agent.application.structured_parameters import prepared_values, scalar_bindings
-    def bindings(record):
-        answers = records.active_answers(chain, record, bindings_only=True)
-        return scalar_bindings(prepared_values(answers, registry), answers)
-    active = bindings(correction)
-    assert set(active) == {'right_cluster'}
-    assert len(bindings(saved)) == 2  # history unchanged
-
-    # An answer given alongside an amendment still refers to the old question.
-    from agent.orchestration.semantic_compiler import candidate_record, candidate_identity
-    def replan(record, turn_id, plan):
-        return dict(record, amendment=dict(replan=True), declarations=[], candidate_origin=turn_id,
-                    candidate=candidate_record(plan), candidate_id=candidate_identity(plan),
-                    contract_identity='registry')
-
-    changed = replace(candidate, steps=(replace(candidate.steps[0],
-        sources=(Input('dataset', 'query_input_path'),)), *candidate.steps[1:]))
-    revised = replan(saved, 'answer', changed)
-    assert set(bindings(revised)) == {'right_cluster'}
-    chain[-1] = replace(answer, preparation=revised)
-    assert set(bindings(replan(correction, 'change', candidate))) == {'right_cluster'}
-    assert len(bindings(saved)) == 2
-
-
-@pytest.mark.parametrize('enabled', [False, True])
-def test_amended_review_controls_deferral_and_delivery(monkeypatch, enabled):
-    from agent.application import cluster_refinement as review, scientific_preparation, turns, dialogue_evidence
-    from agent.application.dialogue_execution import planning_task
-    from agent.application.scientific_dialogue import completion
-    from agent.schemas import AgentPlan, PlanStep, StepOutputRef
-
-    landscape = PlanStep('source', review.evo.LANDSCAPE, {})
-    pairing = PlanStep('pairs', review.evo.MACRO, dict(clusters='all', k=2,
-        landscape_path=StepOutputRef('source', 'manifest_path'),
-        landscape_sha256=StepOutputRef('source', 'manifest_sha256')), ('source',))
-    plan = AgentPlan('prepared', 'request', 'compiler', (landscape, pairing))
-    requested = [review.DELIVERY] if enabled else ['files_only']
-    admission = dict(kind='execute', delivery=['files_only'] if enabled else [review.DELIVERY])
-    origin = Interaction('start', 'Build landscape and pairs', None, 0, {}, admitted=admission)
-    start = records.start('s', origin, origin.utterance)
-    origin = replace(origin, preparation=start)
-    change = Interaction('change', 'Review groups first' if enabled else 'Skip review', None, 0, {},
-        admitted=admission, preparation=dict(start, previous='start', amendment=dict(delivery=requested)))
-    last = Interaction('choice', 'Use this value', None, 0, {}, admitted=admission, preparation=dict(start, previous='change'))
-    state = SimpleNamespace(session_id='s', interactions=(origin, change, last), generation=1,
-        active_revision_id='rev', results=(SimpleNamespace(revision_id='rev', outputs=(), run_id='r'),),
-        turn=lambda _: SimpleNamespace(revision_id='rev'))
-    sessions = SimpleNamespace(load=lambda _: state, _interaction_session_id='s')
-    task = planning_task(last, state)
-    assert task['delivery'] == requested
-    monkeypatch.setattr(scientific_preparation, 'prepare', lambda *a, **kw:
-        (admission, None, None, (plan, SimpleNamespace(task=task), None)))
-    admitted, prepared, _ = turns._prepare_research(sessions, last, admission)
-    assert prepared[0].steps == ((landscape,) if enabled else plan.steps)
-    state.interactions = (origin, change, replace(last, admitted=admitted))
-
-    saved = {}
-    def proposal(model, objective, evidence, language):
-        saved['objective'] = objective
-        return dict(mapping={}, reasons=[], overview='Reviewed', language='en')
-    monkeypatch.setattr(dialogue_evidence, 'figure_inventory', lambda *a: ())
-    monkeypatch.setattr(review, '_binding', lambda *a: (SimpleNamespace(to_dict=dict),
-        dict(manifest_path='/manifest', manifest_sha256='a'*64)))
-    monkeypatch.setattr(review.evo, 'isolated', lambda *a: dict(grouping_field='type'))
-    monkeypatch.setattr(review.measurements, 'model_evidence', lambda evidence: {})
-    monkeypatch.setattr(review, '_generate', proposal)
-    monkeypatch.setattr(review, '_update', lambda *a, **kw: saved.update(kw))
-    response = completion(sessions, 's', 'choice', turns.TurnOutcome('execute', 'activated'))
-    if enabled:
-        assert saved['objective'] == origin.utterance + '\n' + change.utterance
-        assert saved['cluster_review']['pairing'] == dict(clusters='all', k=2)
-        assert response.text == 'Reviewed'
-    else:
-        assert 'cluster_followup' not in admitted and not saved
-        assert response.text == ''
+    from agent.application.scientific_task import set_value
+    from agent.orchestration.semantic_compiler import operation_row
+    ops = {step.step_id: operation_row(step) for step in candidate.steps}
+    for req in needs:
+        set_value(ops[req['step_id']], req['argument'], 7, 'answer', member='num_clusters')
+    assert all(ops[key]['settings']['kwargs']['value']['num_clusters'] == 7
+               for key in ('left_cluster', 'right_cluster'))
+    set_value(ops['left_cluster'], 'kwargs', 3, 'edit', member='num_clusters')
+    assert ops['right_cluster']['settings']['kwargs']['value']['num_clusters'] == 7
+    assert ops['left_cluster']['settings']['kwargs']['value']['num_clusters'] == 3
 
 
 def test_current_hierarchy_manifest_connects_to_regions():
@@ -166,19 +89,18 @@ def test_assembly_aliases_require_exact_qualified_reference_identity():
 
 
 def test_annotation_conflict_has_explicit_diagnostic_and_programming_errors_escape(monkeypatch):
-    from agent.application.annotation_preparation import preparer
+    from test_iterative_annotation_planning import invoke
     from agent.tools.analysis import sequence_prediction
 
     from agent.orchestration.scientific_inputs import ScientificDiagnostic
     monkeypatch.setattr(sequence_prediction,'library',lambda:SimpleNamespace(choices=lambda: (),check=lambda entry: entry,entries=lambda:[dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')]))
     tool = build_default_tool_registry().get('annotate_scATAC_cell_types')
     with pytest.raises(ScientificDiagnostic) as error:
-        preparer(None,None,{'inputs':{'tissue':'ALL'}})(
-            tool,dict(input_path='/one.h5ad',group_column='groups',grouping_path='/other.h5ad',species='Human',tissue='ALL'),{})
+        invoke(dict(input_path='/one.h5ad',group_column='groups',grouping_path='/other.h5ad',species='Human',tissue='ALL'),{})
     assert error.value.code == 'ANNOTATION_GROUP_SOURCE_CONFLICT'
     monkeypatch.setattr(sequence_prediction, 'library', lambda: SimpleNamespace(entries=lambda:[dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')], check=lambda _: (_ for _ in ()).throw(TypeError('programming defect'))))
     with pytest.raises(TypeError,match='programming defect'):
-        preparer(None,None,{})(tool,dict(input_path='/one.h5ad',group_column='groups'),{})
+        invoke(dict(input_path='/one.h5ad',group_column='groups'),{})
 
 
 def test_selected_motif_assembly_refusal_becomes_invalid_application_result(tmp_path):
@@ -211,7 +133,7 @@ def test_selected_motif_assembly_refusal_becomes_invalid_application_result(tmp_
     result=app.submit_turn('session','task','Find motif matches.',expected_generation=0,execution_inputs=dict(input_path=str(path)))
     state=app._application.sessions.load('session')
     assert result.error.code == 'SOURCE_ASSEMBLY_CONFLICT', result.to_dict()
-    assert records.observation(state.interactions[-1])['status']=='INVALID'
+    assert state.current_task['operations'][0]['failure'] == result.error.code
     assert not executor.plans and not state.turns and not state.revisions
 
 
@@ -243,6 +165,7 @@ def test_gene_annotation_and_motif_owners_agree_on_same_row_qualified_aliases(tm
     rec['catalog']['0']['components'].update(identity)
     rec['catalog']['alias']=dict(rec['catalog']['0'],assembly='GRCh38',components=identity)
     assert assembly_labels_match({'hg38','GRCh38'},rec['catalog'].values())
+    rec['component_selections']={'gene_anno':'0'}
     assert gene_annotation_component(rec,path)[1]=='0'
     rec['catalog']['alias']['components']=dict(identity,chrom_sizes=dict(identity['chrom_sizes'],ordered_sizes='d'*64))
     assert not assembly_labels_match({'hg38','GRCh38'},rec['catalog'].values())

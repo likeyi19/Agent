@@ -1,11 +1,12 @@
 """Shared typed declarations; semantics and ranges remain Registry-owned."""
+from tests.argument_examples import literal_values
 from dataclasses import asdict, replace
 import json
 
 import pytest
 
 from agent.application.turn_decisions import (
-    Execute, IntentError, ParameterAnswer, ScalarChoiceArgument, ScopedArgument,
+    Execute, IntentError, ScalarChoiceArgument, ScopedArgument,
     admit_scientific_argument,
     interpret, parse_decision,
 )
@@ -59,8 +60,8 @@ def test_initial_request_and_partial_or_complete_answer_share_typed_declarations
     assert parse_decision(wire(dict(kind='execute_plan', target='select_scATAC_cells',
         arguments=[asdict(item) for item in declarations]))) == Execute('select_scATAC_cells', arguments=declarations)
     for arguments in (declarations[:1], declarations):
-        assert parse_decision(wire(dict(kind='answer_parameters', pending='@parameters',
-            arguments=[asdict(item) for item in arguments]))) == ParameterAnswer('@parameters', arguments)
+        assert parse_decision(wire(dict(kind='update_task', target='select_scATAC_cells', task_id='task',
+            arguments=[asdict(item) for item in arguments]))).arguments == arguments
 
 
 @pytest.mark.parametrize('utterance,literal', [
@@ -75,7 +76,7 @@ def test_generic_numeric_spans_reject_truncation_and_units(registry, utterance, 
 
 
 def test_joint_counts_bind_both_offered_dimensions_and_expose_partition_members(registry):
-    from agent.application.dialogue_execution import _bind_arguments, scientific_capabilities, scientific_parameters
+    from agent.application.dialogue_execution import scientific_capabilities, scientific_parameters
     from agent.application.preparation_state import field_operand_message
     from agent.application.turn_decisions import _interpretation_public
 
@@ -99,12 +100,11 @@ def test_joint_counts_bind_both_offered_dimensions_and_expose_partition_members(
     assert field_operand_message(dict(requirement, argument='fields')) == 'preparation.sourceField'
     assert field_operand_message(dict(requirement, argument='groupby')) == 'preparation.groupingField'
     offers = {(tool, arg): ('location', 'shade') for arg in fields}
-    assert _bind_arguments(registry, utterance, {}, decision.arguments, field_choices=offers) == {
+    assert literal_values(registry, utterance, {}, decision.arguments, field_choices=offers) == {
         'analysis': 'counts', 'fields': 'shade', 'groupby': 'location'}
 
 
 def test_partition_request_binds_adjacent_field_and_method_in_chinese(registry):
-    from agent.application.dialogue_execution import _bind_arguments
 
     utterance = '对这个数据，按照cell_type分层随机抽样，划分成两个子集，细胞数量分别占2/3和1/3。'
     arguments = [
@@ -117,13 +117,12 @@ def test_partition_request_binds_adjacent_field_and_method_in_chinese(registry):
     ]
     decision = parse_decision(wire(dict(kind='execute_plan', target='split_cells', arguments=arguments)),
                               utterance=utterance)
-    bound = _bind_arguments(registry, utterance, {}, decision.arguments,
+    bound = literal_values(registry, utterance, {}, decision.arguments,
                             field_choices={('split_cells', 'field'): ('cell_type', 'raw_cell_type')})
     assert bound == {'field': 'cell_type', 'method': 'stratified', 'proportions': '2/3和1/3'}
 
 
 def test_partition_output_count_preserves_quoted_words_and_numeric_grounding(registry):
-    from agent.application.dialogue_execution import _bind_arguments
     from agent.orchestration.semantic_prompt import capability_details
 
     tool = 'split_cells'
@@ -137,7 +136,7 @@ def test_partition_output_count_preserves_quoted_words_and_numeric_grounding(reg
                                   utterance=utterance)
         captured, = decision.arguments
         assert utterance[captured.start:captured.end] == captured.literal == literal
-        return _bind_arguments(registry, utterance, {}, decision.arguments)
+        return literal_values(registry, utterance, {}, decision.arguments)
 
     assert bind('twenty-one', value='21') == bind('21') == {'n_subsets': 21}
     with pytest.raises(IntentError):
@@ -186,7 +185,7 @@ def test_duplicate_argument_identities_cannot_choose_first_or_last(kind):
     if kind == 'execute_plan':
         value['target'] = 'select_scATAC_cells'
     else:
-        value['pending'] = '@parameters'
+        value.update(task_id='task', step_id='step')
     with pytest.raises(IntentError, match='invalid_decision'):
         parse_decision(wire(value))
 
@@ -208,7 +207,7 @@ def test_generic_declarations_accept_all_offered_parameters(registry):
     legacy = dict(tool='cluster_cells', argument='resolution', literal='1', start=0, end=1)
     accepted = parse_decision(wire(dict(kind='execute_plan', target='cluster_cells',
         arguments=[legacy, *arguments])))
-    answer = parse_decision(wire(dict(kind='answer_parameters', pending='@parameters', arguments=arguments)))
+    answer = parse_decision(wire(dict(kind='set_arguments', task_id='task', step_id='step', arguments=arguments)))
     assert answer.arguments == accepted.arguments[1:]
     assert len(accepted.arguments) == len(candidates) + 1
     assert accepted.arguments[0].tool == 'cluster_cells'
@@ -217,7 +216,7 @@ def test_generic_declarations_accept_all_offered_parameters(registry):
 @pytest.mark.parametrize('arguments', [None, True, {}, '4', [], [{}] * 9])
 def test_parameter_answer_requires_nonempty_typed_bindings(arguments):
     with pytest.raises(IntentError, match='invalid_decision'):
-        parse_decision(wire(dict(kind='answer_parameters', pending='@parameters', arguments=arguments)))
+        parse_decision(wire(dict(kind='set_arguments', task_id='task', step_id='step', arguments=arguments)))
 
 
 
@@ -232,11 +231,9 @@ def test_semantic_association_and_partial_answer_meaning_belong_to_existing_inte
         def complete(self, *, prompt, response_schema):
             captured = json.loads(prompt)
             assert captured['utterance'] == utterance
-            assert any('Partial answers are allowed' in item for item in captured['instructions'])
-            assert any('original explicit execution request' in item for item in captured['instructions'])
-            return wire(dict(kind='answer_parameters', pending='@parameters', arguments=[asdict(candidate)]))
+            return wire(dict(kind='update_task',target='select_scATAC_cells',task_id='task',arguments=[asdict(candidate)]))
 
-    assert interpret(Model(), utterance, public(pending=True)) == ParameterAnswer('@parameters', (candidate,))
+    assert interpret(Model(), utterance, public(pending=True)).arguments == (candidate,)
 
 
 def test_registry_metadata_offers_only_reviewed_free_text_declarations(registry):
@@ -451,26 +448,25 @@ def test_string_initial_and_pending_wires_reuse_scoped_argument_without_choice_n
 
     utterance = 'Evaluate clustering using "Cell Type".'
     candidate = declaration(utterance, 'Cell Type', 'evaluate_cell_clustering', 'label_key')
-    for kind in ('execute_plan', 'answer_parameters'):
+    for kind in ('execute_plan', 'set_arguments'):
         value = dict(kind=kind, arguments=[asdict(candidate)])
         if kind == 'execute_plan':
             value['target'] = candidate.tool
         else:
-            value['pending'] = '@parameters'
+            value.update(task_id='task', step_id='step')
         parsed = parse_decision(wire(value))
         assert parsed.arguments == (candidate,) and type(parsed.arguments[0]) is ScopedArgument
 
 
 
 def test_exact_strings_cannot_use_choice_normalization_to_substitute_another_column(registry):
-    from agent.application.dialogue_execution import _bind_arguments
 
     utterance = 'Evaluate using column "Cell Type".'
     candidate = declaration(utterance, 'Cell Type', 'evaluate_cell_clustering', 'label_key')
     parsed = parse_decision(wire(dict(kind='execute_plan', target=candidate.tool,
         arguments=[asdict(candidate) | {'value': 'cell_type'}])))
     with pytest.raises(IntentError, match='invalid_reference'):
-        _bind_arguments(registry, utterance, {}, parsed.arguments)
+        literal_values(registry, utterance, {}, parsed.arguments)
 
 
 

@@ -61,7 +61,7 @@ class FaultStore:
 
 def parameter(types):
     return ArgumentSpec(types, planning=ArgumentPlanningSemantics(
-        'Fixture native parameter', PlanningSourceEligibility.REQUEST_INPUT_ONLY,
+        'Fixture native parameter', PlanningSourceEligibility.REQUEST_INPUT_ONLY, default_when_omitted=None,
         scientific_parameter=True, conversational_json_object=types == (dict,)))
 
 
@@ -517,14 +517,16 @@ def test_one_session_turn_and_no_child_revision(harness, tmp_path):
     app.sessions.create('research')
     request, plan = h.prepare()
     request = replace(request, prompt='Fixture annotation research task')
+    from agent.application.scientific_task import bound_operation
     state = app.sessions.run('research', 'annotation', request,
         (OutputSelection('annotation', 'annotate', 'data_path'),),
-        expected_generation=0, prepared_plan=plan)
+        expected_generation=0, operations=[bound_operation(s.step_id, s.tool_name, s.arguments,
+        app.sessions._application.registry, s.depends_on) for s in plan.steps])
     assert len(state.turns) == 1
     # A fixture has no production report projection. Science succeeds without
     # inventing an accepted annotation presentation or a Revision for a child.
     assert state.turn('annotation').status == 'run_succeeded'
-    assert not state.revisions
+    assert state.results == (state.turn('annotation'),) and state.active_revision_id is None
     outputs = app.sessions._locators(state.turn('annotation'), h.store.load('parent-1:run'))
     assert all(o.run_id == 'parent-1:run' for o in outputs)
     assert child_state(h).lifecycle_status is RunLifecycleStatus.SUCCEEDED
@@ -957,7 +959,7 @@ def test_exact_annotation_continuation_uses_session_acceptance_owners(harness, t
         'session','continued','old',expected_generation=0)
     assert selected==outputs and anchor.run_id==request.request_id+':run'
     assert req.prompt==request.prompt
-    previous=dict(plan.steps[0].arguments);changed=dict(prepared.steps[0].arguments)
+    previous=dict(plan.steps[0].arguments);changed={r['target_port']:r['value'] for r in prepared['sources']}
     assert previous.pop('output_dir')!=changed.pop('output_dir')
     assert previous==changed
     assert len(h.calls)==1 and len(app.sessions.load('session').turns)==1

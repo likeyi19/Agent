@@ -397,7 +397,7 @@ def test_tool_exception_is_classified() -> None:
     assert not error.recoverable
 
 
-def test_permanent_failure_skips_downstream_and_remaining_steps() -> None:
+def test_permanent_failure_skips_only_downstream_steps() -> None:
     failing = Mock(side_effect=RuntimeError("failed"))
     dependent = Mock(return_value={"value": "dependent"})
     independent = Mock(return_value={"value": "independent"})
@@ -419,12 +419,12 @@ def test_permanent_failure_skips_downstream_and_remaining_steps() -> None:
     assert [result.status for result in outcome.step_results] == [
         StepStatus.FAILED,
         StepStatus.SKIPPED,
-        StepStatus.SKIPPED,
+        StepStatus.SUCCEEDED,
     ]
     assert outcome.step_results[1].error.code == "DEPENDENCY_FAILED"
-    assert outcome.step_results[2].error.code == "EXECUTION_ABORTED"
+    assert outcome.step_results[2].result == {"value":"independent"}
     dependent.assert_not_called()
-    independent.assert_not_called()
+    independent.assert_called_once_with()
     assert len(outcome.step_results) == len(plan.steps)
 
 

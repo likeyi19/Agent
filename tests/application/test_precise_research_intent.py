@@ -4,9 +4,8 @@ import json
 
 import pytest
 
-from agent.application.raw_handoff import empty
 from agent.application.turn_decisions import (
-    Execute, IntentError, RequestRoles, RetainedParameter, ScientificQuestion, ScientificTarget,
+    Execute, IntentError, ScientificQuestion, ScientificTarget,
     decision_schema, parse_decision,
 )
 from agent.schemas.orchestration import _serialize
@@ -45,33 +44,27 @@ def test_one_result_can_compare_distinct_source_and_computed_fields(operand, sec
 
 
 def test_missing_file_request_retains_explicit_accepted_parameter_reference():
-    value = dict(kind='request_roles', target='pca_embed_cells', roles=[],
-        required_roles=[dict(tool='pca_embed_cells', port='dataset')],
+    value = dict(kind='execute_plan', target='pca_embed_cells',
         retain_parameters=[dict(result='g3', argument='n_components')])
-    assert parse(value).retain_parameters == (RetainedParameter('g3', 'n_components'),)
+    with pytest.raises(IntentError, match='invalid_decision'):
+        parse(value)
     with pytest.raises(IntentError, match='invalid_decision'):
         parse(value | dict(retain_parameters=value['retain_parameters'] * 2))
+    assert parse(dict(kind='execute_plan', target='pca_embed_cells', references=['g3'])).references == ('g3',)
 
 
 @pytest.mark.parametrize('field,target', [
     ('fastq', 'run_chromap'), ('bam', 'run_snapatac2'),
     ('fragments', 'run_snapatac2'), ('annotation', 'annotate_scATAC_cell_types'),
-    ('epizoo', 'epizoo_embed_cells'), (None, 'inspect_scATAC'),
+    (None, 'inspect_scATAC'),
 ])
 def test_role_prerequisite_retains_the_same_precise_research_intent(field, target):
     visual = dict(coordinates='new', labels='source.0', field='source:cell_type')
-    value = dict(kind='request_roles', target=target, roles=[], required_roles=[],
+    value = dict(kind='execute_plan', target=target,
         comparison=comparison(), visualization=visual, references=['g3'],
         delivery=['explanation'], unfulfilled=['separately unavailable outcome'])
-    if field is None:
-        value['required_roles'] = [dict(tool=target, port='dataset')]
-    else:
-        declared = empty(field)
-        if field == 'epizoo':
-            declared = replace(declared, operation='inference')
-        value[field] = asdict(declared)
     decision = parse(value)
-    assert isinstance(decision, RequestRoles)
+    assert isinstance(decision, Execute)
     assert _serialize(decision.comparison) == comparison()
     assert _serialize(decision.visualization) == visual
     assert decision.delivery == ('explanation', 'comparison', 'visualization')

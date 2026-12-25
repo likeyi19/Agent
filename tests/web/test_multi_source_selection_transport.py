@@ -64,7 +64,7 @@ def test_ordered_source_selection_uses_existing_facade_and_persists_exact_regist
     assert calls[0][1]['registered_input'] == calls[1][1]['registered_input']
     interaction = backend.service._application.sessions.load('session').interactions[0]
     actual = _serialize(interaction.submission['registered_input'])
-    assert actual['composition'] == 'scientific-role-selection.v1'
+    assert actual['composition'] == 'scientific-files.v1'
     assert [(member['resource_id'], member['record_sha256']) for member in actual['members']] == [
         (value, uploads.resources.load(value).record_sha256) for value in selected]
     assert [member['source_path'] for member in actual['members']] == [

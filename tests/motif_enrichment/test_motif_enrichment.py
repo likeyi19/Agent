@@ -197,9 +197,13 @@ def test_ambiguous_reference_offer_includes_other_qualified_species():
         motif_inputs.bind_resources({}, [primary, other], resources, {})
     bindings = question.value.requirements[0].offers[0]
     expected = {'9606:hg38': 'hg38-a', '9541:macFas5': 'macFas5'}
-    assert bindings['parameter_change']['genome_resources'] == expected
-    actual = {}
-    motif_inputs.bind_resources(actual, [primary, other], resources, {'genome_resources': bindings})
+    assert bindings['parameter_change']['genome_resources'] == {'9606:hg38':'hg38-a'}
+    actual = {'motif_collection_id':'known'}
+    with pytest.raises(ScientificInputRequired) as next_question:
+        motif_inputs.bind_resources(actual, [primary, other], resources, {'genome_resources': bindings})
+    second, = next_question.value.requirements[0].offers
+    assert second['parameter_change']['genome_resources'] == expected
+    motif_inputs.bind_resources(actual, [primary, other], resources, {'genome_resources': second})
     assert actual['genome_resources'] == expected
 
 

@@ -124,7 +124,7 @@ def test_firefox_reference_choice_uses_exact_field_in_shared_h5ad(tmp_path, fire
             value = json.loads(prompt)
             if 'turn_schema_version' in value:
                 return json.dumps(dict(turn_schema_version=1, language='zh-CN',
-                    decision=dict(kind='execute_plan', target='evaluate_cell_clustering', roles=[], arguments=[])))
+                    decision=dict(kind='execute_plan', target='evaluate_cell_clustering', arguments=[])))
             sources = [dict(target=port, source=dict(kind='input', input=argument))
                        for port, argument in (('analysis', 'analysis_path'), ('ground_truth_dataset', 'reference_h5ad_path'),
                                               ('cluster_key', 'cluster_key'))]

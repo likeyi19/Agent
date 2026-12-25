@@ -119,6 +119,13 @@
     "attachment.sharedDisabled": "共有参照ライブラリが設定されていません。",
     "attachment.sharedEmpty": "このセッションには再利用できる参照データがまだありません。",
     "attachment.sharedOpen": "参照データを表示するにはセッションを開いてください。",
+    "resource.scope": "共有すると研究室の全員が他の会話でもこのファイルを利用できます。",
+    "resource.share": "研究室で共有",
+    "resource.decline": "非公開のまま",
+    "resource.reconsider": "再検討",
+    "resource.retry": "再試行",
+    "resource.registered": "共有ライブラリに登録済みです。",
+    "resource.private": "非公開です。",
     "attachment.sharedReferenceHelp": "アップロードした参照データは非公開です。研究室の他の利用者に今後の解析で使ってもらいたい参照データのみ共有してください。実験データセットが共有ライブラリに追加されることはありません。",
     "attachment.sourceSelected": "{files} · 選択済み。要求を送信する前にこのソースをアップロードしてください。",
     "attachment.title": "データを添付",
@@ -2973,6 +2980,13 @@
     "preparation.homogeneity": "d3f80b50ec13cf9197588cfcac4361a3629b4dc41a6a35a3490c3c13cd4a4d46",
     "error.plannerOutput": "096a7df1f553cdc0201f28fdf39964c1beeb10ddcc838c5e68900f9516325adc",
     "error.plannedFigure": "66a4139ffe538cbfb6f35408f7cc22bedf9e6a3c5728b3cac1b0376f17f379b3",
-    "preparation.transferLabels": "1f438dbe2abd0c4d1c13d26f0bce4c75a3baf45da31fcca918482b7cb717aea9"
+    "preparation.transferLabels": "1f438dbe2abd0c4d1c13d26f0bce4c75a3baf45da31fcca918482b7cb717aea9",
+    "resource.scope": "15de395e19d4fc36494402af84c127fcafdd5112f0886e10d6e46dff2bf78044",
+    "resource.share": "412ea75c1d5c24b3610de9b1da90e6f171146848e2b58aac099e3a9bc9926f75",
+    "resource.decline": "3c24c8b9006c8d19be998bb80e3535838d25d9d8d3c1c416e4efd5c411fbfa85",
+    "resource.reconsider": "dda22fc8544443af4dbf4da170f2500a04e5470f269ac7044c942c141b4f6af6",
+    "resource.retry": "d8d5e061edb8703f50eac1f7bc4ff2662e74c2586d80c5b5e3556d796da4ced7",
+    "resource.registered": "e9d88b37937531f4069b84d45f926214881a804529bef7bcbb238d23dc614dec",
+    "resource.private": "e06ac1fe1eeb364d1cf987e8495695143cd538f284bb35871665087a69189dad"
   }
 }

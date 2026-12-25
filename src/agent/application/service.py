@@ -445,7 +445,7 @@ class ResearchAgentApplication:
         report: ArtifactReference | None = None
         stage = ApplicationStage.EVIDENCE
         try:
-            with self._workspace.composition_lease(run), accepted_authorities(self._run_store, run_result.run_id):
+            with self._workspace.composition_lease(run), accepted_authorities(self._run_store, run_result.run_id, registry=self.registry):
                 if state.to_run_result() != run_result:
                     raise ValueError("Run differs from its durable completion.")
                 path = run.evidence / ANALYSIS_EVIDENCE_FILENAME

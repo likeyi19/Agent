@@ -26,28 +26,34 @@ class PTReplay(Replay):
     explicit=True
     def complete(self, *, prompt, response_schema):
         value=json.loads(prompt)
-        roles=[dict(tool=self.target,port='dataset',source='source.0')] if self.explicit else []
         if 'turn_schema_version' in value:
+            dialogue = value['dialogue']
+            self.files = dialogue.get('current_turn_sources') or [dialogue['session_files'][0]['source']]
             if self.target==TRAIN:
-                decision=execute([],target=TRAIN,roles=roles)
+                decision=dict(kind='execute_plan',target=TRAIN,input_files=self.files)
             else:
                 groups=value['dialogue']['result_groups']
-                group,=[g for g in groups if g['tool']==TRAIN]
+                group,=[g for g in groups if g['tool']==TRAIN and g['source_port']=='model']
                 assert any(c['argument']=='held_out' and c['count']==10 for c in group['collections'])
                 print('offered',group['handle'],group['collections'],flush=True)
-                retain=[dict(result=group['handle'],argument='held_out',consumer_tool=PREDICT,
-                             consumer_argument='target_genes',collection=True,requested_count=10)]
-                literal=dict(tool=PREDICT,argument='target_genes',items=GENES,evidence=self.text)
-                decision=execute([] if self.collection else [literal],target=PREDICT,context='current',
-                    input_results=[group['handle']],roles=roles,
-                    retain_parameters=retain if self.collection else [])
-                if not self.explicit:
-                    decision['input_files'] = [value['dialogue']['session_files'][0]['source']]
+                decision=dict(kind='execute_plan',target=PREDICT,context='current',
+                    input_results=[group['handle']],input_files=self.files)
             return json.dumps(dict(turn_schema_version=1,decision=decision,language='zh'))
         if 'semantic_prompt_version' in value:
             self.calls.append(value)
-            # No model handle or inherited data path in the scripted plan.
-            sources=[request_source('dataset','reference_path' if self.target==TRAIN else 'query_path')] if self.explicit else []
+            sources=[request_source('dataset', self.files[0])]
+            if self.target == TRAIN:
+                catalog = value['research_context']['task']['shared_resources']
+                base, = [r for r in catalog if r['kind'] == 'representation_model']
+                sources.append(dict(target=base['argument'],source=dict(kind='value',value=base['id'])))
+            if self.target == PREDICT:
+                handle = next(item['handle'] for item in value['active_outputs'] if item['source_port']=='model')
+                sources.append(dict(target='model', source=dict(kind='context',handle=handle)))
+                if self.collection:
+                    sources.append(dict(target='target_genes', source=dict(kind='collection', handle=handle,
+                        argument='held_out', requested_count=10)))
+                else:
+                    sources.append(dict(target='target_genes', source=dict(kind='json',json=json.dumps(GENES))))
             return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
                 products=[dict(name='result',step_id='model_step',product=value['products'][self.target]['complete'],use=[])], steps=[
                 dict(step_id='model_step',tool=self.target,sources=sources,control_dependencies=[])])))
@@ -106,7 +112,7 @@ def accepted_pt(tmp_path,monkeypatch,request):
         current().register_execution(pub.kind,root,payload['execution_identity'])
         return pub.verify_publication(root/'manifest.json',expected_sha256=pin)
     monkeypatch.setattr(rep,'call',worker)
-    app=InteractiveAgentApplication(tmp_path/'workspace',approved_source_roots=(tmp_path,),
+    app=InteractiveAgentApplication(tmp_path/'workspace',approved_source_roots=(tmp_path,), scientific_resource_root=tmp_path/'library',
         model_profiles=(PlanningModelProfile('offline','scripted',provider.model_id),),default_profile_id='offline',
         planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted':lambda _:provider}))
     app.create_session('s')
@@ -123,12 +129,12 @@ def accepted_pt(tmp_path,monkeypatch,request):
             historical.setattr(rep, '_prepare_pt_panel', lambda *a: None)
         first=app.submit_turn('s','train','Train PT',expected_generation=0,registered_input=group,
             attachment_ids=[registered.resource_id],parameter_overrides=[
-                dict(tool=TRAIN,argument=k,value=v) for k,v in settings.items()])
+                dict(step_id='model_step',tool=TRAIN,argument=k,value=v) for k,v in settings.items()])
         first = confirm_settings(app, first)
     assert first.status=='succeeded',first.to_dict()
     state=app._application.sessions.load('s')
     revision,=state.revisions
-    output,=revision.outputs
+    output, = [o for o in revision.outputs if o.source_port == 'model']
     parent=app._application.run_store.load(revision.run_id).steps[0]
     return app, provider, revision, output, parent, registered, group, path, bound
 
@@ -224,7 +230,7 @@ def test_edit_accepted_continuation(accepted_pt, monkeypatch):
     settings = dict(method='epiagent', steps=5, resume_checkpoint=pin)
     result = app.submit_turn('s', 'resume', 'Train PT', expected_generation=1, registered_input=group,
         attachment_ids=[registered.resource_id], parameter_overrides=[
-            dict(tool=TRAIN, argument=k, value=v) for k,v in settings.items()])
+            dict(step_id='model_step',tool=TRAIN, argument=k, value=v) for k,v in settings.items()])
     result = confirm_settings(app, result)
     assert result.status == 'succeeded', (result.error, result.clarification_choices)
     resumed = app._application.sessions.load('s').revisions[-1]

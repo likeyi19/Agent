@@ -211,7 +211,7 @@ def test_shared_source_requires_distinct_columns_and_complete_labels(tmp_path):
 
 def test_same_run_can_choose_a_retained_field_before_its_producer_runs(tmp_path):
     from types import SimpleNamespace
-    from agent.application.scientific_preparation import source_field_offers
+    from agent.application.operation_questions import source_field_offers
 
     registry = build_default_tool_registry()
     reference, _, _ = _artifacts(tmp_path)

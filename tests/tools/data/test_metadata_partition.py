@@ -1,3 +1,4 @@
+from tests.argument_examples import literal_values
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -52,7 +53,6 @@ def test_subset_names_follow_explicit_order_without_splitting_members(observatio
 
 
 def test_research_admits_grounded_name_members_and_preserves_legacy_history(dataset):
-    from agent.application.dialogue_execution import _bind_arguments
     from agent.application.turn_decisions import (ArgumentMember, IntentError, ScopedArgument,
                                                   StructuredArgument)
     from agent.orchestration.partition_registry import prepare_operation
@@ -67,13 +67,13 @@ def test_research_admits_grounded_name_members_and_preserves_legacy_history(data
         ArgumentMember('name_1', 'string', '训练集', 1, 4),
     ))
     with pytest.raises(IntentError):
-        _bind_arguments(registry, utterance, {}, (legacy,))
-    assert _bind_arguments(registry, utterance, {}, (legacy,),
+        literal_values(registry, utterance, {}, (legacy,))
+    assert literal_values(registry, utterance, {}, (legacy,),
                            recorded_inputs={'names': legacy.literal})['names'] == legacy.literal
-    names = _bind_arguments(registry, utterance, {}, (structured,))['names']
+    names = literal_values(registry, utterance, {}, (structured,))['names']
     assert names == {'name_1': '训练集', 'name_2': '测试集'}
     tool = registry.get('split_cells')
-    context = OperationPreparationContext(tool, 'split', registry, {}, {}, {}, [], None, None, {})
+    context = OperationPreparationContext(tool, 'split', registry, {}, {}, {}, [], None, None)
     args = dict(input_path=str(dataset[1]), proportions='2:1', names=names)
     assert prepare_operation(args, context)['names'] == names
     for invalid in ({'name_1': legacy.literal}, {'name_1': 'Pilot', 'name_2': ' pilot '},
@@ -124,7 +124,7 @@ def test_explicit_complement_resolves_after_observed_choices(dataset):
     source, path = dataset
     registry = build_default_tool_registry()
     tool = registry.get('split_cells')
-    context = OperationPreparationContext(tool, 'split', registry, {}, {}, {}, [], None, None, {})
+    context = OperationPreparationContext(tool, 'split', registry, {}, {}, {}, [], None, None)
     args = dict(input_path=str(path), method='groupwise', field='label')
     groups = dict(group_1_1='red', remainder_2='all unassigned colors', group_3_1='green')
     tool.optional_arguments['groups'].validate('groups', groups)
@@ -231,7 +231,7 @@ def test_one_subset_per_observed_value(dataset):
     from agent.orchestration.scientific_inputs import OperationPreparationContext, ScientificInputRequired
 
     registry = build_default_tool_registry()
-    context = OperationPreparationContext(registry.get('split_cells'), 'split', registry, {}, {}, {}, [], None, None, {})
+    context = OperationPreparationContext(registry.get('split_cells'), 'split', registry, {}, {}, {}, [], None, None)
     args = dict(input_path=str(dataset[1]), method='groupwise')
     with pytest.raises(ScientificInputRequired) as error:
         prepare_operation(args, context)

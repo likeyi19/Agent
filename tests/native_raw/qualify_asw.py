@@ -48,8 +48,10 @@ def verify_reuse(root):
                 pass
     monitor = threading.Thread(target=observe, daemon=True);monitor.start();started=time.monotonic()
     try:
+        from agent.application.scientific_task import bound_operation
         after = app.sessions.run('asw', 'exact-reuse', request, (OutputSelection('analysis','clusters','matrix_path'),),
-            expected_generation=state.generation, prepared_plan=plan)
+            expected_generation=state.generation, operations=[bound_operation(s.step_id, s.tool_name, s.arguments,
+            app.sessions._application.registry, s.depends_on) for s in plan.steps])
     finally:
         elapsed=time.monotonic()-started;stop.set();monitor.join()
     assert after.turn('exact-reuse').status=='activated'

@@ -1061,3 +1061,13 @@ body[data-mode=native] .research-only, body[data-mode=native] .workspace-switch,
 .sequence-alignment a, .sequence-profile a { font-size: .82rem; }
 .sequence-figure-links { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .7rem; }
 .sequence-pages { display: flex; gap: .4rem; margin-top: .45rem; }
+
+.resource-suggestion {
+  border-inline-start: 3px solid currentColor;
+  margin-block: 1rem;
+  padding-inline-start: 1rem;
+  overflow-wrap: anywhere;
+}
+.resource-suggestion p { margin-block: .35rem .65rem; }
+.resource-suggestion button { margin-inline-end: .5rem; }
+.resource-suggestion [role=status] { display: block; }

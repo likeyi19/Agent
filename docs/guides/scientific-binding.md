@@ -2,14 +2,14 @@
 
 AI Research accepts ordinary scientific language, such as “分辨率设置为0.8” or
 “set the clustering resolution to 0.8.” The Interpreter associates the request
-with Registry operations, parameters and captured source roles. Agent binds the
+with Registry operations, parameters and selected scientific objects. Agent binds the
 actual supplied values and recorded identities. Native scientific tools retain
 parameter validity, algorithms and defaults.
 
-Source-scoped native parameters on a BAM or external-fragments task bind to the
-exact original attachment in its captured raw declaration. Its derived native
-registration does not replace that identity or extend the parameter to a
-downstream matrix, another file, or another input port.
+The consuming operation selects the object through an argument. A BAM,
+external fragments file or matrix retains its registration identity when
+used in several roles. A setting bound to one operation and port does not
+propagate to another call, even if the same package and file are used.
 
 ## Selecting Session objects
 
@@ -20,9 +20,9 @@ highlight three results and ask to compare two of them. Only those two results
 belong in the comparison. An explicitly empty file selection uses no uploads.
 
 Result descriptions include ordered direct inputs from recorded arguments.
-The model can inspect a file's fields or a product's properties in the same
-request as tool details. Field names are read on demand and reused during the
-request. A missing role can still be answered through clarification.
+The model can request tool definitions, file fields, result properties
+and individual current operations together through `inspect_capabilities`. Field names are read on demand and reused during the
+request. A missing operand is collected for its specific operation argument.
 
 ## Defining and selecting capabilities
 
@@ -39,10 +39,10 @@ for files, model identities, structured data, execution controls or publication.
   Declare aliases, different member mappings and branch lineage explicitly.
   Source admission uses the physical types declared on the tool. Supply
   separate encodings when attachment categories and formats differ.
-* For an ordered collection, register one consumer role with its actual
+* For an ordered collection, register one consumer port with its actual
   minimum cardinality. For example, concat_cells accepts datasets in order.
   Join controls feature intersection or union. Keys and a label preserve
-  source membership. Bind the uploads to that role by their exact source.N
+  source membership. Bind the uploads to that port by their exact registration
   handles. In a v4 decision repeat the datasets target once per operand in
   scientific order, mixing those handles, previous results and producer ports
   as needed. The adapter receives one input_paths sequence. A handle identifies
@@ -110,255 +110,92 @@ declarations remain available even if the task that requested them fails.
 Training settings stay with their training operation. Native Functions continue
 to consume their explicitly supplied operands.
 
-## Canonical research preparation
+## The current task
 
-A clear scientific objective reaches planning even when an external file or an
-existing grouping field is missing. The Interpreter captures explicit researcher
-values; it leaves requested UI field selection to Preparation on the actual
-consumer source. A planned upstream grouping or representation connects through
-its registered output instead of becoming a researcher field question.
+The Session stores tasks and an active task identifier. Each task has an
+objective, a version, operations and requested products. A step ID is stable
+within that task. A Run ID and step ID identify an execution. Use the original
+Session result handle for an accepted object. Files use the handle derived from
+their resource ID. Changing order leaves these references intact.
 
-Native declarations keep method scope: an explicitly requested `function_name`
-uses the same registered `native_function` identity, while literal/evidence quote
-the researcher's actual words. Canonical API names do not replace quoted Chinese
-or other natural language. Keeping other native defaults leaves kwargs omitted;
-it does not apply the clustering policy selector to unrelated operations.
+A new plan supplies operations once. To edit a task, the model identifies
+the task and supplies additions, changes to specific ports, removals and
+any requested ordering and product changes. Use `kind=keywords` on the `kwargs` port with a JSON map to change
+individual native keywords. Use `kind=json` to replace the whole map,
+including when withdrawing a keyword. A grounded `set_arguments`
+decision can directly change a pending operation. Submitted operations retain
+their Run links. Additional calculations need fresh IDs. A structured edit
+of a prior execution binds the recorded arguments in a new execution.
 
-The scientific preparation consolidation registers a selected-operation callback on
-ToolSpec. The coordinator invokes that callback with the selected operation and
-exact task context; package rules stay in scientific owners. The callback returns
-applicable bindings, typed Requirements or a scientific diagnostic. Source roles
-and physical encodings are Registry metadata. Existing uploads and authenticated
-accepted outputs share a bounded observation adapter. An explicit byte-transparent
-producer can expose the identical existing file; ordinary future transformations
-remain symbolic.
+Historical values are source selections on specific target ports. A
+`parameter` names the earlier result and argument. An `observation`
+names a recorded observation choice or an exact `obs.` field on that
+result. These references supply values only. The operation selects its data
+separately. Native keyword maps retain their package and function scope.
+A model-defined `collection` addresses the consuming argument and names
+the selected model or awaits that model selection. The model adapter checks
+identity, membership, order and any requested count.
 
-Registered producers expose guaranteed grouping keys, representations, retained
-slots/counts and mapping reference identity when relevant. Consumers can connect
-those properties without asking researchers to name Agent-created fields. Presence
-checks on existing graph slots establish native schema prerequisites only; runtime
-still validates graph compatibility and numeric results. DPT requires a valid
-source root or an explicit root_cell naming a selected observation. Row adaptation
-invalidates inherited graph/root assumptions.
+The current task is sufficient to recover pending choices. A question captures
+its applicable operation, argument, optional member and available choices.
+A structured answer identifies the original question and updates that argument.
+After another task runs, the question still addresses its own task if it
+remains current there. The Session store checks generation and task version
+at publication. A competing
+answer cannot silently replace a newer selection. Language that changes
+the scientific request still goes to the interpreter.
 
-Parameter compilation and final admission use the same exact consumer/value
-projection. Original quoted declarations and normalized owner vocabulary retain
-separate provenance. Step/source/function scope and explicit native defaults remain
-binding; an independent operation's omitted setting is not assigned its sibling's
-value.
+## Executing operations
 
+The task holds the scientific plan. The model chooses tools, input ports,
+settings, data and control dependencies, and requested products. Applying a
+change by operation ID releases the displaced binding before any file check.
+No earlier conversation needs to be replayed to find the current settings.
 
-Preparation explanations use the same exact UI choice labels and the reduced
-active answer ledger. A selected field remains visible as resolved while a later
-resource requirement is pending; this presentation grants no new binding or
-execution authority. Attachment use follows exact registered member identities
-across source groups rather than reusing a positional source index.
+`resolve_call` binds one operation using its Registry entry. Ordered input
+positions survive binding. A current producer supplies an output reference.
+A verified earlier producer supplies an accepted output binding. Only a
+registered identity-preserving port can refer back to the original input.
+The selected tool can report missing values or eligible choices. Omitted
+optional parameters keep their native defaults. An installed reference can be
+offered as a single choice. A dependency already identified by a selected
+publication can be resolved by that identity.
 
-The Web history exposes **Recheck preparation** for an unsubmitted task. Uploading
-an absent source and rechecking captures new offers while preserving original
-source pins. Recheck performs no science. If READY, **Run prepared analysis** is a
-separate exact authorization, checked again before scientific reservation. A stale,
-consumed or changed-base token cannot execute.
+A question, a damaged file or a rejected call blocks that operation and its
+dependents. An independent operation can run in the same turn. The Executor
+preflights the executable subset before reservation. A failure naming one
+call can narrow that subset before any scientific work begins. After
+reservation the Run owns execution, verification and checkpoints. Recovery
+uses those records. Retrying a failed calculation requires an explicit request.
 
-Unavailable ASW for required epiScanpy cluster counts retains the real failed Run,
-accepted inputs and immutable admitted intent. Its current question uses canonical
-Requirement/Answer controls, with the failed-Run reference held by the existing
-prerequisite owner. An explicit count continues only that native operation, without
-another ASW scan, Interpreter or Planner call. Direct Native Functions retains its
-zero-provider failure behavior.
+A parameter edit of an accepted result starts a new task from its recorded
+calls. The task's recorded dependencies connect successful consumers across
+Runs, including a consumer that waited for clarification. Each copied operation
+retains its original Run and step identity. Only a matching changed producer
+becomes a dependency of the new execution. Other accepted products keep their
+bindings. Recorded collection positions keep uploaded and published operands
+in the order used by the accepted call. Fused native steps that lack
+independent outputs stay together.
+The same call resolver handles the resulting operations. An earlier result
+retains its original identity and URL.
 
-The uncommitted SPP-1R1 ownership migration is recorded in the
-[continuation report](../../../agent-data/acceptance/scientific-plan-preparation/spp-1/repair-1/continuation-2/REPORT.md).
-The [SPP-1R2 report](../../../agent-data/acceptance/scientific-plan-preparation/spp-1r2/REPORT.md)
-records subsequent regression, integration and independent review evidence. Earlier
-reports preserve their original findings; controlled software tests do not establish
-live browser, provider or general scientific qualification.
-
-Every legitimate research intake question has an Interaction-owned preparation
-task, including missing-file, role, configured-resource, raw-source, annotation
-and EpiZoo declarations. The public turn exposes `preparation_task_id`, including
-questions with no offered files. A clear ordinary objective acquires its Candidate
-before missing external-input Requirements, even without uploaded files. Specialized
-raw/biological declaration intake can still precede acquisition when its task is
-not yet sufficient to plan. A normalized wire-v4 Candidate is acquired once and
-retained in the same task.
-An explicit unsupported model response is terminal during candidate acquisition,
-as it is during full-plan parsing; it does not trigger schema repair or a second
-semantic call. Existing recovery for actual malformed candidates remains bounded.
-
-Exact choices and grounded textual answers append scoped answers through the
-canonical reducer. Questions, answer identity and replay belong to preparation;
-Registry and scientific owners retain source validation, resource qualification,
-method legality and original declaration grounding. Typed requirements distinguish
-missing information from invalid graphs before an executable plan exists.
-
-Replay uses the selected candidate's data references, exact source identities and
-owner-declared dependencies. A source declaration follows registered dataset
-lineage, not every input on which an output depends. Source-bound changes invalidate
-affected component answers while preserving independent ones and immutable history.
-Offered accepted context is not a declaration of every visible dataset.
-
-Explicit `resume_task_id` revalidates a captured task in a new Interaction. It checks
-consumed file bytes, selected resources and accepted context; qualified direct
-source pins are checked against their recorded bytes. Changed consumed authority
-returns INVALID. Restoring exact bytes permits a new explicit recheck. Missing external-input
-Requirements can recapture explicitly supplied offers. Resume never acquires another
-candidate or executes science, even when preparation becomes READY. It cannot
-retry a task already submitted through SessionTurn. Recheck the identities
-of consumed inputs when resuming the task.
-
-An explicit resume captures newly available configured/shared references through
-the existing resource discovery owner. It preserves prior definitions and selected
-identities; replacing a captured definition produces INVALID under the same task.
-Qualified model catalogs use the same explicit recapture: an omitted model may
-be added later, while prior deterministic selections and explicit model identities
-remain pinned. A rejected changed definition stays historical evidence and cannot
-poison a later restoration of the exact catalog. Model completion is scoped to
-the selected EpiZoo operation through its existing resource owner.
-Saved rows do not reopen the current resource library during historical decoding.
-Unchanged numeric declarations retain their original utterance through resume.
-Independently missing members of the same kwargs object can be answered separately.
-An exact member token binds only that member; grounded text binds the members
-actually supplied, leaving other requirements unresolved.
-
-Direct source pins are checked before READY and again after output selection,
-before reservation. A changed source cannot be substituted by answering a pending
-parameter. These pins include consumed secondary and nested multi-lane input files;
-unconsumed offers and auto-bound model/reference closures retain their existing
-owners. A file disappearing during candidate acquisition produces an ordinary
-preparation integrity failure. Its attempted path is retained without a hash; restoring
-the file later cannot supply an original byte identity or authorize that candidate.
-Interrupted preparation uses the existing explicit recovery interface.
-Recovery before reservation may close the interrupted response, after which explicit
-task resume can recheck READY without execution. An already reserved scientific
-turn stays under the Run owner and cannot be retried through preparation resume.
-
-Competing answers are checked at the existing Session write boundary. A captured
-losing answer receives a saved conflict response; historical validation checks its
-exact captured question without requiring it still to be the newest question.
-READY does not erase a later output-selection or execution-admission failure;
-the status retains that error and states that scientific execution has not started.
-If first acceptance rejects source drift after native execution, its saved failure
-response is reused exactly. Response preparation does not regenerate or overwrite
-that durable rejection, and retrying presentation leaves scientific results unchanged.
-
-Strict compilation and preflight still precede atomic scientific reservation.
-Accepted parameter evidence follows the same task ancestry and active answer
-ledger. Repeated consumers retain their own declared values; planned and actual
-values are checked exactly, including numeric types, without reopening science.
-Native Functions remains direct and zero-provider. Genuine native-failure/ASW
-parameter continuation and result-scoped edits retain their existing owners.
-Historical pending records remain readable; retired source/resource/species answer
-routes grant no new execution authority.
-
-## Values and scope
-
-Structured file/result selections and parameter entries are authoritative. A
-model duplicate cannot override them or force their values through text grounding.
-Explicit text declarations retain exact evidence spans. A unique numeric token,
-quoted string, canonical choice or supported JSON value inside a unique verbatim
-association quote can correct a mismatching model candidate. Multiple numeric
-values in that quote require clarification; narrowing the association quote is
-part of interpretation. Values are never clipped or replaced by defaults.
-
-Boolean declarations support explicit true/false, yes/no, 是/否 and 开启/关闭.
-Structured native kwargs keep independent member evidence. Number words and
-arbitrary prose descriptions of lists/objects are not a general parsing language;
-when exact mechanical recovery is unavailable, a local input question is used.
-Semantic synonyms for scientific methods and categorical descriptions still rely
-on interpretation. This is bounded value binding, not universal language accuracy.
-
-A qualitative request such as finer clustering has no invented numeric value.
-The Interpreter preserves the execution objective and requests only the relevant
-Registry argument or native kwarg member. The input control shows available native
-default information and uniquely relevant recorded prior settings. Defaults and
-prior settings are descriptive; they do not preauthorize a new value. A genuinely
-omitted optional parameter follows the existing scientific owner default without
-a question. An ASW scan requires selection of that policy. See the
-[native analysis guide](native-scatac-analysis.md).
-
-Function, dataset port/source and captured plan step identify consumers. The same
-argument name does not authorize transfer across datasets or native functions.
-Accepted parameter reuse carries the selected result's recorded function identity.
-A parameter with several matching operations produces a step-scoped requirement.
-Selecting a step reanalyzes the same semantic candidate and original objective.
-
-FASTQ, BAM and fragment objectives can include explicit downstream scientific
-values, such as MACS3 effective genome size or native clustering kwargs. Raw
-intake retains them through the same Registry parameter and exact-text binding
-owners. It does not restrict them to the import tool. Source composition still
-protects dataset paths and output locations; a parameter alone selects no tool,
-supplies no derived dataset and grants no execution authority. The compiled plan
-must consume each accepted declaration at its actual registered operation.
-
-## Local continuation
-
-Canonical Interaction preparation contains the original task, immutable candidate
-reference, predecessor and exact scoped answers. Requirements identify the selected
-step, Registry port, argument and optional native member. The older prerequisite
-record remains live only for actual native-failure parameter continuation.
-Good declarations, including sibling kwargs, stay admitted. The source metadata,
-accepted result references, requested outputs and original utterance remain owned
-by the existing continuation chain. Partial answers update only pending fields.
-
-Parameter entries and file/step choices use the existing typed submissions.
-They may have an empty utterance; no synthesized sentence or extra Interpreter
-call represents the click. Ordinary planning happens once when still needed.
-Selection of an operation in the captured candidate requires no second Planner call.
-Clarifications reserve no scientific SessionTurn or Run. Preparation failures
-remain distinct from failed native execution.
-
-Captured annotation species and UMAP choices retain their annotation meaning
-when the original objective starts from FASTQ, BAM or fragments. The enclosing
-raw prerequisite does not turn an annotation choice into a reference-resource
-selection. Exact offered membership and the pending question identity still bind
-the click; the ordinary continuation preserves the original raw sources.
-
-Native reference choices accumulate by their registered component ports in the
-same pending task. Selecting a genome retains an earlier independent gene
-annotation choice; selecting a different provider for the same port replaces
-that component. The canonical answers pin consumer-scoped selections separately from the
-source declaration receipt. A reference choice does not declare the source assembly. Conflicting
-components and unassociated FASTA/FAI inputs still require correction.
-
-When annotation or reference preparation asks a question after a wire-v4 candidate
-is parsed, the canonical preparation record retains that candidate once. Exact
-UI answers append typed deltas and reanalyze it through the shared compiler and
-scientific owners without another model planning call. An unrelated addition to
-the offered resource catalog does not itself require semantic regeneration. Final
-selected resource identity and input-integrity checks remain authoritative.
-Historical `native_semantic_candidate`, `native_resource_plan` and accepted plan
-records remain readable; those fields are not written for new pending candidates.
-
-An empty-body exact button answer carries its identity in the structured choice.
-A later textual answer captures its own real utterance while retaining the same
-pending objective and files. New captures record this boundary's version so old
-questions and historical failures keep their original captured meaning. Capturing
-a prerequisite offers context to interpretation; it does not turn an unrelated
-new request into an answer or relax ordinary nonempty request validation.
-
-The v4 response schema describes the shape of a source. Resolve its target
-on the selected callable and its output on the actual producer. An ambiguous
-output needs an explicit port. Conditional outputs depend on the selected
-function and settings. Collection members become available on publication.
-
-Files retain captured resource IDs, hashes and source order. Role selection binds
-actual offered files to Registry ports. Resource component selection and accepted
-Revision/prior-output validation retain their existing owners. Names, extensions,
-dimensions and model guesses establish neither biological metadata nor scientific
-correspondence. Missing identities fail without silent source substitution.
+A task records which operations were submitted, their outcomes and result
+handles. Inspect the Run for actual arguments, errors, verified outputs and
+checkpoints. Inspect the Interaction for what the researcher saw, including
+old questions and the evidence behind each answer. Historical display records
+can predate direct task storage. Reading them does not create a task.
 
 ## History and Native Functions
 
-Saved pre-consolidation rejection/parameter/species records have isolated readers;
-new questions use scoped parameter slots. Selected step declarations preserve their
-original text spans and gain a step identity only through the captured plan choice.
-Historical displayed prose and accepted scientific outputs are not rewritten.
+Historical scientific records and displays remain readable. The current
+task stores the operation settings and missing arguments. An accepted
+execution keeps the actual submitted arguments and verified outputs.
+An explicit response retry uses saved evidence and leaves execution alone.
 
-Native Functions remains a fully structured zero-provider interface. It does not
-enter this conversational binding flow. Executor, native process ownership,
-RunStore, NativePublication, SessionTurn, Revision and downloads remain shared.
-Stage 2 result editing continues from the exact selected Revision and accepted DAG.
+Native Functions supplies a structured operation without a provider call.
+It shares call resolution, submission, execution, recording and downloads.
+The package owns parameter validity. The Session keeps a separate task ID for
+this call so conversational focus does not change.
 
 See the [implementation and acceptance report](../../../agent-data/acceptance/general-scientific-binding-2026-11-11/REPORT.md)
 for representative tests, real Firefox/official-provider execution, startup failures,
@@ -380,7 +217,7 @@ If ASW cannot recommend a required epiScanpy kmeans/hc count, its scientific Run
 remains failed with retained diagnostics. The Interaction captures the same scoped
 `kwargs.num_clusters` question used for missing native defaults. Admitted intent
 and failed Run/SessionTurn identities remain immutable. A structured numeric answer
-uses the exact prepared task and accepted input references, with a new Run and
+uses the recorded operation and accepted input references, with a new Run and
 direct native count binding; no provider chooses the value or repeats planning.
 
 Selected effective parameters are ordinary accepted result values. Result edits
@@ -392,11 +229,12 @@ separates real native science, scripted planning, focused tests and limitations.
 
 ## Interpreter context and ordinary clarification
 
-The Interpreter receives a Registry-derived intent inventory: every capability,
-its purpose/input roles and every native function name. Full kwarg metadata expands
-for explicit tool, package, function or parameter references and captured pending
-questions. This projection does not route execution or change the Planner's full
-Registry contracts, native defaults, compiler checks or package neutrality.
+The interpreter receives concise descriptions from the Registry alongside
+the conversation, current task, available objects, results and resources.
+Selected definitions and requested details support the next decision.
+Structured settings identify their target step, function and argument.
+The application applies the supplied value directly. A literal quoted in a
+new decision is grounded against that turn before waiting on dependencies.
 
 The current response schema specializes the existing proposal grammar to captured
 source, result, candidate, resource and question offers. Parameter clarification
@@ -407,27 +245,23 @@ source bytes, question scope/version, grounding and accepted authority.
 
 An unspecified operation can remain `clarify/ambiguous_subject` without creating a
 Task. Recent ordinary clarification utterances and actual saved questions are read
-through the existing immutable previous-turn link; they are conversation context,
-not scientific evidence, source selection or an accepted-result predecessor.
+through the existing immutable previous-turn link. Each scientific operation
+requires its own explicit source selections.
 Failed interpretation retains the user's utterance without granting accepted
-intent. A precise follow-up enters the existing canonical preparation lifecycle;
-an unrelated objective receives its own task and explicit source bindings.
+intent. A precise follow-up can update the current operation. An unrelated
+objective receives its own task and explicit source bindings.
 Terminal invalid interpretation is saved truthfully without a model retry. Its
 structured error remains visible without a language-specific fallback. Saved
 historical displays stay exact.
-Native Functions and result-scoped structured edits retain their direct paths.
+Native Functions and structured result edits can create operations without a model call.
 
 
-## SPP-1F source, options and conversational delivery
+## Sources, options and conversational delivery
 
-Canonical declaration continuation resolves an omitted source through the actual
-Registry consumer's existing role/member binding. Explicit sources, source bytes,
-accepted outputs, consumer ports and question versions remain exact. An attachment
-catalog alone grants no source selection, and multiple eligible sources remain
-ambiguous. A later explicit first selection may use a newly supplied source through
-the existing immutable-prefix and authorized-append source owner; the initial
-unselected offers do not exclude it. Textual offered-field answers and exact UI selections append the same
-captured requirement identity; neither reacquires the semantic candidate.
+The operation argument identifies the selected object. Keep source bytes,
+accepted outputs, consumer ports and question versions exact. An attachment
+catalog alone grants no selection. When the user uploads a file in response to
+an operand question, bind its registration to the requested argument.
 
 The common question contract offers shallow, private-name-filtered source fields
 from the selected consumer's source and registered axis. Existing production
@@ -472,8 +306,8 @@ source can legitimately select its reference without a preexisting coordinate
 assembly. When a selected data dependency actually descends from Chromap mapping,
 the exact planned FASTA input and its qualified FAI association can establish the
 downstream assembly. This is recorded as planned reference provenance, not a
-completed mapping or a rewritten FASTQ declaration. Saved binding replay reads
-recorded identities rather than requalifying current source files.
+completed mapping or a rewritten FASTQ declaration. Saved executions retain
+the reference identities and provenance used during that invocation.
 
 Ordinary conversational scientific completion uses the existing grounded response
 and review owners, including when the Interpreter returned an empty delivery list

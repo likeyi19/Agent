@@ -108,10 +108,10 @@ def summarize(sessions, session_id, turn_id, outcome, *, model=None):
     if outcome.kind == 'answer':
         # The common owner has already attempted generation; never recurse.
         return dialogue.status_outcome(outcome, outcome.error.code) if outcome.error is not None else outcome
+    if interaction and (interaction.submission or {}).get('rerun_revision_id') and outcome.status != 'failed':
+        return outcome
     if outcome.kind == 'navigate':
         return replace(outcome, text='')
-    if outcome.kind == 'execute' and outcome.status in {'activated', 'stale'}:
-        return dialogue.completion(sessions, session_id, turn_id, outcome, model=model)
     if outcome.kind == 'execute' and outcome.status == 'failed' and outcome.error is None:
         turn = next((t for t in state.turns if t.turn_id == turn_id), None)
         if turn is not None and turn.run_id is not None:
@@ -120,6 +120,8 @@ def summarize(sessions, session_id, turn_id, outcome, *, model=None):
                 from .interactive_schemas import ClientError
                 from agent.orchestration.error_policy import public_error_message
                 outcome = replace(outcome, error=ClientError(run.errors[0].code, public_error_message(run.errors[0])))
+    if any(t.turn_id == turn_id and t.outputs for t in state.turns):
+        return dialogue.completion(sessions, session_id, turn_id, outcome, model=model)
     if interaction is not None and outcome.kind == 'clarify' and outcome.clarification is not None:
         from agent.locales import resolve_locale
         from .preparation_state import current_requirement, observation, question_text
@@ -142,25 +144,7 @@ def summarize(sessions, session_id, turn_id, outcome, *, model=None):
                 return replace(outcome, text='\n'.join(lines), language=locale)
             question = replace(outcome, text=question_text(current, locale), language=locale,
                                clarification=replace(outcome.clarification, choices=(current['argument'],)))
-            applicability = current.get('applicability', {})
-            if applicability.get('starting_population') and any(applicability['cell_names'].values()) and model is not None:
-                explanation = dialogue.explain_outcome(sessions, session_id, interaction, question, model)
-                if explanation.error is None and explanation.text:
-                    return explanation
             return question
-    if interaction is not None and outcome.error is not None:
-        result = (interaction.admitted or {}).get('preparation_result', {})
-        if result.get('status') == 'INVALID' and not result.get('requirements'):
-            from agent.locales import message, resolve_locale
-            locale = resolve_locale(conversation_language(state.interactions, through_turn=turn_id))
-            code = outcome.error.code
-            key = {'EXPLICIT_INPUT_CONFLICT': 'error.multiInputSourceMismatch',
-                   'ACCEPTED_SOURCE_REQUIRED': 'error.noAcceptedSource',
-                   'PRIOR_OUTPUT_INVALID': 'error.savedEvidence'}.get(code)
-            if key is None and any('fields' in row and 'message' not in row for row in result['diagnostics']):
-                key = 'error.planFailed'
-            if key:
-                return replace(outcome, text=message(locale, key), language=locale)
     if interaction is not None and (interaction.submission or {}).get('resume_task_id'):
         return replace(outcome, text='')
     if interaction is not None and any((interaction.submission or {}).get(k) for k in (

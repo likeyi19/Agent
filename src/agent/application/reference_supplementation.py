@@ -5,13 +5,11 @@ record its immutable publication and deployment review; they are not Run authori
 """
 from dataclasses import asdict
 from pathlib import Path
-import hashlib
 import os
 import tempfile
 
 from agent.schemas.orchestration import _serialize
 from .session_state import digest, SessionConflictError
-from .input_sets import ScientificInputSet
 from .turn_decisions import IntentError
 
 
@@ -108,13 +106,10 @@ def validate_record(record):
         validate_review(q['review'], q['files'])
 
 
-def input_set(record):
+def choice(record):
     if isinstance(record, dict):
-        return ScientificInputSet('library-' + record['id'], record['label'], dict(library_genome=record), h5ad_companion=True)
-    identity = (record.reference_qualification or {}).get('genome_resource_id', record.resource_id)
-    return ScientificInputSet(identity if identity.startswith('library-') else 'reference-' + identity[6:46], record.label,
-        dict(reference_manifest_path=record.source_path, reference_manifest_sha256=record.source_sha256),
-        h5ad_companion=True)
+        return dict(handle=record['id'], label=record['label'])
+    return dict(handle='source.' + record.resource_id, label=record.label)
 
 
 def _records(resources, session_id):
@@ -184,7 +179,7 @@ def pending(service, session_id, expected_generation=None, origin_turn_id=None):
     state = service._load(session_id)
     if not state.interactions:
         _fail('First request the scientific analysis that needs this reference.')
-    from .preparation_state import intake_task, observation, capture_intake
+    from .preparation_state import observation
     last = state.interactions[-1]
     from .preparation_state import current_requirement
     requirement = current_requirement(observation(last))
@@ -193,25 +188,7 @@ def pending(service, session_id, expected_generation=None, origin_turn_id=None):
         if expected_generation not in (None, state.generation) or origin_turn_id not in (None, last.turn_id):
             _fail('The reference request changed.')
         return state, last, _serialize(upload)
-    captured = capture_intake(state.interactions, state.generation, state.active_revision_id, {})
-    last = (None if captured is None else next(i for i in state.interactions
-            if i.turn_id == captured['binding_turn_id']))
-    if last is not None and intake_task(state.interactions, last.preparation) == 'resources':
-        origin_id = last.preparation['task_origin']
-        active = ((observation(last) or {}).get('status') == 'NEEDS_INPUT'
-                  and last.preparation['candidate_origin'] is None)
-    else:
-        active, origin_id = False, None
-    if (not active or last.base_generation != state.generation
-            or last.base_revision_id != state.active_revision_id
-            or expected_generation is not None and state.generation != expected_generation
-            or origin_turn_id is not None and origin_id != origin_turn_id):
-        _fail('The pending reference request changed. Reopen the current scientific request.')
-    origin = next(i for i in state.interactions if i.turn_id == origin_id)
-    required = _serialize(origin.admitted.get('reference_requirement'))
-    if required is None:
-        _fail('The current request is not awaiting a genome reference.')
-    return state, origin, required
+    _fail('The current task is not awaiting a genome reference.')
 
 
 def public_pending(service, session_id):
@@ -223,7 +200,7 @@ def public_pending(service, session_id):
         return dict(expected_generation=state.generation, origin_turn_id=origin.turn_id, **required)
     return dict(expected_generation=state.generation, origin_turn_id=origin.turn_id,
         species=required['species']['scientific_name'], assembly=required['assembly'],
-        choices=[dict(handle='resource.' + input_set(r).input_set_id, label=input_set(r).label)
+        choices=[choice(r)
                  for r in choices(service.resources, session_id, required, origin_turn_id=origin.turn_id)])
 
 
@@ -245,7 +222,7 @@ def _write_bed(path, names):
 def qualify(service, uploads, session_id, *, resource_id, expected_generation, origin_turn_id, taxonomy_id=None):
     """Explicit supplementary FASTA, bound to the captured task, never new science intent."""
     from agent.tools.data import regulatory_feature_reference as owner
-    from agent.tools.data import scatac_reference, chromap_reference_index, go_resources
+    from agent.tools.data import scatac_reference, go_resources
     from agent.tools.data.authority_context import VerificationContext
     state, origin, required = pending(service, session_id, expected_generation, origin_turn_id)
     resources = service.resources
@@ -347,6 +324,8 @@ def qualify(service, uploads, session_id, *, resource_id, expected_generation, o
             value = {**required['selections'], required['selection_key']: value}
         binding = dict(tool=operand['tool_name'], step_id=operand['step_id'],
                        argument=operand['argument'], value=value)
+        if operand.get('native_function'):
+            binding['native_function'] = operand['native_function']
         return dict(resource_id=entry['id'], qualification='qualified', sharing_scope='shared', binding=binding)
     binding = resources._submission_binding(origin.submission)
     resources.validate_binding(binding)
@@ -371,7 +350,7 @@ def qualify(service, uploads, session_id, *, resource_id, expected_generation, o
             raise
     else:
         check_record(resources, existing)
-        return dict(choice=input_set(existing).choice(), resource_id=existing.resource_id,
+        return dict(choice=choice(existing), resource_id=existing.resource_id,
                     qualification='qualified', sharing_scope='private_task')
     root = resources._workspace._ensure_directory(uploads.root / 'qualified_references')
     # One immutable publication per explicit source/task identity. Lock publication
@@ -419,7 +398,7 @@ def qualify(service, uploads, session_id, *, resource_id, expected_generation, o
                 ordered_feature_sha256=reference.features.ordered_feature_sha256, files=files,
                 session_id=session_id, origin_turn_id=origin.turn_id, source_record_sha256=source.record_sha256,
                 scope='session', review=None))
-        return dict(choice=input_set(record).choice(), resource_id=record.resource_id,
+        return dict(choice=choice(record), resource_id=record.resource_id,
                     qualification='qualified', sharing_scope='private_task')
     finally:
         os.close(lease)
@@ -432,7 +411,7 @@ def pending_choices(public, interaction, state, resources):
     origin = next(i for i in state.interactions if i.turn_id == ref['origin_turn_id'])
     required = origin.admitted.get('reference_requirement')
     if required is not None:
-        public['choices'] = [dict(handle='resource.' + input_set(r).input_set_id, label=input_set(r).label)
+        public['choices'] = [choice(r)
             for r in choices(resources, state.session_id, required, origin_turn_id=origin.turn_id)]
         public['reference_requirement'] = _serialize(required)
 
@@ -453,7 +432,7 @@ def select(resources, session_id, origin, handle):
     if resources is None:
         raise IntentError('invalid_prerequisite')
     matches = [r for r in choices(resources, session_id, origin.admitted['reference_requirement'],
-                origin_turn_id=origin.turn_id) if 'resource.' + input_set(r).input_set_id == handle]
+                origin_turn_id=origin.turn_id) if choice(r)['handle'] == handle]
     if len(matches) != 1:
         raise IntentError('invalid_prerequisite')
     record = matches[0]

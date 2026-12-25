@@ -23,7 +23,7 @@ from .session_state import canonical, digest
 from .workspace import ManagedWorkspace, ApplicationWorkspaceError
 
 
-_GROUP_COMPOSITION = 'scientific-role-selection.v1'
+_GROUP_COMPOSITION = 'scientific-files.v1'
 def source_ports(registry=None):
     """Explicit source admission from the registered consumer owners."""
     if registry is None:
@@ -35,7 +35,8 @@ def source_ports(registry=None):
 _FORMAT = 'agent.local-resource.v1'
 _ID = re.compile(r'local-[0-9a-f]{64}')
 _SHA = re.compile(r'[0-9a-f]{64}')
-_INPUT_TYPES = ('attachment', 'h5ad', 'external_fragments', 'bam', 'fastq', 'groups', 'fasta', 'regulatory_reference', 'genome_reference', 'scientific_reference')
+FILE_TYPES = ('attachment', 'h5ad', 'external_fragments', 'bam', 'fastq', 'groups', 'fasta')
+_INPUT_TYPES = (*FILE_TYPES, 'regulatory_reference', 'genome_reference', 'scientific_reference')
 _OPERATION_TYPES = {
     'run_snapatac2': 'attachment',
     'inspect_scATAC': 'h5ad',
@@ -282,7 +283,6 @@ class RegisteredInputGroup:
 
     members: object
     execution_inputs: object
-    roles: object = ()
     composition: str = _GROUP_COMPOSITION
     resource_choice: object = None
     attachment_candidates: bool = False
@@ -296,27 +296,25 @@ class RegisteredInputGroup:
                 raise ValueError('Invalid source selection.')
             members = []
             for member in self.members:
-                if (not isinstance(member, Mapping) or set(member) - {'source_sha256'} != {
+                if (not isinstance(member, Mapping) or set(member) - {'source_sha256', 'fastq_attribution', 'source_index'} != {
                         'resource_id', 'record_sha256', 'source_path', 'input_type', 'label'}):
                     raise ValueError('Invalid selected record.')
                 _identifier(member['resource_id'])
                 if type(member['record_sha256']) is not str or _SHA.fullmatch(member['record_sha256']) is None:
                     raise ValueError('Invalid record identity.')
-                if member['input_type'] not in (('h5ad', 'groups', 'attachment')
-                        if self.attachment_candidates else ('h5ad', 'groups')):
+                if member['input_type'] not in FILE_TYPES:
                     raise ValueError('Unsupported selected source kind.')
                 if 'source_sha256' in member and (type(member['source_sha256']) is not str
                         or _SHA.fullmatch(member['source_sha256']) is None):
                     raise ValueError('Invalid selected source hash.')
+                if 'fastq_attribution' in member:
+                    _fastq_member(member['fastq_attribution'])
                 _source_text(member['source_path'])
                 _text(member['label'], None, 'LOCAL_RESOURCE_RECORD_INVALID', display=True)
                 members.append(dict(member))
-            if (len({m['resource_id'] for m in members}) != len(members)
-                    or len({m['source_path'] for m in members}) != len(members)):
+            if len({m['resource_id'] for m in members}) != len(members):
                 raise ValueError('Repeated source selection.')
-            roles = _group_roles(self.roles, len(members))
             object.__setattr__(self, 'members', tuple(freeze_json_mapping(m, 'member') for m in members))
-            object.__setattr__(self, 'roles', tuple(freeze_json_mapping(r, 'role') for r in roles))
             object.__setattr__(self, 'execution_inputs', freeze_json_mapping(
                 _input_mapping(self.execution_inputs), 'execution_inputs'))
             object.__setattr__(self, 'resource_choice', _resource_choice(self.resource_choice))
@@ -324,65 +322,22 @@ class RegisteredInputGroup:
             raise _fail('LOCAL_RESOURCE_BINDING_INVALID') from exc
 
     def attribution(self):
-        result = dict(composition=self.composition, members=_serialize(self.members), roles=_serialize(self.roles))
+        result = dict(composition=self.composition, members=_serialize(self.members))
         if self.attachment_candidates:
             result['attachment_candidates'] = True
         if self.resource_choice is not None:
             result['resource_choice'] = _serialize(self.resource_choice)
         return result
 
-    def execution_attribution(self):
-        """Project selected upload roles, keeping candidate capture separate.
-
-        None explicitly means no uploaded dataset is selected. Complete selected
-        groups retain the existing strict consumption checks, including groups
-        without the attachment-candidate designation.
-        """
-        return self.attribution() if self.roles else None
+    def member(self, handle):
+        for member in self.members:
+            if file_handle(member) == handle:
+                return member
+        raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
 
 
-def _group_roles(values, member_count, registry=None):
-    if not isinstance(values, (tuple, list)):
-        raise ValueError('Invalid roles.')
-    # Persisted groups carry data only. Check consumer eligibility against
-    # the active Registry when binding the group or projecting its fields.
-    sources = {f'source.{i}' for i in range(member_count)}
-    roles = []
-    for role in values:
-        if (not isinstance(role, Mapping) or set(role) != {'tool', 'port', 'source'}
-                or any(type(v) is not str or not v.strip() for v in role.values())
-                or role['source'] not in sources
-                or registry is not None and (not registry.contains(role['tool'])
-                    or role['port'] not in registry.get(role['tool']).source_input_types)):
-            raise ValueError('Unsupported source role.')
-        roles.append(dict(role))
-    if len({(r['tool'], r['port'], r['source']) for r in roles}) != len(roles):
-        raise ValueError('Duplicate or conflicting roles.')
-    return roles
-
-
-def _group_port(registry, tool_name, port_name):
-    """One reviewed source port, including atomic path/digest bundles."""
-    if not registry.contains(tool_name) or port_name not in registry.get(tool_name).source_input_types:
-        raise _fail('MULTI_INPUT_ROLE_INVALID')
-    spec = registry.get(tool_name)
-    port = spec.input_ports[port_name]
-    if len(port.members) not in (1, 2):
-        raise _fail('MULTI_INPUT_ROLE_INVALID')
-    member = port.members[0]
-    sources = [s for s in port.request_sources if tuple(m.name for m in s.members) == tuple(m.name for m in port.members)]
-    if len(port.members) == 2 and tuple(m.name for m in port.members) not in (('path','sha256'),('dataset','sha256')):
-        raise _fail('MULTI_INPUT_ROLE_INVALID')
-    if len(sources) != 1:
-        sources = [s for s in sources if (s.selector == port.primary_selector if port.primary_selector
-                   else all(m.input_name == field.field_name for m, field in zip(s.members, port.members)))]
-    if len(sources) != 1:
-        raise _fail('MULTI_INPUT_ROLE_INVALID')
-    source, = sources
-    argument = spec.required_arguments.get(member.field_name) or spec.optional_arguments[member.field_name]
-    if argument.planning is None or not argument.planning.accepted_artifact_kinds:
-        raise _fail('MULTI_INPUT_ROLE_INVALID')
-    return port, source, argument
+def file_handle(member):
+    return 'source.' + member['resource_id']
 
 
 def source_view(interaction):
@@ -394,17 +349,11 @@ def source_view(interaction):
 
 
 def available_input_view(interaction, *, allow_empty=False):
-    """View captured Session file candidates through existing explicit role binding.
+    """Return the current file selection.
 
-    Callers activate this view only for role selection, never for ordinary
-    answers or execution from accepted result context. It grants no authority.
     """
     from dataclasses import replace
     submission = _serialize(interaction.submission or {})
-    admitted = getattr(interaction, 'admitted', None) or {}
-    if 'input_files' in admitted:
-        group = RegisteredInputGroup(admitted['registered_input']['members'], {}, attachment_candidates=True)
-        return replace(interaction, submission=dict(submission, execution_inputs={}, registered_input=group.attribution()))
     # New interactions capture one offered membership before interpretation.
     # Its replay is checked against received inputs and exact prior pointers by
     # the Session owner. Consumers never independently renumber those handles.
@@ -445,33 +394,25 @@ def available_input_view(interaction, *, allow_empty=False):
 def group_member(record):
     return dict(resource_id=record.resource_id, record_sha256=record.record_sha256,
                 source_path=record.source_path, source_sha256=record.source_sha256,
-                input_type=record.input_type, label=record.label)
+                input_type=record.input_type, label=record.label,
+                **({'fastq_attribution': record.fastq_member} if record.fastq_member else {}),
+                **({'source_index': record.source_index} if record.source_index else {}))
+
+
+def file_description(member):
+    row = dict(source=file_handle(member), label=member['label'], input_type=member['input_type'])
+    if 'fastq_attribution' in member:
+        row['fastq_attribution'] = _serialize(member['fastq_attribution'])
+    if 'source_index' in member:
+        row['has_source_index'] = True
+        if member['input_type'] == 'fasta':
+            row['components'] = ['reference', 'chrom_sizes']
+    return row
 
 
 def group_sources(binding, selected=None):
-    return [dict(source=f'source.{i}', position=i + 1, label=m['label'], input_type=m['input_type'])
+    return [dict(file_description(m), position=i + 1)
             for i, m in enumerate(binding.members) if selected is None or m['resource_id'] in selected]
-
-
-def group_choices(binding, registry):
-    """Safe conditional Interpreter projection from captured ordered membership."""
-    if type(binding) is not RegisteredInputGroup:
-        raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
-    roles = []
-    for tool, name in source_ports(registry):
-        if tool not in registry.names():
-            continue
-        # A registered H5AD is a cell matrix, not a FASTA/BED sequence source.
-        # Narrow new offers only; persisted associations retain their readers,
-        # and generic attachments still require the selected owner's inspection.
-        if (name in ('sequences','genome') and binding.members
-                and all(m['input_type'] == 'h5ad' for m in binding.members)):
-            continue
-        port, source, argument = _group_port(registry, tool, name)
-        role = source.lineage or argument.planning.provenance_role
-        roles.append(dict(tool=tool, port=name, role=role.value if role is not None else None,
-                          required=port.required, **({} if port.required else dict(description=argument.planning.description))))
-    return dict(sources=group_sources(binding), roles=roles)
 
 
 def source_field_choices(binding, *, slots=None, sources=None, observed=None):
@@ -482,16 +423,14 @@ def source_field_choices(binding, *, slots=None, sources=None, observed=None):
     """
     from agent.tools.analysis.categorical import fields, is_label_table, table_fields
     from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
-    if type(binding) is not RegisteredInputGroup:
-        raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
     rows = []
-    for index, member in enumerate(binding.members):
-        if sources is not None and f'source.{index}' not in sources:
+    for member in binding.members if isinstance(binding, RegisteredInputGroup) else binding:
+        if sources is not None and file_handle(member) not in sources:
             continue
         if observed is not None and member['resource_id'] in observed:
-            rows.append(dict(observed[member['resource_id']], source=f'source.{index}'))
+            rows.append(dict(observed[member['resource_id']], source=file_handle(member)))
             continue
-        row = dict(source=f'source.{index}', resource_id=member['resource_id'],
+        row = dict(file_description(member), resource_id=member['resource_id'],
                    source_sha256=member.get('source_sha256'), fields=[], complete=False)
         if member['input_type'] == 'h5ad' and row['source_sha256'] is not None:
             try:
@@ -537,66 +476,11 @@ def source_field_choices(binding, *, slots=None, sources=None, observed=None):
     return rows
 
 
-def source_field_inputs(registry, binding, roles, choices):
-    """Resolve captured field names by exact Registry source role without I/O."""
-    from .turn_decisions import InputRole
-    from .dialogue_evidence import _unsafe_fact_field, _unsafe_fact_value
-    if type(binding) is not RegisteredInputGroup:
-        raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
-    try:
-        selected = _group_roles([dict(tool=r.tool, port=r.port, source=r.source)
-                                if isinstance(r, InputRole) else r for r in roles], len(binding.members), registry)
-        if not isinstance(choices, (tuple, list)) or len(choices) > len(binding.members):
-            raise ValueError('Invalid captured observation offers.')
-        by_source = {}
-        for row in choices:
-            if (not isinstance(row, Mapping) or set(row) - {'axes', 'representations', 'has_tfidf_slot'} != {
-                    'source', 'resource_id', 'source_sha256', 'fields', 'complete'}
-                    or row['source'] not in {f'source.{i}' for i in range(len(binding.members))}
-                    or row['source'] in by_source):
-                raise ValueError('Invalid captured observation offer.')
-            member = binding.members[int(row['source'].split('.')[1])]
-            if (row['resource_id'] != member['resource_id']
-                    or row['source_sha256'] != member.get('source_sha256')):
-                raise ValueError('Observation offers do not match the captured source.')
-            if 'representations' in row or 'has_tfidf_slot' in row:
-                from agent.tools.analysis.integration_evaluation import KEYS
-                if (type(row.get('has_tfidf_slot')) is not bool or not isinstance(row.get('representations'), Mapping)
-                        or any(KEYS.get(k) != v for k, v in row['representations'].items())):
-                    raise ValueError('Invalid captured representation offers.')
-            by_source[row['source']] = row
-            axes = row.get('axes', {})
-            if set(axes) - {'var', 'uns', 'obsm'}:
-                raise ValueError('Invalid captured metadata axis.')
-            for section in (dict(fields=row['fields'], complete=row['complete']), *axes.values()):
-                if (set(section) != {'fields', 'complete'} or type(section['complete']) is not bool
-                        or not isinstance(section['fields'], (tuple, list))
-                        or len(set(section['fields'])) != len(section['fields'])
-                        or section['fields'] and (member['input_type'] not in ('h5ad', 'attachment')
-                                                  or member.get('source_sha256') is None)
-                        or any(type(name) is not str or not name.strip()
-                            or _unsafe_fact_field(name) or _unsafe_fact_value(name) for name in section['fields'])):
-                    raise ValueError('Invalid captured metadata field offers.')
-        inputs = {}
-        for role in selected:
-            row = by_source.get(role['source'])
-            if row is None:
-                continue
-            spec = registry.get(role['tool'])
-            for name, argument in (*spec.required_arguments.items(), *spec.optional_arguments.items()):
-                if argument.planning is not None and argument.planning.observation_source == role['port']:
-                    axis = argument.planning.observation_axis
-                    inputs[(role['tool'], name)] = tuple(row['fields'] if axis == 'obs' else row.get('axes', {}).get(axis, {}).get('fields', ()))
-        return inputs
-    except (ValueError, TypeError, KeyError, LookupError) as exc:
-        raise _fail('MULTI_INPUT_ROLE_INVALID') from exc
-
-
 def _group_declarations(registry):
     """Existing Registry companion fields; selected dataset paths are excluded."""
     aliases = set()
     for tool, port_name in source_ports(registry):
-        port, _, _ = _group_port(registry, tool, port_name)
+        port = registry.get(tool).input_ports[port_name]
         aliases.update(m.input_name for s in port.request_sources for m in s.members)
         aliases.update(m.field_name for m in port.members)
     declarations = {}
@@ -620,47 +504,6 @@ def _group_declarations(registry):
     return declarations
 
 
-def role_sources(roles, members, registry):
-    """Resolve existing request aliases from explicit roles, never source order.
-
-    Repeated ports have no unique canonical alias. Their exact files must already
-    be named by another explicit role through an alias that this Registry port
-    accepts (for example reference_dataset and query_dataset).
-    """
-    counts = {}
-    for role in roles:
-        key = (role['tool'], role['port'])
-        counts[key] = counts.get(key, 0) + 1
-    values = {}
-    resolved = []
-    for role in roles:
-        port, source, _ = _group_port(registry, role['tool'], role['port'])
-        record = members[int(role['source'].split('.')[1])]
-        if port.minimum_items:
-            resolved.append((role, source))
-        elif counts[(role['tool'], role['port'])] == 1:
-            for member in source.members:
-                value = record['source_sha256'] if member.name == 'sha256' else record['source_path']
-                if member.input_name in values and values[member.input_name] != value:
-                    raise ValueError('Conflicting consumer source aliases.')
-                values[member.input_name] = value
-            resolved.append((role, source))
-    for role in roles:
-        if (counts[(role['tool'], role['port'])] == 1
-                or registry.get(role['tool']).input_ports[role['port']].minimum_items):
-            continue
-        port, _, _ = _group_port(registry, role['tool'], role['port'])
-        record = members[int(role['source'].split('.')[1])]
-        matches = [source for source in port.request_sources
-            if tuple(m.name for m in source.members) == tuple(m.name for m in port.members)
-            and all(values.get(m.input_name) == (record['source_sha256'] if m.name == 'sha256'
-                     else record['source_path']) for m in source.members)]
-        if len(matches) != 1:
-            raise ValueError('Repeated operation needs an exact registered source alias.')
-        resolved.append((role, matches[0]))
-    return resolved
-
-
 def plan_source_path(value, steps, registry, *, retain_counts=False, group_column=None):
     from agent.schemas import StepOutputRef
     from .source_observations import count_preserving_sources, identity_source
@@ -672,93 +515,21 @@ def plan_source_path(value, steps, registry, *, retain_counts=False, group_colum
     return identity_source(value, selected, registry)
 
 
-def group_role_inputs(binding, roles, registry):
-    return resolve_group_roles(binding, roles, registry)[0]
-
-
-def resolve_group_roles(binding, roles, registry):
-    """Resolve supplied handles once to their callable inputs and request selectors."""
-    try:
-        roles = _group_roles(roles, len(binding.members), registry)
-        values = _serialize(binding.execution_inputs)
-        existing = {m.input_name for _, source in role_sources(binding.roles, binding.members, registry)
-                    for m in source.members}
-        companions = {key: value for key, value in values.items() if key not in existing}
-        declarations = _group_declarations(registry) if companions else {}
-        if set(companions) - set(declarations):
-            raise ValueError('Unsupported companion input or substituted dataset path.')
-        for key, value in companions.items():
-            for argument in declarations[key]:
+def group_parameters(binding, registry):
+    """Groups offer objects. Only scientific settings are request inputs."""
+    values = _serialize(binding.execution_inputs)
+    if values:
+        declarations = _group_declarations(registry)
+        for name, value in values.items():
+            for spec in declarations.get(name, ()):
                 try:
-                    argument.validate(key, value)
+                    spec.validate(name, value)
+                    break
                 except (ValueError, TypeError):
                     continue
-                break
             else:
-                raise ValueError('Unsupported companion value.')
-            # Shared names describe a union of possible consumers here. The
-            # selected tool's typed admission and compiled arguments enforce
-            # its own restrictions; an unrelated tool cannot narrow the name.
-        resolved = role_sources(roles, binding.members, registry)
-        for role, source in resolved:
-            spec = registry.get(role['tool'])
-            port = spec.input_ports[role['port']]
-            arguments = dict(spec.required_arguments) | dict(spec.optional_arguments)
-            fields = {m.name: m.field_name for m in port.members}
-            record = binding.members[int(role['source'].split('.')[1])]
-            if record['input_type'] not in spec.source_input_types[port.name] and not (binding.attachment_candidates
-                    and record['input_type'] == 'attachment'):
-                raise ValueError('File type does not match the explicit scientific role.')
-            for member in source.members:
-                key = member.input_name
-                value = record['source_sha256'] if member.name == 'sha256' else record['source_path']
-                if port.minimum_items:
-                    companions.setdefault(key, {})[role['source']] = value
-                    continue
-                if key in companions and companions[key] != value:
-                    raise ValueError('Conflicting consumer source aliases.')
-                arguments[fields[member.name]].validate(key, value)
-                companions[key] = value
-        return companions, resolved
-    except (ValueError, TypeError, KeyError, LookupError) as exc:
-        raise _fail('MULTI_INPUT_ROLE_INVALID') from exc
-
-
-def validate_group_roles(binding, roles, registry, required_roles, *, complete=False):
-    """Validate a captured partial association without making executable inputs.
-
-    Requirements name reviewed Registry consumers, not inferred workflow steps.
-    The existing complete group binder remains the sole source-path resolver.
-    """
-    from .turn_decisions import InputRole, RoleRequirement
-    try:
-        if type(binding) is not RegisteredInputGroup or type(complete) is not bool:
-            raise ValueError('Invalid captured selection.')
-        if (not isinstance(required_roles, (tuple, list))
-                or not required_roles):
-            raise ValueError('Invalid required scientific role count.')
-        required = []
-        for item in required_roles:
-            value = dict(tool=item.tool, port=item.port) if isinstance(item, RoleRequirement) else item
-            if not isinstance(value, Mapping) or set(value) != {'tool', 'port'}:
-                raise ValueError('Invalid scientific role requirement.')
-            required.append((value['tool'], value['port']))
-        if len(set(required)) != len(required):
-            raise ValueError('Duplicate scientific role requirements.')
-        for tool, port in required:
-            _group_port(registry, tool, port)
-        if not isinstance(roles, (tuple, list)):
-            raise ValueError('Invalid scientific role associations.')
-        values = _group_roles([dict(tool=r.tool, port=r.port, source=r.source)
-                              if isinstance(r, InputRole) else r for r in roles], len(binding.members), registry)
-        if not {(r['tool'], r['port']) for r in values} <= set(required):
-            raise ValueError('Unoffered required scientific role.')
-        role_sources(values, binding.members, registry)
-        if complete and {(r['tool'], r['port']) for r in values} != set(required):
-            raise ValueError('Incomplete scientific source associations.')
-        return tuple(InputRole(**role) for role in values)
-    except (ValueError, TypeError, KeyError, LookupError) as exc:
-        raise _fail('MULTI_INPUT_ROLE_INVALID') from exc
+                raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
+    return values
 
 
 def _members(values):
@@ -1179,7 +950,7 @@ class LocalResourceAdmission:
             for path in paths:
                 record = self._read(path)
                 is_member = type(record) is LocalResourceRecord and record.input_type == 'fastq'
-                if listing == 'choices' and is_member or listing == 'fastq_members' and not is_member:
+                if listing == 'fastq_members' and not is_member:
                     continue
                 sources = (self._collection_records(record.members)
                            if type(record) is LocalResourceCollectionRecord else (record,))
@@ -1268,33 +1039,6 @@ class LocalResourceAdmission:
                 raise error
             raise _fail('FASTQ_COLLECTION_INVALID')
         return groups
-
-    def bind_raw_source(self, registration_key, source, *, session_id, input_type, declaration=None, source_index=None):
-        """Task-local format metadata shares the exact immutable uploaded source."""
-        if (input_type not in ('fastq', 'bam', 'external_fragments', 'fasta') or source.input_type != 'attachment'
-                or source.session_id != session_id or self.load(source.resource_id) != source):
-            raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
-        if source_index is not None and (input_type not in ('external_fragments', 'fasta')
-                or source_index.session_id != session_id or self.load(source_index.resource_id) != source_index):
-            raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
-        self._verify_records([source] + ([] if source_index is None else [source_index]))
-        technical = None
-        if input_type == 'fastq':
-            with Path(source.source_path).open('rb') as stream:
-                compression = 'gzip' if stream.read(2) == b'\x1f\x8b' else 'plain'
-            technical = _fastq_member(dict(declaration, compression=compression))
-        elif declaration is not None:
-            raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
-        admission = LocalResourceAdmission(self._workspace,
-            approved_source_roots=tuple({Path(r.source_path).parent for r in [source] + ([] if source_index is None else [source_index])}), registry=self._registry)
-        return admission.register(registration_key, source.source_path, input_type=input_type, label=source.label,
-            session_id=session_id, fastq_member=technical,
-            **({} if source_index is None else dict(source_index_path=source_index.source_path,
-                expected_source_index_sha256=source_index.source_sha256, expected_source_index_size_bytes=source_index.size_bytes)),
-            expected_source_sha256=source.source_sha256,
-            expected_size_bytes=source.size_bytes, attribution='Task-scoped roles for '
-                + source.resource_id + '; record SHA-256 ' + source.record_sha256)
-
 
     def register_fastq_collection(self, registration_key, member_ids, *, label, attribution):
         """Publish a complete typed library choice in the existing local catalog."""
@@ -1388,7 +1132,6 @@ class LocalResourceAdmission:
                     break
                 else:
                     raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
-                # As in group_role_inputs, shared declaration names are a union.
                 # The compiled selected consumer owns its scientific constraints.
         except ResourceAdmissionError:
             raise
@@ -1584,43 +1327,28 @@ class LocalResourceAdmission:
         if (type(attachment_candidates) is not bool or type(resource_ids) not in (tuple, list)
                 or not resource_ids):
             raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
-        records = [self.load(resource_id) for resource_id in resource_ids]
-        kinds = ('h5ad', 'groups', 'attachment') if attachment_candidates else ('h5ad', 'groups')
-        if any(type(record) is not LocalResourceRecord or record.input_type not in kinds
-               or session_id is not None and record.session_id not in (None, session_id) for record in records):
-            raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
-        members = [group_member(r) for r in records]
+        records = {}
+        for identity in resource_ids:
+            record = self.load(identity)
+            # A collection is an ordered offer of its actual registered files.
+            for item in (self._collection_records(record.members)
+                         if isinstance(record, LocalResourceCollectionRecord) else (record,)):
+                if session_id is not None and item.session_id not in (None, session_id):
+                    raise _fail('LOCAL_RESOURCE_UNAVAILABLE')
+                records[item.resource_id] = item
+        members = [group_member(r) for r in records.values()]
         binding = RegisteredInputGroup(members, _input_mapping(scientific_inputs),
                                        resource_choice=resource_choice, attachment_candidates=attachment_candidates)
-        if group_role_inputs(binding, (), self._group_registry()) != _serialize(binding.execution_inputs):
+        if group_parameters(binding, self._group_registry()) != _serialize(binding.execution_inputs):
             raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
         return binding
-
-    def group_choices(self, binding):
-        return group_choices(binding, self._group_registry())
-
-    def bind_group(self, binding, roles, *, verify_source=False):
-        self.validate_binding(binding, verify_source=False)
-        values = group_role_inputs(binding, roles, self._group_registry())
-        result = RegisteredInputGroup(binding.members, values, roles, resource_choice=binding.resource_choice,
-                                      attachment_candidates=binding.attachment_candidates)
-        selected = {r['source'] for r in result.roles}
-        self.validate_members([member for i, member in enumerate(result.members)
-            if f'source.{i}' in selected], verify_source=verify_source)
-        return result
 
     def validate_binding(self, binding, *, verify_source=True):
         if type(binding) not in (RegisteredInput, RegisteredInputCollection, RegisteredInputGroup) or type(verify_source) is not bool:
             raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
         if type(binding) is RegisteredInputGroup:
-            values = group_role_inputs(binding, binding.roles, self._group_registry())
-            if values != _serialize(binding.execution_inputs):
-                raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
-            selected = {r['source'] for r in binding.roles}
-            self.validate_members([member for i, member in enumerate(binding.members)
-                if not selected or f'source.{i}' in selected],
-                verify_source=verify_source and bool(selected))
-            return values
+            self.validate_members(binding.members, verify_source=False)
+            return group_parameters(binding, self._group_registry())
         if type(binding) is RegisteredInputCollection:
             return self._validate_collection(binding, verify_source=verify_source)
         record = self.load(binding.resource_id)
@@ -1660,10 +1388,10 @@ class LocalResourceAdmission:
         members require current registration and byte checks for this operation.
         """
         records = [self.load(member['resource_id']) for member in members]
-        expected = [dict(resource_id=r.resource_id, record_sha256=r.record_sha256,
-            source_path=r.source_path, input_type=r.input_type, label=r.label,
-            **({'source_sha256': r.source_sha256} if 'source_sha256' in member else {}))
-            for r, member in zip(records, members, strict=True)]
+        expected = []
+        for record, member in zip(records, members, strict=True):
+            facts = group_member(record)
+            expected.append({key: facts[key] for key in member if key in facts})
         if expected != _serialize(members):
             raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
         if verify_source:
@@ -1675,7 +1403,7 @@ class LocalResourceAdmission:
             metadata = submission['registered_input']
             fields = set(metadata) - {'resource_choice'}
             scalar = {'resource_id', 'record_sha256', 'tool_name'}
-            if fields - {'attachment_candidates'} == {'composition', 'members', 'roles'}:
+            if fields - {'attachment_candidates'} == {'composition', 'members'}:
                 binding_type = RegisteredInputGroup
             elif (fields == scalar or
                     (scalar | {'composition'} <= fields
@@ -1702,166 +1430,6 @@ class LocalResourceAdmission:
 
 
 
-
-    def _group_consumers(self, binding, steps):
-        """Complete roles for direct reuse of an already selected source."""
-        registry = self._group_registry()
-        roles = list(binding.roles)
-        explicit_ports = {(role['tool'], role['port']) for role in roles}
-
-        def purpose(tool, name):
-            _, source, argument = _group_port(registry, tool, name)
-            lineage = source.lineage or argument.planning.provenance_role
-            return name, lineage
-
-        selected = {}
-        for role in roles:
-            member = binding.members[int(role['source'].split('.')[1])]
-            selected.setdefault(member['source_path'], set()).add(
-                (purpose(role['tool'], role['port']), role['source']))
-        for step in steps:
-            spec = registry.get(step.tool_name)
-            for name, types in spec.source_input_types.items():
-                if (step.tool_name, name) in explicit_ports:
-                    continue
-                port, _, _ = _group_port(registry, step.tool_name, name)
-                path = step.arguments.get(port.members[0].field_name)
-                if type(path) is not str:
-                    continue
-                matches = [source for role, source in selected.get(path, ())
-                           if role == purpose(step.tool_name, name)]
-                if len(matches) != 1:
-                    continue
-                member = binding.members[int(matches[0].split('.')[1])]
-                if (member['input_type'] not in types and not
-                        (binding.attachment_candidates and member['input_type'] == 'attachment')):
-                    continue
-                role = dict(tool=step.tool_name, port=name, source=matches[0])
-                if role not in roles:
-                    roles.append(role)
-        return self.bind_group(binding, roles) if len(roles) != len(binding.roles) else binding
-
-    def _validate_group_consumption(self, binding, steps, *, resolved=False, plan=None):
-        from agent.orchestration.executor import PlanExecutor
-        from agent.schemas.orchestration import StepOutputRef
-
-        if not binding.roles:
-            raise _fail('MULTI_INPUT_ROLE_INVALID')
-        registry = self._group_registry()
-        by_id = {getattr(s, 'step_id', None): s for s in (plan.steps if plan is not None else steps)}
-
-        def source_path(value):
-            return plan_source_path(value, by_id.values(), registry)
-
-        def role_path(step, port):
-            name = port.members[0].field_name
-            arguments = step.resolved_arguments if resolved else step.arguments
-            if step.tool_name == 'annotate_scATAC_cell_types' and port.name == 'source':
-                planned = by_id.get(step.step_id)
-                if planned is not None and isinstance(value := planned.arguments.get(name), StepOutputRef):
-                    return (plan_source_path(value, by_id.values(), registry, retain_counts=True,
-                                             group_column=arguments.get('group_column')),)
-            if port.minimum_items:
-                return arguments.get(name, ())
-            return (source_path(arguments.get(name)),)
-
-        authorized = {}
-        for role in binding.roles:
-            port, _, _ = _group_port(registry, role['tool'], role['port'])
-            source = binding.members[int(role['source'].split('.')[1])]
-            path = source['source_path']
-            authorized.setdefault((role['tool'], role['port']), set()).add(path)
-            consumers = [s for s in steps if s.tool_name == role['tool'] and path in role_path(s, port)]
-            if not consumers:
-                raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
-            for consumer in consumers:
-                arguments = consumer.resolved_arguments if resolved else consumer.arguments
-                if any(arguments.get(member.field_name) != source['source_sha256'] for member in port.members[1:]):
-                    raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
-        selected_paths = {m['source_path'] for m in binding.members}
-        for step in steps:
-            spec = registry.get(step.tool_name)
-            arguments = step.resolved_arguments if resolved else step.arguments
-            planned = PlanExecutor.recorded_unit(by_id, step)[0] if resolved and plan is not None else None
-            for port in spec.semantic_planning.consumer_ports:
-                values = binding.execution_inputs
-                # Complete paired request resources are explicit captured
-                # choices, even when the same port also supports dependencies.
-                pairs = [s for s in port.request_sources if len(s.members) > 1
-                         and all(m.input_name in values for m in s.members)]
-                if pairs:
-                    fields = {m.name: m.field_name for m in port.members}
-                    if len(pairs) != 1 or any(arguments.get(fields[m.name]) != values[m.input_name]
-                                              for m in pairs[0].members):
-                        raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
-                for member in port.members:
-                    actual = arguments.get(member.field_name)
-                    if port.minimum_items:
-                        original = (planned or step).arguments[member.field_name]
-                        allowed = authorized.get((step.tool_name, port.name), ())
-                        if any(isinstance(v, str) and (v not in allowed or v != path)
-                               for v, path in zip(original, actual, strict=True)):
-                            raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
-                        continue
-                    if type(actual) is str and actual in selected_paths:
-                        inspection = step.tool_name == 'inspect_scATAC' and port.name == 'dataset'
-                        reference = None if planned is None else planned.arguments.get(member.field_name)
-                        inspected_source = (isinstance(reference, StepOutputRef)
-                            and reference.step_id in planned.depends_on and source_path(reference) == actual)
-                        if not inspection and not inspected_source and actual not in authorized.get((step.tool_name, port.name), set()):
-                            raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
-                    elif (not resolved and port.name in registry.get(step.tool_name).source_input_types and member == port.members[0]
-                            and type(actual) is str):
-                        # Unassigned dataset consumers must use explicit semantic
-                        # dependencies, never an unregistered literal companion.
-                        raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
-
-    def validate_group_consumer(self, submission, step, arguments):
-        """Check registration bytes at each actual new source consumption.
-
-        This callback is operation-local execution admission, not scientific
-        validation or durable authority. Historical presentation never calls it.
-        """
-        binding = self._submission_binding(submission)
-        tool_name = step.tool_name
-        if type(binding) is not RegisteredInputGroup:
-            raise _fail('LOCAL_RESOURCE_BINDING_INVALID')
-        members = {}
-        ports = {r['port'] for r in binding.roles if r['tool'] == tool_name}
-        for port_name in ports:
-            port, _, _ = _group_port(self._group_registry(), tool_name, port_name)
-            if port.minimum_items:
-                field = port.members[0].field_name
-                allowed = {m['source_path']: m for r in binding.roles
-                           if r['tool'] == tool_name and r['port'] == port_name
-                           for m in (binding.members[int(r['source'].split('.')[1])],)}
-                for original, actual in zip(step.arguments[field], arguments[field], strict=True):
-                    if isinstance(original, str):
-                        if original not in allowed or original != actual:
-                            raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
-                        member = allowed[original]
-                        members[member['resource_id']] = member
-                continue
-            matches = [binding.members[int(r['source'].split('.')[1])] for r in binding.roles
-                if r['tool'] == tool_name and r['port'] == port_name
-                and arguments.get(port.members[0].field_name) ==
-                    binding.members[int(r['source'].split('.')[1])]['source_path']]
-            if not matches:
-                from agent.schemas import StepOutputRef
-                from agent.schemas.prior_output import PriorOutputRef
-                # The executor has resolved this exact declared reference from
-                # verified upstream/accepted output. This guard checks uploaded
-                # bytes, not a replacement scientific-authority protocol.
-                if isinstance(step.arguments.get(port.members[0].field_name), (StepOutputRef, PriorOutputRef)):
-                    continue
-            if len(matches) != 1:
-                raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
-            member = matches[0]
-            if any(arguments.get(m.field_name) != member['source_sha256'] for m in port.members[1:]):
-                raise _fail('MULTI_INPUT_SOURCE_MISMATCH')
-            members[member['resource_id']] = member
-        if members:
-            self.validate_members(list(members.values()))
 
     def _validate_resource_choice_consumption(self, binding, steps, *, resolved=False):
         """Check selected request-resource identities through existing Registry ports.
@@ -1941,8 +1509,6 @@ class LocalResourceAdmission:
         self._validate_resource_choice_consumption(binding, plan.steps)
         self._validate_neutral_h5ad(binding, plan.steps)
         if type(binding) is RegisteredInputGroup:
-            binding = self._group_consumers(binding, plan.steps)
-            self._validate_group_consumption(binding, plan.steps)
             return binding
         if type(binding) is not RegisteredInput or binding.tool_name != 'inspect_scATAC':
             return
@@ -1969,13 +1535,6 @@ class LocalResourceAdmission:
         self._validate_resource_choice_consumption(binding, steps, resolved=True)
         self._validate_neutral_h5ad(binding, steps, resolved=True)
         if type(binding) is RegisteredInputGroup:
-            # This API runs only at first Session acceptance. Recheck the pins
-            # after owner verification/presentation too; terminal history reads
-            # never call this guard and may outlive source availability.
-            self.validate_binding(binding, verify_source=True)
-            if plan is not None:
-                binding = self._group_consumers(binding, plan.steps)
-            self._validate_group_consumption(binding, steps, resolved=True, plan=plan)
             return
         values = self.validate_binding(binding)
         h5ad_steps = [step for step in steps if step.tool_name == 'inspect_scATAC'] if binding.tool_name == 'inspect_scATAC' else []
@@ -1986,3 +1545,21 @@ class LocalResourceAdmission:
                 if (step.resolved_arguments.get(argument) != values['input_path']
                         or step.result.get('input_path') != values['input_path']):
                     raise _fail('H5AD_SOURCE_MISMATCH')
+
+
+def _candidate_view(interaction):
+    """Exact selected H5AD plus optional companions for discovery."""
+    from dataclasses import replace
+    interaction = available_input_view(interaction)
+    submission = _serialize(interaction.submission or {})
+    if 'candidate_input' not in submission:
+        return interaction
+    metadata = submission['candidate_input']
+    bound = RegisteredInputGroup(metadata['members'], {}, attachment_candidates=True)
+    original = submission['registered_input']
+    if (bound.attribution() != metadata
+            or original.get('tool_name') != 'inspect_scATAC' or original.get('resource_choice') is not None
+            or submission['execution_inputs'] != {'input_path': bound.members[0]['source_path']}
+            or any(original[k] != bound.members[0][k] for k in ('resource_id', 'record_sha256'))):
+        raise ValueError('Candidate view changed the selected source.')
+    return replace(interaction, submission=dict(submission, execution_inputs={}, registered_input=metadata))

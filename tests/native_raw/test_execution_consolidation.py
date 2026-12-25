@@ -373,9 +373,11 @@ def test_failed_run_partition_members_feed_a_later_analysis(tmp_path, monkeypatc
                 return saved
             patch.setattr(service.runtime, '_update_state', cancel_after_split)
         patch.setattr(SCANPY, 'native', fail)
+        from agent.application.scientific_task import bound_operation
         state = service.sessions.run('session', 'partition', AgentRequest('groups', 'Split and analyze', {}),
             [OutputSelection('Subsets', 'split', 'manifest_path'), OutputSelection('PCA', 'other', 'matrix_path')],
-            expected_generation=0, prepared_plan=AgentPlan('p', 'groups', 'fixture', (split, unrelated)))
+            expected_generation=0, operations=[bound_operation(s.step_id, s.tool_name, s.arguments,
+            service.sessions._application.registry, s.depends_on) for s in (split, unrelated)])
     assert state.turn('partition').status == ('cancelled' if cancel else 'failed')
     assert state.results == (state.turn('partition'),)
     run = store.load('groups:run')
@@ -396,12 +398,14 @@ def test_failed_run_partition_members_feed_a_later_analysis(tmp_path, monkeypatc
         output_dir=str(root/'pca'), input_path=PriorOutputRef(second, 'dataset_2_path')))
     state = service.sessions.run('session', 'continue', AgentRequest('analysis', 'Analyze the second subset', {}),
         [OutputSelection('Second subset PCA', 'pca', 'matrix_path')], expected_generation=0,
-        prepared_plan=AgentPlan('a', 'analysis', 'fixture', (pca,)))
+        operations=[bound_operation(s.step_id, s.tool_name, s.arguments,
+            service.sessions._application.registry, s.depends_on) for s in (pca,)])
     assert state.turn('continue').status == 'activated', store.load('analysis:run').errors
     assert dependency(store, 'analysis:run', 'pca', 'input_path') == ('groups:run', 'split')
     assert handoff(store, 'analysis:run', 'pca')['file']['path'] == store.load('analysis:run').steps[0].result['matrix_path']
-    result, = revision_results(service.sessions, state, state.results[-1])
-    assert result['tool'] == 'run_scanpy'
+    results = revision_results(service.sessions, state, state.results[-1])
+    assert {r['tool'] for r in results} == {'run_scanpy'}
+    assert len({r['handle'] for r in results}) == len(results) == len(state.results[-1].outputs)
     assert ad.read_h5ad(store.load('analysis:run').steps[0].result['matrix_path']).obs_names.tolist() == list('def')
     assert store.load('groups:run').lifecycle_status == run.lifecycle_status
 

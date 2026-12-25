@@ -12,7 +12,6 @@ import pytest
 import uvicorn
 
 from agent.application import InteractiveAgentApplication
-from agent.application.raw_handoff import AnnotationDeclaration, declaration_dict
 from agent.application.shared_resources import ScientificResourceLibrary
 from agent.orchestration import PlanningModelProfile, build_default_tool_registry
 from agent.providers import PlanningModelFactoryRegistry
@@ -63,14 +62,14 @@ def test_annotation_scope_choice_from_managed_resource(tmp_path, monkeypatch, fi
             if 'turn_schema_version' in payload:
                 self.calls.append(payload)
                 if payload['utterance'] == reply:
-                    options = payload['dialogue']['pending_prerequisite']['resource_answer_choices']
-                    chosen = next(row for row in options if row['label'].startswith('Unknown tissue'))
-                    decision = dict(kind='answer_resources', pending='@resources', choice=chosen['handle'], arguments=[])
+                    task = payload['dialogue']['current_task']
+                    chosen = next(row for row in task['choices'] if row['label'].startswith('Unknown tissue'))
+                    decision = dict(kind='set_arguments', task_id=task['task_id'], step_id=chosen['step_id'],
+                        tool=chosen['tool'], choice=chosen['handle'], evidence='使用全部组织')
                     return json.dumps(dict(turn_schema_version=1, decision=decision, language=language))
                 else:
-                    decision = dict(kind='request_roles', target='annotate_scATAC_cell_types',
-                        required_roles=[], roles=[], annotation=declaration_dict(
-                            AnnotationDeclaration(species='human', assembly='hg38', context=anatomy)))
+                    decision = dict(kind='execute_plan', target='annotate_scATAC_cell_types',
+                        candidates=['annotate_scATAC_cell_types'])
                 return json.dumps(dict(turn_schema_version=1, decision=decision, language=language))
             if 'semantic_prompt_version' in payload:
                 self.calls.append(payload)
@@ -79,7 +78,11 @@ def test_annotation_scope_choice_from_managed_resource(tmp_path, monkeypatch, fi
                     dict(step_id='labels', tool='annotate_scATAC_cell_types', control_dependencies=[],
                         sources=[dict(target=port, source=dict(kind='input', input=argument))
                             for port, argument in [('source', 'input_path'), ('group_column', 'group_column'),
-                                                   ('gene_anno', 'gene_anno_path')]])])))
+                                                   ('gene_anno', 'gene_anno_path')]] +
+                        [dict(target='species', source=dict(kind='value', value='human')),
+                         dict(target='assembly', source=dict(kind='value',value='hg38')),
+                         dict(target='activity_kwargs', source=dict(kind='json', json='{"use_x":true}'))] +
+                        ([dict(target='tissue_context',source=dict(kind='value',value=anatomy))] if anatomy else []))])))
             return super().complete(prompt=prompt, response_schema=response_schema)
 
     model = Annotation()
@@ -103,7 +106,7 @@ def test_annotation_scope_choice_from_managed_resource(tmp_path, monkeypatch, fi
     matrix.write_h5ad(source)
     gene.write_text('chr1\tsource\tgene\t1\t20\t.\t+\t.\tgene_id "G";\n')
     from agent.tools._file_identity import file_sha256
-    utterance = ('请注释胸部样本的细胞类型。' if anatomy else '请注释细胞类型。') if language == 'zh' else 'Annotate the cell types.'
+    utterance = ('请使用 GA-X 注释胸部样本的细胞类型。' if anatomy else '请使用 GA-X 注释细胞类型。') if language == 'zh' else 'Annotate the cell types using GA-X.'
     first = service.submit_turn('session', 'scope', utterance, expected_generation=0,
         execution_inputs=dict(input_path=str(source), group_column='groups',
             gene_anno_path=str(gene), gene_anno_sha256=file_sha256(gene)))
@@ -147,16 +150,20 @@ def test_annotation_scope_choice_from_managed_resource(tmp_path, monkeypatch, fi
         open_session(port)
         question_turn, question_view = 'scope', first
         if anatomy:
-            firefox.click(article + ' .turn-metadata summary')
-            firefox.click(article + ' .turn-metadata button')
+            # Recheck through the same HTTP endpoint used after a resource change.
+            script('''fetch('/api/v1/sessions/session/turns', {method: 'POST',
+                headers: {'Content-Type':'application/json'}, body:JSON.stringify({
+                turn_id:'recheck', expected_generation:0, utterance:'', resume_task_id:arguments[0]})})''',
+                first.preparation_task_id)
             rechecked = eventually(lambda: next((i for i in sessions.load('session').interactions
-                if i.preparation is not None and i.preparation.get('resume') and i.presentation is not None), None))
-            assert rechecked.preparation['candidate_id'] == original.preparation['candidate_id']
+                if i.preparation is not None and (i.submission or {}).get('resume_task_id') and i.presentation is not None), None))
+            assert rechecked.preparation['task_id'] == original.preparation['task_id']
             question_turn = rechecked.turn_id
             question_view = service.turn('session', question_turn)
             assert question_view.status == 'clarification'
             article = f'article[data-turn-id="{question_turn}"]'
             select, confirm = article + ' .clarification-select select', article + ' .clarification-select [data-requires-selection]'
+            open_session(port)
             eventually(lambda: firefox.element(select))
         script("document.querySelector(arguments[0]).scrollIntoView({block: 'center'});", article + ' .assistant')
         bounds = script("""const box = document.querySelector(arguments[0]).getBoundingClientRect();
@@ -176,10 +183,10 @@ def test_annotation_scope_choice_from_managed_resource(tmp_path, monkeypatch, fi
         latest = eventually(lambda: next((i for i in reversed(sessions.load('session').interactions)
             if i.turn_id not in ('scope', question_turn) and i.presentation is not None), None))
         persisted, = latest.preparation['answers']
-        assert persisted['provenance'] == ('interpreted_resource' if answer == 'prose' else 'exact_submission')
+        assert persisted['provenance'] == ('interpreted_choice' if answer == 'prose' else 'exact_submission')
         scope = 'UBERON:0004535' if answer == 'cardiovascular system' else 'ALL'
         assert persisted['value']['value'] == scope
-        assert latest.preparation['candidate_id'] == original.preparation['candidate_id']
+        assert latest.preparation['task_id'] == original.preparation['task_id']
         assert latest.language == service.turn('session', latest.turn_id).language == language
         assert latest.language_source == ('authored' if answer == 'prose' else 'inherited')
         assert len(executor.plans) == 1

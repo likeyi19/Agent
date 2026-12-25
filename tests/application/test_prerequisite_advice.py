@@ -8,7 +8,6 @@ import pytest
 from scipy import sparse
 
 from agent.application import LocalResourceAdmission, ResearchAgentApplication
-from agent.application.raw_handoff import AnnotationDeclaration
 from agent.application.session_state import SessionError
 from test_dialogue_evidence import app
 from test_scientific_guidance import Model, ask, decision, guard
@@ -113,9 +112,9 @@ def test_raw_owner_requirements_unknown_advice_restart_and_explicit_reply(app, m
     owner = LocalResourceAdmission(app._workspace, approved_source_roots=(root,), registry=app.registry)
     source = owner.register('source', path, label='Simulated count source', attribution='Software fixture only.', session_id='session')
     binding = owner.compose_group((source.resource_id,), attachment_candidates=True)
-    declared = AnnotationDeclaration(source='source.0')
+    declared = dict(source='source.0')
     target = 'annotate_scATAC_cell_types'
-    initial = dict(kind='request_roles', target=target, required_roles=[], roles=[], arguments=[], **{field:asdict(declared)})
+    initial = dict(kind='request_roles', target=target, required_roles=[], roles=[], arguments=[], **{field:declared})
     first = app.sessions.respond('session', 'first', 'Analyze these cells; the preparation history has not been documented.',
         interpreter=Model(initial), submission=dict(execution_inputs={}, registered_input=binding.attribution()))
     assert first.status == 'clarification'
@@ -142,8 +141,8 @@ def test_raw_owner_requirements_unknown_advice_restart_and_explicit_reply(app, m
     assert kept.prerequisite == before.prerequisite
     assert app.sessions.load('session').interactions[0] == before
     reopened = ResearchAgentApplication(app.workspace_root, registry=app.registry)
-    correction = AnnotationDeclaration(context='reported study context')
-    reply = dict(kind='answer_roles', pending='@roles', roles=[], arguments=[], **{field:asdict(correction)})
+    correction = dict(context='reported study context')
+    reply = dict(kind='answer_roles', pending='@roles', roles=[], arguments=[], **{field:correction})
     result = reopened.sessions.respond('session', 'reply', 'I can now supply this documented declaration.', interpreter=Model(reply))
     assert result.status == 'clarification'
     state = reopened.sessions.load('session')

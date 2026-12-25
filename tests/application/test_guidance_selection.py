@@ -264,7 +264,7 @@ def test_durable_selection_rejects_identity_tampering(app,tmp_path):
 
 
 def test_capability_removed_after_guidance(app,monkeypatch):
-    from agent.application.local_resources import RegisteredInputGroup, group_choices
+    from agent.application.dialogue_execution import scientific_capabilities
     from agent.orchestration import ToolRegistry
 
     # A catalog-only recommendation has no retired scientific producer to read.
@@ -275,9 +275,9 @@ def test_capability_removed_after_guidance(app,monkeypatch):
                                 if name!='inspect_scATAC'))
     app=ResearchAgentApplication(app.workspace_root,registry=registry)
     assert 'inspect_scATAC' not in registry.names()
-    choices=group_choices(RegisteredInputGroup((),{},attachment_candidates=True),registry)
-    assert all(role['tool'] in registry.names() for role in choices['roles'])
-    assert all(role['tool']!='inspect_scATAC' for role in choices['roles'])
+    choices = scientific_capabilities(registry)
+    assert set(choices) <= set(registry.names())
+    assert 'inspect_scATAC' not in choices
     before=app.sessions.load('session'); runs=set(app.run_store.root.glob('*.json'))
     model=Selection(cid,'Run option 1.')
     result=ask(app,'select','Run option 1.',model)
@@ -339,11 +339,18 @@ def test_candidate_sidecar_offers_only_qualified_ports_of_its_captured_group(mon
     origin = Row(turn_id='offer', snapshot={'dialogue': {'outputs': list(map(captured, revision.outputs))}})
     state = Row(interactions=[origin], results=[revision])
     selected = dict(origin_turn_id='offer', targets=[target])
+    from agent.application import turn_context
+    monkeypatch.setattr(guidance_selection, '_check', lambda *a:None)
+    monkeypatch.setattr(turn_context, 'offered_groups', lambda *a: [
+        dict(handle='counts', members=[captured(summary), captured(dataset)]),
+        dict(handle='other', members=[captured(peer)])])
     seen = []
-    def qualify(locator, store, registry):
-        seen.append(locator)
-        return None if locator == summary else 'qualified dataset'
-    monkeypatch.setattr(guidance_selection, 'optional_binding_for_locator', qualify)
-    assert list(guidance_selection._bindings(state, Row(run_store=None, registry=None), selected)) == [
-        (target, 'qualified dataset')]
-    assert seen == [summary, dataset]
+    monkeypatch.setattr(guidance_selection, 'validate_binding', lambda binding, **kw: seen.append(binding))
+    def context(state, interaction, inputs, handles, references):
+        assert handles == ['counts']
+        return Row(items=[Row(handle='counts.dataset', binding=dataset)]), None
+    sessions = Row(_application=Row(run_store=None, registry=None), _planning_context=context)
+    _, subjects = guidance_selection.execution_context(sessions, state, origin,
+        dict(selected_candidate=selected, catalog_sha256='catalog'))
+    assert [row['context_handle'] for row in subjects] == ['counts.dataset']
+    assert seen == [dataset]

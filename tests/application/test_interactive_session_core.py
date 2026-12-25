@@ -41,7 +41,7 @@ def test_empty_first_request_uses_interpreter_planner_compiler_and_runtime(tmp_p
     revision, = state.revisions
     assert interaction.base_revision_id is None and interaction.base_generation == 0
     assert interaction.snapshot['relations'] == {} and interaction.snapshot['bases'] == {}
-    assert interaction.snapshot['dialogue']['outputs'] == ()
+    assert interaction.snapshot['dialogue']['turn_count'] == 0
     assert revision.parent_revision_id is None and state.generation == 1
     assert application.sessions.evidence('empty', revision.revision_id, 'inspection').status == 'available'
     view = presentation(outcome)
@@ -55,9 +55,9 @@ def test_empty_first_request_uses_interpreter_planner_compiler_and_runtime(tmp_p
 
 
 @pytest.mark.parametrize('decision,expected', [
-    (dict(kind='clarify', reason='missing_parameter_value'), 'missing_parameter_value'),
+    (dict(kind='clarify', reason='missing_parameter_value', choices=['run_scanpy.kwargs']), 'missing_parameter_value'),
     (dict(kind='navigate', relation='current'), 'unavailable_context'),
-    (dict(kind='answer_scientific', target=dict(output='@focus', subject=None), comparison=None, focus='question'), 'unavailable_context'),
+    (dict(kind='answer', intent='scientific', target=dict(output='@focus', subject=None), comparison=None, focus='question'), 'unavailable_context'),
 ])
 def test_empty_nonexecuting_context_is_persisted_without_revision(tmp_path, decision, expected):
     application = ResearchAgentApplication(tmp_path / 'workspace')
@@ -80,7 +80,7 @@ def test_empty_nonexecuting_context_is_persisted_without_revision(tmp_path, deci
     assert not state.turns and state.interactions[0].status == interaction_status
     assert not list(application.run_store.root.glob('*.json'))
     assert state.interactions[0].base_revision_id is None and sum('turn_schema_version' in c for c in model.calls) == 1
-    assert model.calls[0]['relations'] == ['current'] and model.calls[0]['dialogue']['outputs'] == []
+    assert model.calls[0]['relations'] == ['current'] and model.calls[0]['dialogue']['result_groups'] == []
     assert 'inspect_scATAC' in model.calls[0]['dialogue']['capabilities']
 
 
@@ -99,7 +99,7 @@ def test_empty_guidance_uses_supported_advice_without_creating_scientific_state(
     assert not state.turns and not state.revisions and not list(application.run_store.root.glob('*.json'))
     assert state.interactions[0].status == 'answered' and state.interactions[0].base_revision_id is None
     assert len(model.calls) == 2 and model.calls[0]['relations'] == ['current']
-    assert model.calls[0]['dialogue']['outputs'] == []
+    assert model.calls[0]['dialogue']['result_groups'] == []
 
 
 def test_empty_clarification_and_exact_presentation_survive_process(tmp_path):

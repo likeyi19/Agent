@@ -73,7 +73,7 @@ def tool_spec():
     publication = owner.publication
     return ToolSpec(name=owner.TOOL, function=owner.analyze_gwas_enrichment, required_arguments=required,
         optional_arguments=options, preparation_owner=gwas_inputs.prepare,
-        application_inputs=frozenset(('source_declarations', 'catalog_binding', *owner.PLOT_SOURCE,
+        plot_parameters=owner.PLOT_PARAMETERS, application_inputs=frozenset(('source_declarations', 'catalog_binding', *owner.PLOT_SOURCE,
                                       *(role + '_sha256' for role in gwas_inputs.ROLES))),
         source_input_types={role: ('attachment',) for role in gwas_inputs.ROLES},
         source_encodings={role: ('bed', 'tsv', 'csv') + (('vcf',) if role == 'snps' else ())

@@ -27,9 +27,10 @@ def test_native_result_edit_reuses_exact_upstream_and_reopens(tmp_path, monkeypa
     from agent.tools.analysis import native_matrix
     monkeypatch.setattr(_native_process, 'call', lambda operation, arguments, local: local())
     calls = []
-    def simulated(self, args, stage, matrix, *, direct_input):
+    def simulated(self, args, stage, matrix, *, direct_input=None):
         import anndata as ad
-        matrix = ad.read_h5ad(direct_input['path'] if direct_input else stage / 'input.h5ad')
+        if matrix is None:
+            matrix = ad.read_h5ad(direct_input['path'] if direct_input else stage / 'input.h5ad')
         fn = args['function_name']; calls.append(fn)
         slots = []
         if fn == 'tl.spectral':
@@ -51,8 +52,11 @@ def test_native_result_edit_reuses_exact_upstream_and_reopens(tmp_path, monkeypa
             from copy import deepcopy
             other = deepcopy(steps[-1]); other['step_id'] = 'other'
             steps.append(other)
-        if repeated and 'outputs' in value:
-            value['outputs'].append(dict(name='other', step_id='other', output_key='matrix_path'))
+        if 'products' in value.get('decision', {}):
+            # Retain each intermediate in order to edit only the final calculation.
+            value['decision']['products'] = [
+                dict(name=s['step_id'], step_id=s['step_id'], product='dataset', use=[])
+                for s in value['decision']['steps']]
         return json.dumps(value)
     model.complete = respond
     profile = PlanningModelProfile('native-edit','scripted',model.model_id)
@@ -81,6 +85,10 @@ def test_native_result_edit_reuses_exact_upstream_and_reopens(tmp_path, monkeypa
         assert calls == ['tl.leiden']
         state = sessions.load('session'); new = state.revisions[-1]
         run = app._application.run_store.load(new.run_id)
+        assert state.active_task_id != before.active_task_id
+        assert state.tasks[before.active_task_id] == before.current_task
+        rerun, = state.current_task['operations']
+        assert rerun['run_id'] == new.run_id and rerun['step_id']==step and rerun['results']
         assert [s.step_id for s in run.steps] == [step]
         assert isinstance(run.plan.steps[0].arguments['input_path'], PriorOutputRef)
         assert run.steps[0].resolved_arguments['kwargs'] == {'resolution':.7,'random_state':17}

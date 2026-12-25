@@ -945,16 +945,17 @@ def test_planner_choice_registration_reports_the_tool_and_argument(registry, typ
 
 @pytest.mark.parametrize("value", [None, False, True])
 def test_projection_parameter_binding_preserves_omission_and_false(registry, value):
-    from agent.orchestration.native_parameters import bind_structured_parameters
+    from agent.application.scientific_task import set_value
 
     tool = registry.get("project_response_umap")
     spec = tool.optional_arguments["include_measured"]
     assert spec.accepted_types == (bool,) and spec.planning.default_when_omitted is None
     assert not spec.planning.planner_choice and not spec.choices
-    settings = [] if value is None else [dict(tool=tool.name, argument="include_measured", value=value)]
-    selected, _, ambiguous = bind_structured_parameters({"plot": (tool.name, {})}, settings, registry, {})
-    args = selected["plot"][1]
-    assert not ambiguous and ("include_measured" in args) == (value is not None)
+    operation = dict(step_id="plot", tool_name=tool.name, sources=[])
+    if value is not None:
+        set_value(operation, "include_measured", value, "turn")
+    args = {name: row['value'] for name, row in operation.get('settings', {}).items()}
+    assert ("include_measured" in args) == (value is not None)
     assert args.get("include_measured") is value
     contract = tool.selected_scientific_contract(args)
     assert ("reference" in contract.parameters.get("required_ports", ())) == (value is True)

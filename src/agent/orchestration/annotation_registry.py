@@ -39,6 +39,7 @@ def annotation_tool_spec():
         local_kwargs=((dict,), 'Exact local SnapATAC2 parameters by native function.'),
         parameter_selection=((str,), 'Bounded ASW for unspecified local resolution, or explicitly requested native_defaults.'),
         tissue=((str,), 'Explicit marker-reference tissue scope name or ID. ALL leaves the query unrestricted.'),
+        assembly=((str,), 'Genome assembly of the selected source coordinates.'),
         species=((str,), 'Declared specimen species name or canonical ID.'),
         operation_overrides=((dict,), 'Result-scoped branch/operation edits captured by the existing parameter editor.'))
     for name, (types, description) in parameters.items():
@@ -46,7 +47,7 @@ def annotation_tool_spec():
         if types == (dict,): options['conversational_json_object'] = True
         elif types == (str,): options['conversational_exact_string'] = True
         optional[name] = arg(types, description, **options)
-    optional['tissue_context'] = arg((str,), 'Original optional specimen anatomy, separate from the marker scope.')
+    optional['tissue_context'] = arg((str,), 'Original optional specimen anatomy, separate from the marker scope.', scientific_parameter=True, conversational_exact_string=True)
     optional['previous_annotation_path'] = arg((str, Path), 'Exact selected accepted annotation for dependency-checked result editing.', source=S.REQUEST_INPUT_OR_UPSTREAM_RESULT)
     ports = [Consumer.supplied('source', (member('dataset','input_path'),), True,
         accepted_upstream_types=('raw_scatac_dataset.v1','scatac_matrix_h5ad.v1','hierarchical_annotation_h5ad.v1','native_matrix_h5ad.v1'))]
@@ -66,7 +67,8 @@ def annotation_tool_spec():
                 bindable=True,artifact=A.RAW_SCATAC if k=='annotated_h5ad_path' else A.SCATAC_CELL_TYPE_ANNOTATION)
                 for k in owner.RESULT_FIELDS if k.endswith(('_path','_sha256'))}),
         classify, additional_products={'annotations': 'annotations_path', 'hierarchy': 'hierarchy_path', 'subdivisions': 'subdivisions_path'},
-        scientific_contract=owner.scientific_contract, preparation_owner=prepare_operation, source_encodings={'source':('h5ad',),'groups':('tsv',)}, source_input_types={'source':('h5ad',), 'groups':('groups',)}, recovery_policy_version='hierarchical-annotation-v1',
+        scientific_contract=owner.scientific_contract, child_operations=owner.annotation_operations, child_arguments=owner.child_arguments,
+        result_parameters=owner.parameter_fields, edit_arguments=owner.edit_arguments, preparation_owner=prepare_operation, source_encodings={'source':('h5ad',),'groups':('tsv',),'gene_anno':('gtf','gff')}, source_input_types={'source':('h5ad',), 'groups':('groups',),'gene_anno':('attachment',)}, recovery_policy_version='hierarchical-annotation-v1',
         durable_hooks=DurableToolHooks(coordinator.coordinate, owner.recover),
         scientific_authority=ScientificAuthorityHooks(owner.KIND, ('dataset','annotation'), pub.describe,
             pub.publication_record, pub.reuse_result, pub.proof_metadata),
@@ -82,7 +84,7 @@ def annotation_tool_spec():
             'UMAP is optional: reuse accepted coordinates without refitting. '
             'Labels are computational candidates, not biological validation.'),
         application_inputs=frozenset({'input_path','activity_path','activity_source_path','activity_kwargs','marker_reference_id','operation_overrides','previous_annotation_path',
-            'species','tissue','tissue_context','grouping_path','gene_anno_path','gene_anno_sha256'}),
+            'species','assembly','tissue','tissue_context','grouping_path','gene_anno_path','gene_anno_sha256'}),
         semantic_planning=SemanticToolSpec(consumer_ports=tuple(ports),producer_ports=(
             Producer('annotation','hierarchical_annotation.v1',(member('manifest_path'),member('manifest_sha256')), lineage_from_port='source'),
             Producer('dataset','hierarchical_annotation_h5ad.v1',(member('dataset','annotated_h5ad_path'),member('sha256','annotated_h5ad_sha256')), lineage_from_port='source'))),

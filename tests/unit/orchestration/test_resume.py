@@ -707,3 +707,23 @@ def test_no_store_runtime_remains_in_memory_only(tmp_path: Path) -> None:
         AgentRuntime(planner=FixedPlanner(plan), registry=registry).resume(
             result.run_id
         )
+
+
+def test_failed_branch_preserves_independent_completion_across_restart(tmp_path):
+    store = FileRunStore(tmp_path)
+    good = Mock(return_value={'value':'kept'})
+    bad = Mock(side_effect=ValueError('invalid input'))
+    child = Mock()
+    registry = ToolRegistry((_spec('good', good),_spec('bad', bad),_spec('child', child)))
+    plan = AgentPlan('p','request-1','fixed',(
+        PlanStep('loss','bad',{}),
+        PlanStep('dependent','child',{},('loss',)),
+        PlanStep('kept','good',{})))
+    def runtime():
+        return AgentRuntime(planner=FixedPlanner(plan),registry=registry,run_store=store)
+    result = runtime().run(_request())
+    run = store.load(result.run_id)
+    assert [s.status for s in run.steps] == [StepStatus.FAILED,StepStatus.SKIPPED,StepStatus.SUCCEEDED]
+    assert run.steps[-1].result['value']=='kept'
+    runtime().resume(result.run_id)
+    assert good.call_count == bad.call_count == 1 and not child.called

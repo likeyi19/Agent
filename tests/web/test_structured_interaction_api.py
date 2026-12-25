@@ -26,7 +26,7 @@ def test_catalog_and_source_options_are_read_only(tmp_path):
         offered = client.get('/api/v1/sessions/session/interaction-options', params={'resource_ids': record['resource_id']})
         assert offered.status_code == 200, offered.text
         assert offered.json()['sources'][0]['label'] == record['label']
-        assert offered.json()['slots'] == [dict(source='source.0', values=['X'])]
+        assert offered.json()['slots'] == [dict(source='source.'+record['resource_id'], values=['X'])]
         assert not backend.models and not backend.science_calls
         assert str(tmp_path) not in function.text and str(tmp_path) not in offered.text
 
@@ -53,7 +53,7 @@ def test_exact_accepted_result_identity_reaches_existing_input_results(tmp_path,
         options = client.get('/api/v1/sessions/session/interaction-options')
         assert options.status_code == 200, options.text
         selected, = options.json()['results']
-        assert set(selected['identity']) == {'revision_id', 'output_name', 'accepted_step_sha256'}
+        assert selected['identity']['object_id'] == selected['object_id']
         follow = dict(turn_id='reuse', expected_generation=1, utterance='Inspect this accepted result.',
             selected_results=[selected['identity']])
         # The fake planner cannot inspect an inspection scalar. Withhold its
@@ -67,23 +67,23 @@ def test_exact_accepted_result_identity_reaches_existing_input_results(tmp_path,
         from agent.application.turn_context import result_groups
         assert 'results' not in state.interactions[-1].snapshot['dialogue']
         rows = result_groups(state.interactions[-1].snapshot, state)
-        assert any(row['handle'] == handle for row in rows)
-        assert state.revisions[0].revision_id == selected['identity']['revision_id']
+        assert selected['object_id'] == handle and any(row['handle'] == handle for row in rows)
+        assert state.revisions[0].revision_id == selected['reference']['revision_id']
 
 
 def test_model_reference_uses_the_published_filename_and_selected_revision(tmp_path, monkeypatch):
     from agent.application import turn_context
 
     digest = 'a' * 64
-    locator = SimpleNamespace(name='trained_model', accepted_step_sha256=digest, output_key='manifest_path')
+    locator = SimpleNamespace(run_id='published', step_id='train', name='trained_model', accepted_step_sha256=digest, output_key='manifest_path')
     port = SimpleNamespace(publication_output_field='model_path', members=[SimpleNamespace(field_name='manifest_path')])
-    registry = {'train': SimpleNamespace(semantic_planning=SimpleNamespace(producer_ports=[port]))}
+    registry = {'train': SimpleNamespace(collection_members=lambda result:(),semantic_planning=SimpleNamespace(producer_ports=[port]))}
     sessions = SimpleNamespace(_application=SimpleNamespace(registry=registry))
     step = SimpleNamespace(tool_name='train',
                            result={'manifest_path': str(tmp_path / 'manifest.json'), 'model_path': str(tmp_path / 'model.pth')})
     monkeypatch.setattr(turn_context, 'stored_step', lambda sessions, selected: step)
-    state = SimpleNamespace(active_revision_id='newest', revisions=[
-        SimpleNamespace(revision_id='original', turn_id='train', outputs=[locator]),
+    state = SimpleNamespace(active_revision_id='newest', results=[
+        SimpleNamespace(run_id='published', revision_id='original', turn_id='train', outputs=[locator]),
         SimpleNamespace(revision_id='newest', turn_id='followup', outputs=[locator]),
     ], interactions=[SimpleNamespace(turn_id='train', language_source='authored', language='zh-CN'),
                      SimpleNamespace(turn_id='followup', language_source='authored', language='en')])
@@ -188,7 +188,7 @@ def test_new_file_answers_captured_role_without_interpreter(tmp_path, monkeypatc
         state = backend.service._application.sessions.load('session')
         task = first['preparation_task_id']
         assert task == state.interactions[-1].preparation['task_id']
-        assert state.interactions[-1].preparation['candidate_id'] is not None
+        assert state.current_task['operations'][0]['step_id'] == 'inspect'
         assert first['clarification_choices'][0]['action']=='upload_source'
         from test_chat_attachments import upload
         uploaded = upload(client, 'matrix.h5ad', backend.source.read_bytes(), kind='h5ad').json()
@@ -206,7 +206,7 @@ def test_new_file_answers_captured_role_without_interpreter(tmp_path, monkeypatc
         assert backend.science_calls == ['inspect_scATAC']
         assert sum('turn_schema_version' in c for m in backend.models for c in m.calls) == 1
         state = backend.service._application.sessions.load('session')
-        assert state.interactions[-1].admitted['registered_input']['members'][0]['resource_id'] == uploaded['resource_id']
+        assert state.interactions[-1].admitted['file_inputs']['inspect']['path'][0]['resource_id'] == uploaded['resource_id']
 
 
 def test_catalog_refresh_preserves_checked_result_identity():
@@ -216,12 +216,12 @@ def test_catalog_refresh_preserves_checked_result_identity():
     function = compare + code[code.index('async function refreshRequestOptions'):code.index('\n}', code.index('async function refreshRequestOptions')) + 2]
     identity = dict(revision_id='rev', output_name='counts', accepted_step_sha256='a'*64)
     script = """(() => {
-      const selector = {value:"", options:[], querySelectorAll:()=>[]};
+      const selector = {value:"", options:[], selectedOptions:[], querySelectorAll:()=>[]};
       const element=()=>selector, selectedResourceIds=()=>[], sessionPath=()=>"/s";
       const URLSearchParams=class {append(){} toString(){return "";}};
       const inputContext=()=>{}, showError=e=>{throw e};
       const identity=IDENTITY;
-      const state={session:{session_id:"s",generation:1},attachments:[],inputSets:[],optionsEpoch:0,
+      const state={session:{session_id:"s",generation:1},attachments:[],optionsEpoch:0,
         selectedResults:[identity]};
       const api=async()=>({results:[{identity,label:"Counts",tool:"run_snapatac2",current:true}],sources:[]});
       const result={};

@@ -85,15 +85,17 @@ def test_accepted_only_requirement_uses_exact_registry_channel():
     context = replace(ctx, admitted={'scientific_context': view})
     arguments = dict(selection_method='differential_accessibility')
     one = replace(context, admitted={'scientific_context':replace(view, items=items[:1])})
-    assert regions.prepare_operation(arguments, one)['da_path'] == PriorOutputRef(first, 'da_path')
+    with pytest.raises(ScientificInputRequired) as single:
+        regions.prepare_operation(arguments, one)
+    assert [o['accepted_binding'] for o in single.value.requirements[0].offers] == [first.to_dict()]
     with pytest.raises(ScientificInputRequired) as missing:
         regions.prepare_operation(arguments, context)
     req, = missing.value.requirements
     assert [offer['accepted_binding'] for offer in req.offers] == [first.to_dict(), second.to_dict()]
-    answered = replace(context, answers={'da_path':req.offers[1]})
-    assert regions.prepare_operation(arguments, answered)['da_path'] == PriorOutputRef(second, 'da_path')
+    chosen = PriorOutputRef(second, 'da_path')
+    assert regions.prepare_operation(dict(arguments, da_path=chosen), context)['da_path'] == chosen
     forged = dict(req.offers[1], accepted_binding=binding('foreign').to_dict())
-    with pytest.raises(AuthorityError, match='captured'):
+    with pytest.raises(ScientificInputRequired):
         regions.prepare_operation(arguments, replace(context, answers={'da_path':forged}))
 
 

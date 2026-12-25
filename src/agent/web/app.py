@@ -36,6 +36,11 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
 
 
+class ResourceDecision(_Body):
+    object_id: StrictStr
+    action: StrictStr
+
+
 class ShareReference(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     shared_use: bool
@@ -379,10 +384,6 @@ class _ScientificFileResponse(StreamingResponse):
 
 
 
-def _input_set_choice(selected, input_sets):
-    return None if selected is None else selected.resource_choice()
-
-
 def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_workers=2,
                uploads=None):
     """Compose a single lab-host server around one configured domain facade."""
@@ -631,14 +632,14 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
     @app.get('/api/v1/sessions/{session_id}/interaction-options')
     def interaction_options(session_id: str, resource_ids: list[str] = Query(default=[])):
         from agent.application.structured_parameters import interaction_options
-        from agent.application.local_resources import group_choices, source_field_choices
+        from agent.application.local_resources import group_sources, source_field_choices
         state = application._application.sessions.load(session_id)
         result = interaction_options(application._application.sessions, state)
         result['sources'] = []
         if resource_ids:
             binding = application.resources.compose_group(resource_ids, attachment_candidates=True,
                                                           session_id=session_id)
-            result.update(group_choices(binding, application._application.registry))
+            result['sources'] = group_sources(binding)
             for row, member in zip(result['sources'], binding.members):
                 row['resource_id'] = member['resource_id']
             result['slots'] = []
@@ -695,8 +696,6 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
             return _error('WEB_UPLOAD_UNAVAILABLE', message('en', 'error.attachmentsDisabled'), 404)
         if session_id is not None:
             application._load(session_id)
-            if input_type not in ('h5ad', 'attachment'):
-                raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
         elif input_type == 'attachment':
             raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
         fastq_member = dict(library_id=library_id, fastq_layout=fastq_layout, role=role,
@@ -706,7 +705,8 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
                 or any(len(request.query_params.getlist(key)) != 1 for key in request.query_params)
                 or (index_filename is None) != (source_size is None)
                 or index_filename is not None and input_type not in ('external_fragments', 'fasta')
-                or input_type == 'fastq' and any(value is None for value in fastq_member.values())
+                or input_type == 'fastq' and (session_id is None or any(fastq_member.values()))
+                and any(value is None for value in fastq_member.values())
                 or input_type != 'fastq' and any(value is not None for value in fastq_member.values())):
             return _error('WEB_UPLOAD_REQUEST_INVALID', message('en', 'error.uploadRequest'), 422)
         paired_source_size = None
@@ -734,7 +734,7 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
                 return _error('WEB_UPLOAD_REQUEST_INVALID', message('en', 'error.incompleteIndex'), 422)
         record = await uploads.receive(upload_id, filename, request.stream(),
             input_type=input_type, session_id=session_id, index_filename=index_filename, source_size=paired_source_size,
-            expected_size=expected_size, **({'fastq_member': fastq_member} if input_type == 'fastq' else {}))
+            expected_size=expected_size, fastq_member=fastq_member if any(fastq_member.values()) else None)
         return record.public()
 
     @app.get('/api/v1/sessions/{session_id}/reference-prerequisite')
@@ -746,6 +746,10 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
         if uploads is None:
             return _error('WEB_UPLOAD_UNAVAILABLE', message('en', 'error.attachmentsDisabled'), 404)
         return application.qualify_reference(uploads, session_id, **body.model_dump())
+
+    @app.post('/api/v1/sessions/{session_id}/resources')
+    def decide_resource(session_id: str, body: ResourceDecision):
+        return application.decide_resource(session_id, body.object_id, body.action)
 
     @app.get('/api/v1/sessions/{session_id}/references')
     def private_references(session_id: str):
@@ -879,46 +883,15 @@ def create_app(application: InteractiveAgentApplication, *, input_sets=(), max_w
             input_set = inputs_by_id.get(body.input_set_id)
             if input_set is None:
                 raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
-        if body.resource_ids is not None:
-            if (uploads is None
-                    or input_set is not None and any((input_set.h5ad_companion,
-                        input_set.fragments_companion, input_set.bam_companion, input_set.fastq_companion))):
-                raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
-            inputs = uploads.resources.compose_group(body.resource_ids,
-                scientific_inputs=None if input_set is None else input_set.inputs(),
-                resource_choice=_input_set_choice(input_set, input_sets))
-        elif body.resource_id is not None:
+        ids = body.resource_ids or ([body.resource_id] if body.resource_id else [])
+        if ids or body.attachment_ids:
             if uploads is None:
                 raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
-            selected_source = uploads.resources.load(body.resource_id)
-            if selected_source.input_type in ('fastq','bam','external_fragments'):
-                from agent.application.native_raw_handoff import configured_inputs
-                tool = 'run_chromap' if selected_source.input_type == 'fastq' else 'run_snapatac2'
-                inputs = uploads.resolve(body.resource_id, scientific_inputs=configured_inputs(input_set,tool),
-                    resource_choice=_input_set_choice(input_set,input_sets),verify_source=False)
-                workers.submit(session_id,body,inputs)
-                return {'session_id':session_id,'turn_id':body.turn_id}
-            if (selected_source.input_type != 'h5ad'
-                    or input_set is not None and not input_set.h5ad_companion):
-                raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
-            companion_inputs = {} if input_set is None else input_set.inputs()
-            # Completed retries remain readable even after source bytes disappear.
-            # The facade validates bytes itself before each new consumption.
-            # Changed operator inputs/pins retain the facade's exact retry
-            # conflict behavior; captured scientific work is never replayed.
-            inputs = uploads.resolve(body.resource_id, scientific_inputs=companion_inputs,
-                resource_choice=_input_set_choice(input_set, input_sets), verify_source=False)
-        else:
-            if input_set is not None and input_set.fastq_companion:
-                raise ResourceAdmissionError('FASTQ_SOURCE_REQUIRED')
-            if input_set is not None and input_set.bam_companion:
-                raise ResourceAdmissionError('BAM_SOURCE_REQUIRED')
-            if input_set is not None and input_set.fragments_companion:
-                raise ResourceAdmissionError('FRAGMENTS_SOURCE_REQUIRED')
-            if input_set is not None and input_set.h5ad_companion:
-                raise InteractiveBoundaryError('INTERACTIVE_INPUT_INVALID')
-            if input_set is not None:
-                inputs = input_set.inputs()
+            inputs = uploads.resources.compose_group(
+                [*ids, *body.attachment_ids], session_id=session_id, attachment_candidates=True,
+                resource_choice=input_set.resource_choice() if input_set else None)
+        elif input_set is not None:
+            inputs = input_set.inputs()
         workers.submit(session_id, body, inputs)
         return {'session_id': session_id, 'turn_id': body.turn_id}
 

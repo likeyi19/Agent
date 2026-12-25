@@ -1,4 +1,5 @@
 """Provider text is located once; durable scientific span validation stays strict."""
+from tests.argument_examples import literal_values
 import json
 
 import pytest
@@ -158,7 +159,7 @@ def test_categorical_parameter_correction_uses_same_exact_evidence_boundary():
     raw = json.loads(wire('EpiAgent', 'Use EpiAgent.', tool='infer_reference_embeddings',
                           argument='method', value='epiagent'))
     raw['decision'].pop('target')
-    raw['decision'].update(kind='answer_parameters', pending='@parameters')
+    raw['decision'].update(kind='set_arguments', task_id='task', step_id='embed')
     decision = parse_decision(json.dumps(raw), utterance='Use EpiAgent.')
     specification = build_default_tool_registry().get('infer_reference_embeddings').required_arguments['method']
     assert admit_scientific_argument(decision.arguments[0], 'Use EpiAgent.', specification) == 'epiagent'
@@ -178,18 +179,18 @@ def test_categorical_parameter_correction_uses_same_exact_evidence_boundary():
 ])
 def test_boolean_directives_bind_and_replay(tool, name, text, subject, value):
     from dataclasses import asdict
-    from agent.application.dialogue_execution import _bind_arguments
     from agent.application.turn_decisions import _scientific_arguments
     registry = build_default_tool_registry()
     raw = wire(text, text, tool=tool, argument=name, value=value, subject=subject,
                intent='enable' if value else 'disable', native_function=None)
     decision = parse_decision(raw, utterance=text)
     restored = _scientific_arguments([asdict(d) for d in decision.arguments])
-    assert _bind_arguments(registry, text, {}, restored)[name] is value
+    assert literal_values(registry, text, {}, restored)[name] is value
     with pytest.raises(IntentError, match='ungrounded_operand'):
-        _bind_arguments(registry, 'X' + text, {}, restored)
-    assert not parse_decision(raw, utterance=text,
-        authoritative=[dict(tool=tool, argument=name, value=not value)]).arguments
+        literal_values(registry, 'X' + text, {}, restored)
+    # An unaddressed declaration cannot suppress an operation's own argument.
+    assert parse_decision(raw, utterance=text,
+        authoritative=[dict(tool=tool, argument=name, value=not value)]).arguments == decision.arguments
 
 
 @pytest.mark.parametrize('change,reason', [
@@ -204,35 +205,52 @@ def test_boolean_directives_bind_and_replay(tool, name, text, subject, value):
     (dict(argument='ot_max_iterations', tool='evaluate_cell_predictions'), 'invalid_parameter_value'),
     (dict(argument='invented'), 'invalid_parameter_value'),
     (dict(step_id='invented'), 'invalid_decision'),
-    (dict(native_function='pp.scale'), 'invalid_parameter_value'),
 ])
 def test_boolean_proposals_require_typed_scoped_consistent_evidence(change, reason):
-    from agent.application.dialogue_execution import _bind_arguments
     item = dict(tool='train_regulatory_sequence_model', argument='shuffle', literal='shuffle samples',
                 evidence='shuffle samples', value=True, intent='enable', subject='samples') | change
     text = 'shuffle samples' if change.get('literal') is None else change['literal']
     with pytest.raises(IntentError, match=reason):
         decision = parse_decision(wire(**item), utterance=text)
-        _bind_arguments(build_default_tool_registry(), text, {}, decision.arguments)
+        literal_values(build_default_tool_registry(), text, {}, decision.arguments)
+
+
+def test_boolean_proposal_rejects_foreign_function_at_operation_binding():
+    from dataclasses import asdict
+    from types import SimpleNamespace
+    from agent.application.scientific_task import _apply_settings
+    from agent.orchestration.semantic_compiler import SemanticPlanCompileError
+    text = 'shuffle samples'
+    item = dict(tool='train_regulatory_sequence_model', argument='shuffle', literal=text,
+                evidence=text, value=True, intent='enable', subject='samples', native_function='pp.scale')
+    decision = parse_decision(wire(**item), utterance=text)
+    with pytest.raises(SemanticPlanCompileError, match='function changed'):
+        _apply_settings(SimpleNamespace(utterance=text),
+            dict(argument_step='train', arguments=[asdict(a) for a in decision.arguments]),
+            build_default_tool_registry(), {'train': dict(tool_name=item['tool'], sources=[])})
 
 
 def test_boolean_literal_and_source_scope_preserve_authority():
-    from agent.application.local_resources import ResourceAdmissionError
-    from agent.application.dialogue_execution import _bind_arguments, _source_field_roles
+    from dataclasses import asdict
+    from types import SimpleNamespace
+    from agent.application.scientific_task import _apply_settings
+    from agent.orchestration.semantic_compiler import SemanticPlanCompileError
     registry = build_default_tool_registry()
     args = dict(tool='train_regulatory_sequence_model', argument='shuffle')
     for word, value in [('TRUE', True), ('false', False), ('关闭', False), ('yes', True)]:
         d = parse_decision(wire(word, word, **args), utterance=word)
-        assert _bind_arguments(registry, word, {}, d.arguments)['shuffle'] is value
+        assert literal_values(registry, word, {}, d.arguments)['shuffle'] is value
     text = 'shuffle samples'
     bare = parse_decision(wire(text, text, **args), utterance=text)
     with pytest.raises(IntentError, match='ungrounded_operand'):
-        _bind_arguments(registry, text, {}, bare.arguments)
+        literal_values(registry, text, {}, bare.arguments)
     raw = wire(text, text, **args, value=True, intent='enable', subject='samples',
                source='source.0', port='invented')
     d = parse_decision(raw, utterance=text)
-    with pytest.raises(ResourceAdmissionError):
-        _source_field_roles(registry, (), d.arguments)
+    with pytest.raises(SemanticPlanCompileError, match='input changed'):
+        _apply_settings(SimpleNamespace(utterance=text),
+            dict(argument_step='train', arguments=[asdict(a) for a in d.arguments]), registry,
+            {'train': dict(tool_name=args['tool'], sources=[])})
     with pytest.raises(IntentError, match='ambiguous_parameter'):
         parse_decision(raw, utterance=text + ', ' + text)
 

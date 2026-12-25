@@ -99,9 +99,9 @@ def test_reference_question_does_not_offer_unrelated_generic_companions(referenc
     next_pending=start('second')
     assert next_pending['choices']
     turn=client.get('/api/v1/sessions/second').json()['turns'][-1]
-    offered=refs.input_set(promoted)
+    offered=refs.choice(promoted)
     assert [(c['choice_identity'],c['label']) for c in turn['clarification_choices']]==[
-        ('resource.'+offered.input_set_id,offered.label)]
+        (offered['handle'],offered['label'])]
     assert not admitted
 
 
@@ -183,7 +183,7 @@ def test_stale_task_private_scope_and_changed_content(reference_web):
     with pytest.raises(ValueError):install_private(uploads.resources,'second',private.resource_id,shared_use=True)
     start('second')
     origin=backend.service._application.sessions.load('second').interactions[0]
-    with pytest.raises(Exception):refs.select(uploads.resources,'second',origin,'resource.'+refs.input_set(private).input_set_id)
+    with pytest.raises(Exception):refs.select(uploads.resources,'second',origin,refs.choice(private)['handle'])
     fasta=uploads.resources.load(record['resource_id']);Path(fasta.source_path).write_bytes(b'>chr1\nAAAAAAAA\n')
     with pytest.raises(Exception):refs.check_record(uploads.resources,private)
 
@@ -215,7 +215,7 @@ def test_catalog_mutation_and_changed_feature_order_rejected(reference_web):
     source_record=uploads.resources.load(source['resource_id'])
     # Different content cannot retain the captured H5AD identity, even if dimensions match.
     matrix=ad.read_h5ad(source_record.source_path);matrix.var_names=matrix.var_names[::-1];matrix.write_h5ad(source_record.source_path)
-    with pytest.raises(Exception):refs.select(uploads.resources,'second',origin,'resource.'+refs.input_set(promoted).input_set_id)
+    with pytest.raises(Exception):refs.select(uploads.resources,'second',origin,refs.choice(promoted)['handle'])
 
 
 def test_conflicting_declarations_and_source_are_not_merged(reference_web):
@@ -227,7 +227,7 @@ def test_conflicting_declarations_and_source_are_not_merged(reference_web):
     origin=backend.service._application.sessions.load('session').interactions[0]
     changed=_serialize(origin.submission);changed['execution_inputs']['assembly']='danRer10'
     reply=replace(origin,utterance='Use the qualified reference.',submission=changed)
-    with pytest.raises(Exception):_completed(origin,origin,reply,'resource.'+refs.input_set(reference).input_set_id,(),backend.service._application.registry,reference,source_record)
+    with pytest.raises(Exception):_completed(origin,origin,reply,refs.choice(reference)['handle'],(),backend.service._application.registry,reference,source_record)
 
 
 @pytest.mark.parametrize('same_vocabulary', [True, False])
@@ -242,7 +242,7 @@ def test_deployment_reuse_checks_a_new_registered_matrix(reference_web,tmp_path,
     new_source=attach(client,path.read_bytes(),upload_id='new-matrix').json()
     source.update(new_source)  # start captures this explicitly selected new source.
     start('second');origin=backend.service._application.sessions.load('second').interactions[0]
-    handle='resource.'+refs.input_set(shared).input_set_id
+    handle=refs.choice(shared)['handle']
     selected,record=refs.select(uploads.resources,'second',origin,handle)
     assert record.resource_id==new_source['resource_id']
     bound=refs.check_record(uploads.resources,selected)
@@ -336,7 +336,7 @@ def test_shared_genome_does_not_authorize_incompatible_regions(reference_web, tm
     source.update(attach(client, path.read_bytes(), upload_id='invalid-regions').json())
     start('second'); origin = backend.service._application.sessions.load('second').interactions[0]
     with pytest.raises(ValueError):
-        refs.select(uploads.resources, 'second', origin, 'resource.'+refs.input_set(genome).input_set_id)
+        refs.select(uploads.resources, 'second', origin, refs.choice(genome)['handle'])
 
 
 @pytest.mark.parametrize('carrier', ['guidance','failed'])

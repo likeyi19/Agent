@@ -1,4 +1,5 @@
 """Software-boundary tests; installed-package parity lives in acceptance evidence."""
+from tests.argument_examples import literal_values
 import hashlib
 import json
 from pathlib import Path
@@ -136,14 +137,13 @@ def test_shared_delivery_accepted_reopen_private_bytes(source,native,tmp_path):
 
 def test_structured_native_members_use_existing_grounding():
     from agent.application.turn_decisions import parse_decision
-    from agent.application.dialogue_execution import _bind_arguments
     from agent.orchestration import build_default_tool_registry
     text='Call computeVariability with bootstrap_error=false and bootstrap_samples=25.'
     wire=dict(turn_schema_version=1,decision=dict(kind='execute_plan',target=owner.TOOL,arguments=[
         dict(tool=owner.TOOL,argument='kwargs',members=[dict(name='bootstrap_error',kind='json',literal='false',evidence='bootstrap_error=false'),
             dict(name='bootstrap_samples',kind='number',literal='25',evidence='bootstrap_samples=25')])]))
     decision=parse_decision(json.dumps(wire),utterance=text)
-    assert _bind_arguments(build_default_tool_registry(),text,{},decision.arguments)=={'kwargs':{'bootstrap_error':False,'bootstrap_samples':25}}
+    assert literal_values(build_default_tool_registry(),text,{},decision.arguments)=={'kwargs':{'bootstrap_error':False,'bootstrap_samples':25}}
 
 
 

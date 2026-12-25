@@ -770,7 +770,7 @@ def _captured_source_binding(origin):
     if (view := source_view(origin)) is not None:
         return LocalResourceAdmission._submission_binding(view)
     if (origin.submission or {}).get('candidate_input') is not None:
-        from .raw_handoff import _candidate_view
+        from .local_resources import _candidate_view
         viewed = _candidate_view(origin)
     else:
         viewed = available_input_view(origin, allow_empty=True)
@@ -783,10 +783,12 @@ def _captured_source(sessions, session_id, origin, handle):
     binding = _captured_source_binding(origin)
     members = (binding.members if hasattr(binding, 'members') else
                (dict(resource_id=binding.resource_id, record_sha256=binding.record_sha256),))
-    index = int(handle.split('.')[1])
-    if not 0 <= index < len(members):
+    from .local_resources import file_handle
+    member = next((m for m in members if file_handle(m) == handle), None)
+    if member is None and not origin.snapshot.get('dialogue', {}).get('direct'):
+        member = next((m for i,m in enumerate(members) if handle == 'source.' + str(i)), None)
+    if member is None:
         raise ValueError('Select an explicitly captured source.')
-    member = members[index]
     owner = LocalResourceAdmission(sessions._application._workspace)
     record = owner.load(member['resource_id'])
     if record.record_sha256 != member['record_sha256'] or record.session_id not in (None, session_id):

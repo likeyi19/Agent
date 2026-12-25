@@ -1,13 +1,12 @@
 """Frozen planning visibility; private identities never enter provider prompts."""
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from agent.schemas.prior_output import PriorOutputBinding
 from agent.schemas.orchestration import freeze_json_mapping, _serialize
 
 _CONTEXT = ContextVar('active_planning_context', default=None)
-_INPUT_PREPARER = ContextVar('selected_method_input_preparer', default=None)
 
 
 @dataclass(frozen=True)
@@ -27,6 +26,8 @@ class ActivePlanningContext:
     results: tuple = ()
     task: object = None
     parameter_utterance: str | None = None
+    files: object = field(default_factory=dict)
+    resources: object = field(default_factory=dict)
 
     def __post_init__(self):
         if (type(self.session_id) is not str or not self.session_id
@@ -34,8 +35,9 @@ class ActivePlanningContext:
                 or type(self.base_generation) is not int or self.base_generation < 0):
             raise ValueError('Invalid captured context identity.')
         if (type(self.items) is not tuple
+                or len({i.handle for i in self.items}) != len(self.items)
                 or any(not isinstance(i, ActiveContextItem) or not isinstance(i.binding, PriorOutputBinding)
-                       or i.handle != f'ctx.{n}' for n, i in enumerate(self.items))):
+                       or not i.handle for i in self.items)):
             raise ValueError('Invalid active planning context.')
         object.__setattr__(self, 'results', tuple(freeze_json_mapping(row, 'accepted result') for row in self.results))
         object.__setattr__(self, 'task', freeze_json_mapping({} if self.task is None else self.task, 'captured task'))
@@ -61,8 +63,6 @@ class ActivePlanningContext:
     def public_research_context(self):
         selected = set(self.task.get('references', ()))
         selected.update(self.task.get('input_results', ()))
-        for row in self.task.get('retained_parameters', ()):
-            selected.update(row.get('candidates', (row['result'],)))
         results = [_serialize(row) for row in self.results if row['handle'] in selected]
         available = {item.handle for item in self.items}
         for row in results:
@@ -76,27 +76,6 @@ class ActivePlanningContext:
 
 def current_context():
     return _CONTEXT.get()
-
-
-@contextmanager
-def input_preparation(prepare):
-    """Application-owned materialization after semantic source selection."""
-    token = _INPUT_PREPARER.set(prepare)
-    try:
-        yield
-    finally:
-        _INPUT_PREPARER.reset(token)
-
-
-def prepare_selected_inputs(tool, arguments, selected, *, step_id=None):
-    prepare = _INPUT_PREPARER.get()
-    if prepare is None or not tool.application_inputs:
-        return arguments
-    result = prepare(tool, dict(arguments), selected)
-    changed = {key for key in set(arguments) | set(result) if arguments.get(key) != result.get(key)}
-    if not changed <= tool.application_inputs:
-        raise ValueError('Application preparation changed a non-owned execution argument.')
-    return result
 
 
 @contextmanager

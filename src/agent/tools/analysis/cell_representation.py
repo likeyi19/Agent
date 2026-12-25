@@ -68,19 +68,7 @@ def _validate_rare_threshold(value):
 
 def researcher_resource(arguments, field, context):
     """Preserve separately requested resources on an artifact-owned preparation path."""
-    from agent.orchestration.active_context import current_context
-    supplied = arguments.get(field)
-    active = current_context()
-    if supplied is None or active is None:
-        return supplied
-    settings = (*active.task.get('parameter_overrides', ()), *active.task.get('prepared_parameter_values', ()))
-    if any(row['argument'] == field and row['tool'] == context.tool.name
-           and row.get('step_id') in (None, context.step_id) and row['value'] == supplied for row in settings):
-        return supplied
-    submission = context.interaction.submission or {}
-    if not submission.get('registered_input') and submission.get('execution_inputs', {}).get(field) == supplied:
-        return supplied
-    return None
+    return arguments.get(field)
 
 
 def representation_resources(catalog, method, species, assembly, *, classifier=False, tissue=None):
@@ -177,6 +165,36 @@ def _external(tool, args, *, inspect_weights=False):
     return config
 
 
+def portable_model(tool, result):
+    """Use the trainer's portable export, excluding datasets and optimizer state."""
+    if tool not in TRAINERS:
+        return None
+    manifest, _ = OWNERS[tool].load(result['manifest_path'], result['manifest_sha256'])
+    members = {Path(pin['path']).name: pin for pin in manifest['files']}
+    if 'training.json' not in members or 'model.pth' not in members:
+        return None
+    config = members['training.json']
+    from .sequence_prediction import read
+    settings = read(config['path'], config['sha256'])
+    files = settings.get('files', {})
+    if files.get('model.pth') != result['model_sha256']:
+        return None
+    roles = {'decoder.tsv.gz': 'decoder', 'classifier.pth': 'auxiliary'}
+    companions = {'model_config': config}
+    for name, role in roles.items():
+        if name in files:
+            if name not in members or members[name]['sha256'] != files[name]:
+                raise ValueError('Invalid model companion identity.')
+            companions[role] = members[name]
+    properties = {k: settings[k] for k in ('species', 'assembly', 'method', 'matrix_semantics', 'batch_label')
+                  if k in settings}
+    dependency = settings.get('model_resource') or manifest.get('provenance', {}).get('model_resource')
+    if dependency:
+        properties['model_resource_id'] = dependency
+    return dict(path=result['model_path'], sha=result['model_sha256'], companions=companions,
+                properties=properties)
+
+
 def model_sources(tool):
     if tool in (RDI, RDI_TRAIN):
         return (RDI, RDI_TRAIN, TRAIN)
@@ -236,15 +254,7 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             return arguments
         if not arguments.get('weights_path') and not arguments.get('trained_model_path'):
             raise ScientificInputRequired(*parameter_requirements(context.tool, ('weights_path',)), bindings=arguments)
-    if tool == RDI_TRAIN:
-        for name, downstream in context.selected.values():
-            model = downstream.get('trained_model_path')
-            if (name == RDI_INFER and isinstance(model, StepOutputRef) and model.step_id == context.step_id
-                    and downstream.get('input_path') == arguments.get('input_path')):
-                for key in ('batch_label','matrix_semantics'):
-                    if key in downstream:
-                        arguments.setdefault(key, downstream[key])
-    inspect_weights = tool in TRAINERS and not (context and context.admitted.get('training_reviewed'))
+    inspect_weights = tool in TRAINERS
     external = _external(tool, arguments, inspect_weights=inspect_weights)
     if tool == EMBED and species_models.is_species_model(arguments,external):
         return species_models.prepare(tool,arguments,context,external)
@@ -426,15 +436,12 @@ def prepare_operation(arguments, context, *, tool=EMBED):
             if not portable and tool not in TRAINERS and inherited and requested is not None and requested != inherited:
                 raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Selected model and resource differ.')
             chosen = requested or inherited
+    if external and not chosen:
+        # A portable training configuration identifies the exact preprocessing resource.
+        chosen = selected_training.get('model_resource')
     if publication or external:
         ids = tuple(key for key in ids if model_inputs.compatible_preprocessing(
             selected_training, applicable[key]['resource'], joint=tool == EMBED))
-    if not ids and tool in (TRAIN, EMBED) and not saved and not external and not cancer_model:
-        alternative = 'epizoo' if method == 'epiagent' else 'epiagent'
-        if representation_resources(catalog, alternative, species, arguments.get('assembly')):
-            raise ScientificInputRequired(ScientificInputRequirement('method', 'method', 'scalar',
-                choices=(alternative,), dependencies=('declaration:species', 'declaration:assembly'),
-                applicability={'incompatible_method': method, 'species': species}), bindings=arguments)
     if not arguments.get('assembly') and arguments.get('input_path') is not None:
         candidates = (chosen,) if chosen in ids else ids if chosen is None else ()
         assemblies = tuple(sorted({applicable[key]['resource']['assembly'] for key in candidates}))
@@ -448,8 +455,6 @@ def prepare_operation(arguments, context, *, tool=EMBED):
         if producer is not None:
             result['species'] = producer[1]['species']
     else:
-        if chosen is None and len(ids) == 1:
-            chosen = ids[0]
         if chosen not in ids:
             if tool in (PT_TRAIN, PT_PREDICT) and (not ids or chosen):
                 raise perturbation_panel.resource_error('PT_MODEL_INVALID')
@@ -591,24 +596,15 @@ def training_collections(training):
 
 
 def _pt_continuation(arguments, training, context):
-    from agent.orchestration.active_context import current_context
     from agent.orchestration.scientific_inputs import ScientificDiagnostic
     from agent.schemas import PriorOutputRef
-    active = current_context()
-    if active is None:
-        return
     source = context.existing(arguments.get('input_path'))
     same = source and source.sha256 == training.get('source_sha256')
-    for row in active.task.get('retained_parameters', ()):
-        if row.get('tool') != PT_PREDICT or 'collection' not in row:
-            continue
+    row = context.admitted.get('collections', {}).get('target_genes')
+    if row:
         model = arguments.get('trained_model_path')
-        handles = row.get('candidates', (row['result'],))
-        groups = [group for group in active.results if group['handle'] in handles]
-        valid = isinstance(model, PriorOutputRef) and any(
-            item.binding == model.binding and item.handle in group.get('reusable_inputs', ())
-            for group in groups for item in active.items)
-        key = row['collection']
+        valid = isinstance(model, PriorOutputRef) and row['handle'] in (None, model.binding.object_id)
+        key = row['argument']
         if not valid or key not in {c['argument'] for c in training_collections(training)}:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Select the model defining this collection.')
         genes = list(training[key])
@@ -668,10 +664,6 @@ def _prepare_pt_panel(tool, arguments, training, context, catalog, vocab, reques
                     arguments[field] = supervised
                 if training.get('supervised') and set(training['supervised']) != set(supervised):
                     raise ValueError('Supervision differs from the selected PT panel.')
-                if exclusions := getattr(context, 'admitted', {}).get('pt_exclusions'):
-                    requested = perturbation_panel.supervision(set(hgnc), vocab, held_out=exclusions)
-                    if supervised != requested:
-                        raise ValueError('The declared split conflicts with the selected exclusions.')
                 return
         except ValueError as exc:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', str(exc)) from exc
@@ -689,9 +681,7 @@ def _prepare_pt_panel(tool, arguments, training, context, catalog, vocab, reques
         rows = model_gene_choices(training)
         vocab = perturbation_panel.vocabulary(expected=training.get('annotation_resources',{}).get('hgnc'))
     else:
-        from agent.orchestration.active_context import current_context
-        active = current_context()
-        if active and any('collection' in row and row['tool'] == tool for row in active.task.get('retained_parameters', ())):
+        if context.admitted.get('collections') and arguments.get('trained_model_path') is not None:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Select the accepted model defining this collection.')
         return
     if not rows:
@@ -754,47 +744,6 @@ def _prepare_osp_query(arguments, training, context):
             bindings=arguments)
 
 
-def reference_consumers(context):
-    from agent.schemas import StepOutputRef
-    return [args for name, args in context.selected.values() if name in RDI_REFERENCES
-            and isinstance(source := args.get('input_path'), StepOutputRef)
-            and source.step_id == context.step_id]
-
-
-def reference_grouping(result, context, references, common, columns, batches, count):
-    from agent.orchestration.scientific_inputs import ScientificInputRequired, ScientificInputRequirement
-    label = result.get('label')
-    # A supplied batch column that survives the join already resolves
-    # how to group the reference, even when files contain several batches.
-    if any(ref.get('weights_path') and ref.get('model_config_path')
-           and model_inputs.configuration(ref).get('batch_label') in common for ref in references):
-        return result
-    if not batches:
-        return result if label else dict(result, source_label='dataset')
-    separate = all(len(v) == 1 for v in batches) and len(set.union(*batches)) == len(batches)
-    if separate and len(batches) == count:
-        return result
-    if not separate:
-        # File provenance alone cannot decide how to group multi-batch references.
-        from agent.orchestration.scientific_inputs import _unsafe_fact_field, _unsafe_fact_value
-        fields = sorted(f for f in common if not _unsafe_fact_field(f) and not _unsafe_fact_value(f))
-        offers = [dict(handle=f'batch.column.{i}', label=f, batch_label=f) for i, f in enumerate(fields)]
-        offers.append(dict(handle='batch.files', label='One batch per input file'))
-        answer = context.answers.get('source_label')
-        if answer not in offers:
-            raise ScientificInputRequired(ScientificInputRequirement('source_label', 'source_label',
-                dependencies=('source:bytes',), offers=tuple(offers),
-                applicability=dict(operand_message='preparation.referenceBatches')), bindings=result)
-        if 'batch_label' in answer:
-            return result
-    if not label:
-        label = 'source_file'
-        while label in columns:
-            label += '_'
-        result['label'] = label
-    return result
-
-
 def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=False,
                          input_key='input_path', measurement_key='matrix_semantics', shared_declaration=False):
     import h5py
@@ -815,14 +764,8 @@ def _prepare_measurement(arguments, context, result, *, rdi=False, native_tfidf=
         fields += ('count_values.X', 'count_like.X')
     if rdi:
         batch_field = 'obs.' + result.get('batch_label', 'dataset')
-        fields += (batch_field, 'reference_batch', 'source_column')
+        fields += (batch_field,)
     props = context.properties(source, fields)
-    if rdi and 'batch_label' not in arguments:
-        selected_batch = props.get('reference_batch') or props.get('source_column')
-        common = props.get('common_fields', ())
-        if selected_batch and result.get('batch_label') not in common:
-            result['batch_label'] = selected_batch
-            batch_field = 'obs.' + selected_batch
     if rdi and props.get(batch_field) is False:
         raise ScientificInputRequired(ScientificInputRequirement('batch_label','batch_label','scalar',
             messages=('Select the observation column identifying the reference batches.',)), bindings=result)
@@ -2306,3 +2249,39 @@ def _publish(tool, args, execution_identity, result, provenance, before, source_
 
 
 OWNERS = {tool: _owner(tool) for tool in KINDS}
+
+
+def training_parameters(tool, arguments, unresolved):
+    from . import epizoo_sequence
+    settings = training_review(tool, arguments)
+    if not settings:
+        return {}
+    if unresolved.intersection(('method', 'species', 'assembly', 'resume_checkpoint', 'model_labels',
+                                'condition_column', 'control_label', 'resting_label', 'stimulated_label', 'training_genes')):
+        return dict.fromkeys(settings)
+    source = (arguments.get('resume_checkpoint') or arguments.get('weights_sha256')
+              or arguments.get('trained_model_sha256') or arguments.get('sequence_model_sha256')
+              or arguments.get('seam_weights_sha256'))
+    resource = arguments.get('model_resource_id') or arguments.get('sequence_model_resource') or arguments.get('seam_resource')
+    name = 'EpiZooSeq' if tool.name == epizoo_sequence.TRAIN else tool.name
+    start = dict(model=arguments.get('model_type') or arguments.get('method') or name,
+                 identity=source[:12] if isinstance(source, str) else '' if source else resource,
+                 resume=bool(arguments.get('resume_checkpoint') and not arguments.get('warm_start')),
+                 step=arguments.get('checkpoint_step', 0))
+    result = {key: dict(training_review=True, previous_value=value, training_start=start)
+              for key, value in settings.items()}
+    if 'warmup_steps' in result and (rule := automatic_warmup(tool.name, arguments)):
+        result['warmup_steps']['automatic_warmup'] = rule
+    return result
+
+
+def unchanged_training_default(name, value, supplied, details):
+    previous = details['previous_value']
+    if 'automatic_warmup' in details and 'steps' in supplied:
+        previous = warmup_default(supplied['steps'], **details['automatic_warmup'])
+    return previous is not None and previous == value and type(previous) is type(value)
+
+
+def supervised_fields(item, arguments, context):
+    # Holdouts are already reflected in the accepted positive list.
+    item['parameters'] = [p for p in item['parameters'] if p['argument'] not in PT_DECLARATIONS]

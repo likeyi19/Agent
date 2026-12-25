@@ -745,11 +745,8 @@ class AgentRuntime:
                     if state.lifecycle_status is RunLifecycleStatus.RUNNING
                     else RunLifecycleStatus.VALIDATED
                 )
-            elif progress.errors or progress.phase in {
-                "PREFLIGHT_FAILED",
-                "STEP_FAILED",
-                "STEPS_SKIPPED",
-            }:
+            elif progress.phase in {"PREFLIGHT_FAILED", "STEPS_SKIPPED"} or (
+                    progress.phase == "EXECUTION_COMPLETED" and progress.errors):
                 lifecycle = RunLifecycleStatus.FAILED
             else:
                 lifecycle = RunLifecycleStatus.RUNNING
@@ -760,7 +757,7 @@ class AgentRuntime:
                     preflight_verification=progress.preflight,
                     steps=progress.step_results,
                     run_verification=None,
-                    errors=progress.errors,
+                    errors=progress.errors if lifecycle is RunLifecycleStatus.FAILED else (),
                     trace=_merge_trace(base_trace, progress.trace),
                 )
             except CancellationRequestedError:
@@ -898,7 +895,7 @@ class AgentRuntime:
         completed_steps = tuple(
             result
             for result in state.steps
-            if result.status is StepStatus.SUCCEEDED
+            if result.status in (StepStatus.SUCCEEDED, StepStatus.FAILED)
         )
         return self._run_durable_execute(
             state.request,
@@ -1088,7 +1085,7 @@ class AgentRuntime:
                         StepStatus.FAILED,
                         result.attempt_count,
                         result.resolved_arguments,
-                        error=error,
+                        error=replace(error, step_id=result.step_id, tool_name=result.tool_name, attempt=result.attempt_count),
                         started_at=result.started_at,
                         finished_at=now,
                         duration_seconds=0.0,

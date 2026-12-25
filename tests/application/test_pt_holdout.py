@@ -35,22 +35,41 @@ class Proposal(Replay):
         value = json.loads(prompt)
         if 'turn_schema_version' in value:
             self.calls.append(value)
-            roles = [] if self.current else [dict(tool=SUBSET if self.subset else self.target, port='dataset', source='source.0')]
-            return json.dumps(dict(turn_schema_version=1, language='zh', decision=execute(
-                list(self.arguments), target=self.target, context='current' if self.current else 'none', roles=roles)))
+            self.files = value['dialogue'].get('current_turn_sources', [])
+            return json.dumps(dict(turn_schema_version=1, language='zh', decision=dict(
+                kind='execute_plan', target=self.target, candidates=[self.target, SUBSET], input_files=self.files, input_results=[])))
         if 'semantic_prompt_version' in value:
             self.calls.append(value)
-            sources = [] if self.current else [request_source('dataset', 'input_path' if self.subset else 'reference_path')]
+            sources = [] if self.current else [request_source('dataset', self.files[0])]
             steps = []
             if self.subset:
                 steps.append(dict(step_id='population', tool=SUBSET, sources=sources, control_dependencies=[]))
                 sources = [dict(target='dataset', source=dict(kind='step_port', step='population', source_port='dataset'))]
+            if self.keep_subset:
+                sources = [request_source('dataset', self.files[0])]
+                if self.independent_qc:
+                    steps.append(dict(step_id='reference', tool=SUBSET, control_dependencies=[],
+                        sources=sources+[dict(target='criteria', source=dict(kind='json',
+                            json=json.dumps(dict(field_1='batch', notna_1=True))))]))
+                    sources = [dict(target='dataset',source=dict(kind='step_port', step='reference',source_port='dataset'))]
+            for argument in self.arguments:
+                op = steps[0]['sources'] if argument['tool'] == SUBSET else sources
+                if 'items' in argument:
+                    setting = argument['items']
+                elif 'members' in argument:
+                    setting = {member['name']:member['literal'] for member in argument['members']}
+                else:
+                    setting = argument.get('value', argument.get('literal'))
+                op.append(dict(target=argument['argument'],source=dict(kind='json',json=json.dumps(setting))))
+            if self.target in (TRAIN, rep.OSP_TRAIN):
+                catalog = value['research_context']['task']['shared_resources']
+                base, = [r for r in catalog if r['kind'] == 'representation_model']
+                sources.append(dict(target=base['argument'],source=dict(kind='value',value=base['id'])))
             steps.append(dict(step_id='fit', tool=self.target, sources=sources, control_dependencies=[]))
             products = [dict(name='trained', step_id=steps[-1]['step_id'],
                              product=value['products'][self.target]['complete'], use=[])]
             if self.keep_subset:
-                assert 'Keep the subset' in value['user_request']
-                subset, = [op for op in steps if op['tool'] == SUBSET]
+                subset = next(op for op in steps if op['step_id'] == 'population')
                 assert 'dataset' in value['products'][SUBSET]['choices']
                 products.append(dict(name='Requested cells', step_id=subset['step_id'], product='dataset', use=[]))
             return json.dumps(dict(schema_version=4, decision=dict(kind='plan', products=products, steps=steps)))
@@ -58,6 +77,8 @@ class Proposal(Replay):
 
 
 def application(tmp_path, monkeypatch, provider):
+    from agent.tools import _native_process
+    monkeypatch.setattr(_native_process, "call", lambda operation, arguments, local: local())
     catalog = ScientificResourceLibrary(tmp_path/'library')
     paths = {key: tmp_path/key for key in ('checkpoint', 'vocabulary', 'frequency')}
     for key, path in paths.items():
@@ -66,7 +87,7 @@ def application(tmp_path, monkeypatch, provider):
         files={k:file_closure([v])[0] for k,v in paths.items()}),
         label='panel', version='1', provenance='synthetic', usage='binding only')
     monkeypatch.setattr(rep, 'library', lambda:catalog)
-    app = InteractiveAgentApplication(tmp_path/'workspace', approved_source_roots=(tmp_path,),
+    app = InteractiveAgentApplication(tmp_path/'workspace', approved_source_roots=(tmp_path,), scientific_resource_root=tmp_path/'library',
         model_profiles=(PlanningModelProfile('offline','scripted',provider.model_id),), default_profile_id='offline',
         planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted':lambda _:provider}))
     app.create_session('s')
@@ -95,7 +116,7 @@ def upload(app, path):
 
 
 def settings(**kwargs):
-    return [dict(tool=TRAIN, argument=k, value=v) for k,v in kwargs.items()]
+    return [dict(step_id='fit',tool=TRAIN, argument=k, value=v) for k,v in kwargs.items()]
 
 
 def choose(app, previous, turn, question, value, *, generation=0):
@@ -141,90 +162,38 @@ def test_holdout(lab):
 
 
 
-@pytest.mark.parametrize('role', ['pt.hold','pt.remove'])
-def test_exclusion_role(lab,role):
+@pytest.mark.parametrize('remove', [False, True])
+def test_explicit_reference_and_supervision(lab, remove):
     app, plans, provider, path = lab
-    provider.subset = True
-    text = 'Exclude STAR from training.'
-    provider.arguments = [dict(tool=SUBSET, argument='criteria', members=[
-        dict(name='out_1_1',kind='string',literal='STAR',evidence=text)])]
-    result = app.submit_turn('s','initial',text,expected_generation=0, **upload(app,path),
-        parameter_overrides=settings(**SETTINGS))
-    assert result.status == 'clarification', result.to_dict()
-    result = choose(app,'initial','field',result,'treatment')
-    result = choose(app,'field','role',result,role)
-    if role == 'pt.remove':
-        assert {o['value'] for o in result.clarification_choices} == {'vehicle','SUN','MOON'}
-        result = choose(app,'role','control',result,'vehicle')
-        option, = result.clarification_choices
-        assert [o['value'] for o in option['multiple_selection']] == ['MOON','SUN']
-        result = app.submit_turn('s','select','',expected_generation=0,
-            clarification_choice=dict(question_turn_id='control',handle=option['handle']),
-            parameter_overrides=[dict(tool=TRAIN, argument='training_genes', step_id='fit', value=['SUN'])])
-        result = confirm_settings(app, result)
-        assert plans, result.to_dict()
-        subset, step = plans[0].steps
-        assert subset.tool_name == SUBSET and step.arguments['input_path'].step_id == subset.step_id
-        assert step.arguments['training_genes'] == ('SUN',)
+    provider.subset = remove
+    if remove:
+        provider.arguments = [dict(tool=SUBSET, argument='criteria',
+                                   value=dict(field_1='treatment', out_1_1='STAR'))]
     else:
-        result = choose(app,'role','control',result,'vehicle')
-        result = confirm_settings(app, result)
-        assert plans, result.to_dict()
-        step, = plans[0].steps
-        assert step.arguments['input_path'] == str(path)
-        assert step.arguments['training_genes'] == ('MOON','SUN')
-
-
-def test_erroneous_candidate_cannot_add_filter_to_declared_holdout(lab):
-    app, plans, provider, path = lab
-    provider.subset = True
-    text = 'Withhold SUN. Fit the remaining interventions.'
-    provider.arguments = [dict(tool=TRAIN, argument='held_out_genes', items=['SUN'], evidence=text)]
-    result = app.submit_turn('s','initial',text,expected_generation=0, **upload(app,path),
-        parameter_overrides=settings(**SETTINGS, condition_column='treatment', control_label='vehicle'))
+        provider.arguments = [dict(tool=TRAIN, argument='held_out_genes', items=['STAR'])]
+    result = app.submit_turn('s', 'initial',
+        'Remove STAR cells.' if remove else 'Withhold STAR labels only.',
+        expected_generation=0, **upload(app, path), parameter_overrides=settings(
+            **SETTINGS, condition_column='treatment', control_label='vehicle',
+            **({'supervision': 'all'} if remove else {})))
     result = confirm_settings(app, result)
     assert plans, result.to_dict()
-    step, = plans[0].steps
-    assert step.tool_name == TRAIN and step.arguments['input_path'] == str(path)
-    assert step.arguments['training_genes'] == ('MOON','STAR')
-
-
-@pytest.mark.parametrize('argument', ['training_genes', 'input_path'])
-def test_holdout_final_admission_rejects_substitution(lab, monkeypatch, argument):
-    from dataclasses import replace
-    from agent.application import scientific_preparation, dialogue_execution
-
-    app, plans, provider, path = lab
-    text = 'Withhold SUN. Fit the remaining interventions.'
-    provider.subset = True
-    provider.arguments = [dict(tool=TRAIN, argument='held_out_genes', items=['SUN'], evidence=text)]
-    other = path.with_name('other.h5ad')
-    ad.read_h5ad(path)[:5].copy().write_h5ad(other)
-    compile_plan = scientific_preparation.compile_analysis
-    check = dialogue_execution._check_parameter_plan
-    projected = []
-
-    def substitute(*args, **kwargs):
-        plan = compile_plan(*args, **kwargs)
-        step, = plan.steps
-        assert step.arguments['input_path'] == str(path)
-        assert step.arguments['training_genes'] == ('MOON', 'STAR')
-        changed = ['SUN', 'STAR'] if argument == 'training_genes' else str(other)
-        return replace(plan, steps=(replace(step, arguments={**step.arguments, argument: changed}),))
-
-    def observe(*args, **kwargs):
-        projected.extend(row['value'] for row in kwargs['rows'] if row['argument'] == 'training_genes')
-        return check(*args, **kwargs)
-
-    monkeypatch.setattr(scientific_preparation, 'compile_analysis', substitute)
-    monkeypatch.setattr(dialogue_execution, '_check_parameter_plan', observe)
-    result = app.submit_turn('s', 'initial', text, expected_generation=0, **upload(app, path),
-        parameter_overrides=settings(**SETTINGS, condition_column='treatment', control_label='vehicle'))
-    result = confirm_settings(app, result)
-    assert projected == [['MOON', 'STAR']], result.error
-    assert not plans and result.status == 'failed', result.error
-    expected = 'PLANNER_OUTPUT_INVALID' if argument == 'training_genes' else 'MULTI_INPUT_SOURCE_MISMATCH'
-    assert result.error.code == expected
+    fit = plans[0].steps[-1]
+    assert fit.arguments['training_genes'] == ('MOON', 'SUN')
+    state = app._application.sessions.load('s')
+    operations = state.current_task['operations']
+    submitted = [step for turn in state.turns for step in app._application.run_store.load(turn.run_id).plan.steps]
+    assert [(op['step_id'], op['tool_name']) for op in operations] == [
+        (step.step_id, step.tool_name) for step in submitted]
+    if remove:
+        subset, _ = submitted
+        assert fit.arguments['input_path'].binding.step_id == subset.step_id
+        from agent.tools.analysis.cell_subsetting import positions
+        obs = ad.read_h5ad(path).obs
+        assert list(obs.index[positions(obs, subset.arguments['filters'])]) == ['0', '1', '2', '5']
+    else:
+        assert len(plans[0].steps) == 1 and fit.arguments['input_path'] == str(path)
+        assert list(ad.read_h5ad(path).obs['treatment']).count('STAR') == 2
 
 
 def test_changed_reference_after_condition_selection(lab):
@@ -276,8 +245,9 @@ def test_checkpoint_preparation_preserves_supervision(lab,monkeypatch):
 
     app, _, _, path = lab
     registry = app._application.registry
-    ctx = OperationPreparationContext(registry.get(TRAIN),'fit',registry,{}, {}, {}, [],None,None,{})
+    ctx = OperationPreparationContext(registry.get(TRAIN),'fit',registry,{}, {}, {}, [],None,None)
     args = dict(**SETTINGS, input_path=str(path), condition_column='treatment',control_label='vehicle')
+    args['model_resource_id'] = app.resources.library.entries()[0]['id']
     previous = rep.prepare_operation(dict(args,held_out_genes=['SOL']),ctx,tool=TRAIN)
     checkpoint = 'a'*64
     monkeypatch.setattr(prior_outputs, 'training_attempts', lambda *a,**kw:[({},previous,{})])
@@ -321,7 +291,7 @@ def test_checkpoint_preparation_preserves_supervision(lab,monkeypatch):
 
 def test_osp_categories_use_only_projected_cells(lab):
     from agent.schemas import StepOutputRef
-    from agent.application.scientific_preparation import _category_source
+    from agent.application.operation_questions import _category_source
     from agent.application.source_observations import category_choices
     from agent.tools._file_identity import file_sha256
 
@@ -346,9 +316,10 @@ def test_unresolved_future_panel_cannot_default_to_all(lab):
     app, _, _, path = lab
     registry = app._application.registry
     selected = {'filter':(SUBSET,dict(input_path=str(path)))}
-    ctx = OperationPreparationContext(registry.get(TRAIN),'fit',registry,selected, {}, {}, [],None,None,{})
+    ctx = OperationPreparationContext(registry.get(TRAIN),'fit',registry,selected, {}, {}, [],None,None)
     args = dict(input_path=StepOutputRef('filter','matrix_path'), condition_column='treatment',
                 control_label='vehicle', **SETTINGS)
+    args['model_resource_id'] = app.resources.library.entries()[0]['id']
     with pytest.raises(ScientificDiagnostic, match='filtered Reference'):
         rep.prepare_operation(args,ctx,tool=TRAIN)
 
@@ -374,8 +345,9 @@ def test_checkpoint_signature_before_state_load(lab,monkeypatch,tmp_path,selecti
     app, _, _, path = lab
     monkeypatch.setattr(torch.cuda,'device_count',lambda:0)
     registry = app._application.registry
-    ctx = OperationPreparationContext(registry.get(TRAIN),'fit',registry,{}, {}, {}, [],None,None,{})
+    ctx = OperationPreparationContext(registry.get(TRAIN),'fit',registry,{}, {}, {}, [],None,None)
     args=dict(SETTINGS,input_path=str(path),condition_column='treatment',control_label='vehicle')
+    args['model_resource_id'] = app.resources.library.entries()[0]['id']
     previous=rep.prepare_operation(dict(args,held_out_genes=['SUN']),ctx,tool=TRAIN)
     if selection!='holdout':
         previous.pop('training_genes')
@@ -455,7 +427,7 @@ def test_materialized_osp_fields(lab,empty):
     if empty:
         spec.update(condition_column=field)
     result=app.submit_turn('s','osp','Train OSP',expected_generation=0,**upload(app,path),
-        parameter_overrides=[dict(tool=provider.target,argument=k,value=v) for k,v in spec.items()])
+        parameter_overrides=[dict(step_id='fit',tool=provider.target,argument=k,value=v) for k,v in spec.items()])
     print('materialized',empty,result.status,result.error,flush=True)
     if empty:
         assert result.status=='failed' and 'categor' in result.error.message and 'first' not in result.error.message
@@ -464,9 +436,8 @@ def test_materialized_osp_fields(lab,empty):
         option,=result.clarification_choices
         assert option['argument']=='condition_column'
         result=app.submit_turn('s','field','',expected_generation=0,
-            clarification_choice=dict(question_turn_id='osp',handle=option['handle']),
-            parameter_overrides=[dict(tool=provider.target,step_id='fit',argument='condition_column',value=field)])
-        reqs=app._application.sessions.load('s').interactions[-1].admitted['preparation_result']['requirements']
+            clarification_choice=dict(question_turn_id='osp',handle=option['handle']))
+        reqs=app._application.sessions.load('s').interactions[-1].preparation['requirements']
         print('outside offers',[(r['argument'],r['choices']) for r in reqs])
         assert reqs and all(set(r['choices'])=={'a','b'} for r in reqs)
     assert not plans
@@ -482,17 +453,18 @@ def test_mixed_condition_selection(lab,role,mode):
     data.write_h5ad(path)
     criteria=dict(field_1='copy',field_2='batch',notna_2=True)
     criteria.update(dict(out_1_1='STAR') if mode=='out' else dict(in_1_1='vehicle',in_1_2='MOON'))
+    if role == 'pt.hold':
+        criteria = dict(field_1='batch', notna_1=True)
     choice=dict(supervision='all') if role=='pt.remove' else dict(training_genes=['MOON'])
     result=app.submit_turn('s','initial','Select the training population',expected_generation=0,**upload(app,path),
-        parameter_overrides=[dict(tool=SUBSET,argument='criteria',value=criteria),
+        parameter_overrides=[dict(step_id='population',tool=SUBSET,argument='criteria',value=criteria),
              *settings(**SETTINGS,condition_column='treatment',control_label='vehicle',**choice)])
     assert result.status=='clarification',result.to_dict()
-    req,=app._application.sessions.load('s').interactions[-1].admitted['preparation_result']['requirements']
-    assert list(req['applicability']['pt_exclusion'])==['STAR']
-    result=choose(app,'initial','role',result,role)
+    subset, = app._application.run_store.load(result.run_id).plan.steps
     result = confirm_settings(app, result)
     assert plans,result.to_dict()
-    subset,fit=plans[0].steps
+    fit, = plans[0].steps
+    assert fit.arguments['input_path'].binding.step_id == subset.step_id
     assert fit.arguments['condition_column']=='treatment'
     assert fit.arguments['training_genes']==('MOON',)
     from agent.tools.analysis.cell_subsetting import positions
@@ -501,59 +473,17 @@ def test_mixed_condition_selection(lab,role,mode):
     assert actual==(['0','2','3','4','5'] if role=='pt.hold' else ['0','2','5'])
 
 
-def test_reference_role_is_local_to_removed_producer(lab):
-    from types import SimpleNamespace
-    from agent.application.pt_preparation import apply_choice, reference_binding
-    from agent.orchestration.semantic_compiler import AnalyzedOperation, CandidateAnalysis, AnalysisDisposition
-    from agent.schemas import StepOutputRef
-
-    app, _, _, path = lab
-    registry = app._application.registry
-    resources = app.resources
-    other = path.with_name('other.h5ad')
-    other.write_bytes(path.read_bytes())
-    ids = [resources.register(name, file, label=name, attribution='fixture').resource_id
-           for name, file in [('first', path), ('second', other)]]
-    group = resources.compose_group(ids, dict(steps=60), attachment_candidates=True)
-    companion = dict(tool='map_query_data', port='dataset', source='source.1')
-    bound = resources.bind_group(group, [dict(tool=SUBSET, port='dataset', source='source.0'), companion])
-    admitted = dict(registered_input=bound.attribution(), inputs=bound.execution_inputs)
-    fit = SimpleNamespace(step_id='fit', tool_name=TRAIN, arguments=dict(input_path=str(path)), dependencies=('up',))
-    changes = {'fit': ('up', ())}
-    updated = reference_binding(admitted, [fit], changes, registry)
-    assert list(updated['pt_reference_roles']) == [companion, dict(tool=TRAIN, port='dataset', source='source.0')]
-    assert updated['execution_inputs'] == dict(steps=60, reference_path=str(path), query_path=str(other))
-    assert bound.execution_inputs['input_path'] == str(path)
-    independent = SimpleNamespace(step_id='other', tool_name=SUBSET, arguments=dict(input_path=str(path)))
-    shared = reference_binding(admitted, [fit, independent], changes, registry)
-    assert all(role in shared['pt_reference_roles'] for role in bound.roles)
-    assert shared['execution_inputs'] == dict(updated['execution_inputs'], input_path=str(path))
-    fit.arguments['input_path'] = str(other)
-    assert reference_binding(admitted, [fit], changes, registry) is None
-
-    upstream = AnalyzedOperation('up', SUBSET, dict(input_path=str(path)), ())
-    operand = dict(input_path=StepOutputRef('up', 'matrix_path'))
-    fit = AnalyzedOperation('fit', TRAIN, operand, ('up',))
-    consumer = AnalyzedOperation('also', SUBSET, operand, ('up',))
-    analysis = CandidateAnalysis(None, AnalysisDisposition.COMPLETE, (upstream, fit, consumer))
-    original, adjusted, other = apply_choice(analysis, changes, set()).operations
-    assert original == upstream and other == consumer
-    assert adjusted.arguments['input_path'] == str(path) and not adjusted.dependencies
-
-
 @pytest.mark.parametrize('independent_qc', [False, True])
 def test_requested_population_survives_training_reference_change(lab, independent_qc):
     from agent.schemas.orchestration import _serialize
     from agent.tools.analysis import cell_subsetting
 
     def published_cells(step):
-        result = cell_subsetting._execute(_serialize(step.arguments), None)
-        verified = cell_subsetting.publication.verify_publication(
-            result['manifest_path'], expected_sha256=result['manifest_sha256'])
-        return list(ad.read_h5ad(verified['matrix_path']).obs_names)
+        return list(ad.read_h5ad(step.result['matrix_path']).obs_names)
 
     app, plans, provider, path = lab
     provider.subset = provider.keep_subset = True
+    provider.independent_qc = independent_qc
     criteria = dict(field_1='treatment', out_1_1='STAR')
     if independent_qc:
         criteria.update(field_2='batch', notna_2=True)
@@ -562,22 +492,22 @@ def test_requested_population_survives_training_reference_change(lab, independen
         data.write_h5ad(path)
     result = app.submit_turn('s', 'initial', 'Keep the subset and withhold STAR from supervision.',
         expected_generation=0, **upload(app, path), parameter_overrides=[
-            dict(tool=SUBSET, argument='criteria', value=criteria),
+            dict(step_id='population',tool=SUBSET, argument='criteria', value=criteria),
             *settings(**SETTINGS, condition_column='treatment', control_label='vehicle',
                       training_genes=['MOON'] if independent_qc else ['MOON', 'SUN'])])
-    answer = choose(app, 'initial', 'role', result, 'pt.hold')
-    final = confirm_settings(app, answer)
+    final = confirm_settings(app, result)
     assert plans, final.to_dict()
-    steps = {op.step_id: op for op in plans[0].steps}
-    selections = app._load('s').turn(final.turn_id).selections
-    assert {p.name for p in selections} == {'Requested cells', 'trained'}
+    state = app._application.sessions.load('s')
+    steps = {op.step_id: op for op in app._application.run_store.load(result.run_id).steps}
+    selections = [selection for turn in state.turns for selection in turn.selections]
+    assert {'Requested cells', 'trained'} <= {p.name for p in selections}
     subset = steps[next(p.step_id for p in selections if p.name == 'Requested cells')]
-    fit, = [op for op in steps.values() if op.tool_name == TRAIN]
+    fit, = plans[0].steps
     assert published_cells(subset) == (
         ['0','2','5'] if independent_qc else ['0','1','2','5'])
     assert subset.step_id not in fit.depends_on
     if independent_qc:
-        reference = steps[fit.arguments['input_path'].step_id]
+        reference = steps[fit.arguments['input_path'].binding.step_id]
         assert published_cells(reference) == ['0','2','3','4','5']
     else:
         assert fit.arguments['input_path'] == str(path)

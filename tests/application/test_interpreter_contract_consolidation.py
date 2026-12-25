@@ -1,4 +1,5 @@
 """Joint live-schema/Parser witnesses; no provider or scientific execution."""
+from tests.argument_examples import literal_values
 from copy import deepcopy
 from dataclasses import asdict
 import hashlib
@@ -8,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from agent.application.dialogue_evidence import DetailRequest
-from agent.application.raw_handoff import empty
 from agent.application.turn_decisions import (
     IntentError, ScalarChoiceArgument, decision_schema, interpret, parse_decision,
 )
@@ -27,6 +27,12 @@ def offered(registry, sources=1, groups=0, pending=None):
     if pending:
         public['dialogue']['pending_prerequisite'] = dict(handle='@'+pending, field=pending)
     return public
+
+
+def scoped(public,arguments):
+    public['dialogue']['current_task']=dict(task_id='task',operations=[
+        dict(step_id='method',tool_name=arguments[0]['tool'],status='pending')])
+    return dict(kind='set_arguments',task_id='task',step_id='method',arguments=arguments)
 
 
 def question(**changes):
@@ -62,10 +68,12 @@ def test_exact_preserved_g1_and_explicit_future_delivery(registry):
     assert hashlib.sha256(SAVED['response'].encode()).hexdigest() == SAVED['response_sha256']
     wire = json.loads(SAVED['response'])
     joint(offered(registry), wire['decision'], valid=False, parsed=False, utterance=SAVED['utterance'])
-    valid = deepcopy(wire['decision'])
-    valid.update(visualization=None, delivery=['explanation', 'visualization'])
-    parsed = joint(offered(registry), valid, utterance=SAVED['utterance'])
-    assert parsed.bam.source == 'source.0' and parsed.bam.species == wire['decision']['bam']['species']
+    public = offered(registry)
+    public['dialogue']['selected_sources'][0]['input_type'] = 'bam'
+    decision = execute([],target='run_snapatac2',delivery=['explanation','visualization'],
+                       input_files=['source.0'])
+    parsed = joint(public, decision, utterance=SAVED['utterance'])
+    assert parsed.input_files == ('source.0',)
     assert parsed.delivery == ('explanation', 'visualization')
 
 
@@ -75,14 +83,14 @@ def test_exact_preserved_g1_and_explicit_future_delivery(registry):
 def test_required_visualization_offers(registry, sources, groups, kind):
     visualization = (dict(kind=kind, source='g0' if groups else None) if kind == 'qc' else
                      dict(kind=kind, coordinates='g0' if groups else None, activity='g0' if groups else None))
-    joint(offered(registry, sources, groups), execute([], roles=[], visualization=visualization),
+    joint(offered(registry, sources, groups), execute([], visualization=visualization),
           valid=bool(groups), parsed=bool(groups))
     if groups:
         joint(offered(registry, sources, groups), question(visualization=visualization))
 
 
 def test_planned_new_categorical_operands_remain_available(registry):
-    joint(offered(registry, 0), execute([], roles=[], visualization=dict(coordinates='new', labels='new', field='result:cluster')))
+    joint(offered(registry, 0), execute([], visualization=dict(coordinates='new', labels='new', field='result:cluster')))
     joint(offered(registry), execute([], visualization=dict(coordinates='new', labels='source.0', field='source:cluster')))
 
 
@@ -129,22 +137,19 @@ def test_guidance_alternatives(registry, targets, candidate, valid):
                       candidate=candidate), valid=valid, parsed=valid)
 
 
-def test_ordinary_role_answer_must_answer_something(registry):
-    public = offered(registry, pending='roles')
-    value = dict(kind='answer_roles', pending='@roles', roles=[], arguments=[])
-    joint(public, value, valid=False, parsed=False)
-    joint(public, value | dict(roles=[dict(tool='run_scanpy', port='dataset', source='source.0')]))
-    joint(public, value | dict(arguments=[dict(tool='run_scanpy', argument='function_name', native_function='pp.scale',
-          value='pp.scale', literal='pp.scale', evidence='pp.scale')]), utterance='Run pp.scale.')
+def test_retired_role_wires_do_not_authorize_changes(registry):
+    public = offered(registry)
+    for roles in ([], [dict(tool='run_scanpy', port='dataset', source='source.0')]):
+        joint(public, dict(kind='answer_roles', pending='@roles', roles=roles, arguments=[]),
+              valid=False, parsed=False)
 
 
-@pytest.mark.parametrize('field', ['bam', 'fastq', 'fragments', 'annotation', 'epizoo'])
-def test_specialized_role_answers_retain_declarations(registry, field):
-    value = asdict(empty(field))
-    if field == 'fastq': value['members'] = []
-    value['species' if field != 'epizoo' else 'scientific_name'] = 'human' if field != 'epizoo' else 'Homo sapiens'
-    joint(offered(registry, pending='roles'), dict(kind='answer_roles', pending='@roles', roles=[], arguments=[],
-          **{field:value}, **({'annotation':None} if field in ('fastq','bam','fragments') else {}), unknown_fields=[]))
+@pytest.mark.parametrize('field', ['bam', 'fastq', 'fragments', 'annotation'])
+def test_specialized_declarations_retain_species(registry, field):
+    target = 'run_chromap' if field == 'fastq' else 'annotate_scATAC_cell_types' if field == 'annotation' else 'run_snapatac2'
+    decision = proposal(field, None, target)['decision']
+    decision[field]['species'] = 'human'
+    joint(offered(registry), decision, valid=False, parsed=False)
 
 
 @pytest.mark.parametrize('delivery,valid,parsed', [(['files_only'],True,True),
@@ -154,14 +159,15 @@ def test_delivery_exclusivity_and_deterministic_uniqueness(registry, delivery, v
     joint(offered(registry), execute([], delivery=delivery), valid=valid, parsed=parsed)
 
 
-@pytest.mark.parametrize('field,key,bound', [('bam','species',128), ('bam','assembly',128),
-    ('fastq','species',128), ('fragments','species',128), ('fragments','assembly',128), ('fastq','namespace',64)])
-def test_declaration_text_domains(registry, field, key, bound):
-    value = proposal(field, None, 'run_chromap' if field=='fastq' else 'run_snapatac2')['decision']
-    value[field][key] = 'a' * bound
-    joint(offered(registry), value)
-    value[field][key] += 'a'
-    joint(offered(registry), value, valid=False, parsed=False)
+@pytest.mark.parametrize('field', ['fastq','bam','external_fragments','fasta'])
+def test_typed_source_reference_is_independent_of_target(registry, field):
+    public = offered(registry)
+    public['dialogue']['selected_sources'][0]['input_type'] = field
+    value = dict(kind='execute_plan',target='run_snapatac2',candidates=['run_snapatac2'],
+                 input_files=['source.0'],input_results=[])
+    assert joint(public,value).input_files == ('source.0',)
+    assert not accepts(decision_schema(public),dict(turn_schema_version=1,
+        decision=dict(value,input_files=['unknown'])))
 
 
 @pytest.mark.parametrize('length', [80,81,256])
@@ -171,9 +177,9 @@ def test_offered_field_domain_does_not_relax_literal_or_scalar_choices(registry,
     public['dialogue']['source_fields'][0]['fields'] = [name]
     arg = dict(tool='annotate_scATAC_cell_types', argument='group_column', source='source.0', mode='offered',
                value=name, literal=name, evidence=name)
-    joint(public, execute([arg], target='annotate_scATAC_cell_types'), utterance='Use '+name+'.')
+    joint(public, scoped(public,[arg]), utterance='Use '+name+'.')
     arg['mode'] = 'literal'
-    joint(public, execute([arg], target='annotate_scATAC_cell_types'), utterance='Use '+name+'.',
+    joint(public, scoped(public,[arg]), utterance='Use '+name+'.',
           valid=length<=80, parsed=length<=80)
     if length>80:
         with pytest.raises(ValueError): ScalarChoiceArgument('tool','argument','x',0,1,name)
@@ -198,53 +204,25 @@ def test_integral_protocol_numbers_normalize_and_keep_ranges(registry):
 
 
 @pytest.mark.parametrize('field,operation,target', CASES)
-def test_integral_taxonomy_id_schema_and_parser(registry, field, operation, target):
+def test_taxonomy_cannot_enter_through_retired_task_declarations(registry,field,operation,target):
     decision = proposal(field, operation, target)['decision']
     key = 'taxonomy_id' if field == 'epizoo' else 'species'
-    parsed = []
-    for taxon in (9606, 9606.0):
-        decision[field][key] = taxon
-        result = joint(offered(registry), decision)
-        assert type(getattr(getattr(result, field), key)) is int
-        parsed.append(result)
-    assert parsed[0] == parsed[1]
+    for value in (9606, 9606.0, True, 9606.5, '9606'):
+        decision[field][key] = value
+        joint(offered(registry), decision, valid=False, parsed=False)
 
 
-@pytest.mark.parametrize('token', [
-    '9606.5', '9606.000000000000001', '9605.999999999999999', '1e-400',
-    'true', 'false', 'NaN', 'Infinity', '-Infinity', '0', '-1.0', '2147483648', '2147483648.0',
-])
-def test_invalid_taxonomy_id_wire_cannot_normalize(token):
-    wire = proposal('fragments', None, 'run_snapatac2')
-    raw = json.dumps(wire).replace('"species": null', '"species": ' + token)
-    with pytest.raises(IntentError, match='invalid_decision'):
-        parse_decision(raw, utterance='Analyze these data.')
-
-
-def test_taxonomy_id_exact_wire_forms_in_pending_and_downstream_declarations():
-    decision = proposal('fragments', None, 'run_snapatac2')['decision']
-    annotation = proposal('annotation', None, 'annotate_scATAC_cell_types')['decision']['annotation']
-    value = dict(kind='answer_roles', pending='@roles', roles=[], arguments=[], unknown_fields=[],
-                 fragments=decision['fragments'], annotation=annotation)
-    wire = dict(turn_schema_version=1, decision=value)
-    raw = json.dumps(wire)
-    normalized = parse_decision(raw.replace('"species": null', '"species": 1.009e4'),
-                                utterance='Use taxon 1.009e4.')
-    for declaration in (normalized.fragments, normalized.annotation):
-        assert type(declaration.species) is int and declaration.species == 10090
-    wire['decision']['annotation']['species'] = 2**31 - 1
-    assert parse_decision(json.dumps(wire)).annotation.species == 2**31 - 1
-
-
-@pytest.mark.parametrize('value', [True,False,None])
-@pytest.mark.parametrize('answer', [False,True])
-def test_annotation_umap_tristate_on_initial_and_pending_declarations(registry,value,answer):
-    decision = proposal('annotation',None,'annotate_scATAC_cell_types')['decision']
-    decision['annotation']['generate_umap'] = value
-    if answer:
-        decision=dict(kind='answer_roles', pending='@roles', roles=[], arguments=[], annotation=decision['annotation'], unknown_fields=[])
-    result = joint(offered(registry,pending='roles' if answer else None),decision)
-    assert result.annotation.generate_umap is value
+@pytest.mark.parametrize('taxon', ['9606','10090','NCBITaxon:9606'])
+def test_taxonomy_stays_with_the_selected_annotation_operation(registry,taxon):
+    from agent.application.scientific_task import _apply_settings
+    from types import SimpleNamespace
+    tool = 'annotate_scATAC_cell_types'
+    operations = {key:dict(tool_name=tool,sources=[]) for key in ('first','second')}
+    row = dict(step_id='second',tool=tool,argument='species',value=taxon,origin='structured')
+    _apply_settings(SimpleNamespace(utterance='',turn_id='turn',snapshot={}),
+                    dict(arguments=[row]),registry,operations)
+    assert operations['second']['settings']['species']['value'] == taxon
+    assert 'settings' not in operations['first']
 
 
 def test_valid_bam_future_visualization_reaches_candidate_without_science(tmp_path):
@@ -253,7 +231,9 @@ def test_valid_bam_future_visualization_reaches_candidate_without_science(tmp_pa
             data=json.loads(prompt)
             if 'turn_schema_version' in data:
                 self.calls.append(data)
-                wire=json.loads(SAVED['response'])
+                wire=proposal('bam',None,'run_snapatac2')
+                wire['decision']['bam'].update(json.loads(SAVED['response'])['decision']['bam'])
+                wire['decision']['bam']['source']=data['dialogue']['current_turn_sources'][0]
                 wire['decision'].update(visualization=None,delivery=['explanation','visualization'])
                 assert accepts(response_schema,wire)
                 return json.dumps(wire)
@@ -266,7 +246,7 @@ def test_valid_bam_future_visualization_reaches_candidate_without_science(tmp_pa
         registered_input=app.resources.compose_group([record.resource_id],attachment_candidates=True))
     assert result.status=='clarification', result.to_dict()
     state=app._application.sessions.load('session');current=state.interactions[-1]
-    assert current.preparation['candidate_id'] and current.utterance==SAVED['utterance']
+    assert current.preparation['task_id']==state.active_task_id and current.utterance==SAVED['utterance']
     assert current.admitted['delivery']==('explanation','visualization')
     assert not executor.plans and not state.turns and not state.revisions
 
@@ -291,12 +271,12 @@ def test_raw_wire_large_integral_offset_preserves_its_exact_value():
 
 def test_protocol_normalization_does_not_change_scientific_json_or_span_coordinates(registry):
     # A scientific JSON member still belongs to the existing scientific decoder.
-    from agent.application.dialogue_execution import _bind_arguments
     literal='{"max_value": 4.0}'
     utterance='Run run_scanpy pp.scale with '+literal+'.'
     argument=dict(tool='run_scanpy',argument='kwargs',native_function='pp.scale',literal=literal,evidence=literal)
-    result=joint(offered(registry),execute([argument]),utterance=utterance)
-    value=_bind_arguments(registry,utterance,{},result.arguments)['run_scanpy__pp_scale__kwargs']['max_value']
+    public=offered(registry)
+    result=joint(public,scoped(public,[argument]),utterance=utterance)
+    value=literal_values(registry,utterance,{},result.arguments)['run_scanpy__pp_scale__kwargs']['max_value']
     assert type(value) is float and value==4.0
     from agent.application.turn_decisions import ScopedArgument
     with pytest.raises(ValueError): ScopedArgument('run_scanpy','kwargs','x',0.0,1)
@@ -314,10 +294,10 @@ def test_finite_protocol_exponent_and_existing_integer_decoder_bound():
 @pytest.mark.parametrize('key,value', [
     ('references',['g0','g0']), ('input_results',['g0','g0']), ('unfulfilled',['Optional clause','Optional clause']),
     ('retain_parameters',[dict(result='g0',argument='kwargs')]*2),
-    ('roles',[dict(tool='run_scanpy',port='dataset',source='source.0')]*2),
+    ('input_files',['source.0','source.0']),
 ])
 def test_collection_duplicates_remain_deterministic_rejections(registry,key,value):
-    joint(offered(registry,groups=1),execute([],**{key:value}),valid=True,parsed=False)
+    joint(offered(registry,groups=1),execute([],**{key:value}),valid=key != 'retain_parameters',parsed=False)
 
 
 @pytest.mark.parametrize('structured',[False,True])
@@ -327,7 +307,8 @@ def test_compound_argument_identities_remain_deterministic(registry,structured):
     arguments=[argument,deepcopy(argument)]
     if structured:
         argument['members'].append(deepcopy(member));arguments=[argument]
-    joint(offered(registry),execute(arguments),valid=True,parsed=False,utterance='Run run_scanpy pp.scale with max_value=4.')
+    public=offered(registry)
+    joint(public,scoped(public,arguments),valid=True,parsed=False,utterance='Run run_scanpy pp.scale with max_value=4.')
 
 
 def test_pending_choice_uniqueness_and_exact_grounding_are_still_required(registry):
@@ -336,22 +317,28 @@ def test_pending_choice_uniqueness_and_exact_grounding_are_still_required(regist
     joint(public,dict(kind='clarify',reason='ambiguous_parameter',choices=['run_scanpy.kwargs']*2),valid=True,parsed=False)
     argument=dict(tool='run_scanpy',argument='kwargs',native_function='pp.scale',
         members=[dict(name='max_value',kind='number',literal='4',evidence='max_value=4')])
-    joint(offered(registry),execute([argument]),valid=True,parsed=False,utterance='Run run_scanpy pp.scale with max_value requested.')
+    public=offered(registry)
+    joint(public,scoped(public,[argument]),valid=True,parsed=False,utterance='Run run_scanpy pp.scale with max_value requested.')
 
 
 def test_source_free_pending_roles_keeps_parameter_answer_but_no_source_association(registry):
     public=offered(registry,sources=0,pending='roles')
     argument=dict(tool='run_scanpy',argument='function_name',native_function='pp.scale',
         value='pp.scale',literal='pp.scale',evidence='pp.scale')
-    joint(public,dict(kind='answer_roles',pending='@roles',roles=[],arguments=[argument]),utterance='Run pp.scale.')
+    joint(public,scoped(public,[argument]),utterance='Run pp.scale.')
 
 
-@pytest.mark.parametrize('field',['bam','fastq','fragments'])
-@pytest.mark.parametrize('value',[True,False,None])
-def test_downstream_annotation_exposes_the_same_umap_declaration(registry,field,value):
-    decision=proposal(field,None,'run_chromap' if field=='fastq' else 'run_snapatac2')['decision']
-    decision['annotation']=asdict(empty('annotation'))|dict(generate_umap=value)
-    assert joint(offered(registry),decision).annotation.generate_umap is value
+@pytest.mark.parametrize('field',['bam','fastq','external_fragments','h5ad'])
+@pytest.mark.parametrize('generate',[True,False,None])
+def test_annotation_visualization_on_explicitly_selected_source(registry,field,generate):
+    public=offered(registry)
+    public['dialogue']['selected_sources'][0]['input_type']=field
+    decision=execute([],target='annotate_scATAC_cell_types',input_files=['source.0'],
+                     visualization=dict(coordinates='new',labels='new',field='result:cluster') if generate else None,
+                     delivery=['visualization'] if generate else ['files_only'] if generate is False else [])
+    result=joint(public,decision)
+    assert result.input_files == ('source.0',)
+    assert result.delivery == tuple(decision['delivery']) and result.visualization == decision['visualization']
 
 
 def test_joint_embedding_columns_and_numeric_budget_offer_their_registered_forms(registry):

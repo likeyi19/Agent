@@ -5,9 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.application.turn_decisions import (Execute, RequestRoles, IntentError,
+from agent.application.turn_decisions import (Execute, IntentError,
     decision_schema, parse_decision)
-from agent.application.raw_handoff import AnnotationDeclaration
 from agent.application.dialogue_execution import _research_intent, planning_task
 from agent.application.session_state import Interaction
 from test_interpretation_protocol import accepts
@@ -41,27 +40,24 @@ def test_invalid_or_unoffered_scientific_inputs_are_rejected(handles):
 
 
 def test_new_annotation_schema_can_express_the_documented_context_and_input_selection():
-    # Before the correction this branch omitted context despite instructions.
-    decision = dict(kind='request_roles', target='annotate_scATAC_cell_types',
-        required_roles=[], roles=[], arguments=[], context='none', input_results=['g0'],
-        references=[], delivery=[], unfulfilled=[], visualization=None, comparison=None,
-        retain_parameters=[], annotation=asdict(AnnotationDeclaration(grouping_strategy='reuse_only')))
-    # The current schema uses the existing raw schema vocabulary, including optional fields.
-    from agent.application.raw_handoff import schema
-    for key in set(decision['annotation'])-set(schema('annotation')['properties']):
-        decision['annotation'].pop(key)
+    from test_interpretation_protocol import context
+    from agent.orchestration import build_default_tool_registry
+    public = context(build_default_tool_registry())
+    public['dialogue']['result_groups'] = [dict(handle='g0',tool='run_snapatac2')]
+    decision = dict(kind='execute_plan', target='annotate_scATAC_cell_types',
+        candidates=['annotate_scATAC_cell_types'], input_files=[], input_results=['g0'])
     wire=dict(turn_schema_version=1, decision=decision)
-    assert accepts(decision_schema(), wire)
+    assert accepts(decision_schema(public), wire)
     parsed=parse_decision(json.dumps(wire))
-    assert isinstance(parsed, RequestRoles) and parsed.input_results == ('g0',)
+    assert isinstance(parsed, Execute) and parsed.input_results == ('g0',)
 
 
-def test_old_annotation_wire_stays_readable_with_no_new_implicit_inputs():
+def test_retired_role_wire_is_not_execution_authority():
     wire=dict(turn_schema_version=1, decision=dict(kind='request_roles',
         target='annotate_scATAC_cell_types', required_roles=[], roles=[],
-        annotation=asdict(AnnotationDeclaration())))
-    parsed=parse_decision(json.dumps(wire))
-    assert parsed.context == 'none' and parsed.input_results == ()
+        annotation=dict()))
+    with pytest.raises(IntentError):
+        parse_decision(json.dumps(wire))
 
 
 @pytest.fixture
@@ -191,7 +187,7 @@ def test_exact_inputs_survive_prerequisite_continuation_and_handle_reordering(ca
     # Other groups can be added without changing the selected reference.
     captured['dialogue']['outputs'].pop()
     reply=Interaction('reply','Use the requested parameter','revision',1,captured,admitted=dict(
-        kind='execute',operation='plan',continuation=dict(origin_turn_id='new',binding_turn_id='new',field='parameters')))
+        kind='execute',operation='plan',input_results=['g0']))
     state.interactions=(origin,reply)
     context,_=sessions.execution_context_for_interaction('session','reply')
     assert context.task['input_results']==('g0',)

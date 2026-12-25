@@ -228,7 +228,7 @@ def _proposal_structure(proposal, registry):
     return dict(target=identity(target),
         registered_target=type(target) is str and target in tools,
         context=context if context in ('none', 'current') else None,
-        arguments=arguments, roles=[role(r) for r in getattr(proposal, 'roles', ())],
+        arguments=arguments,
         reference_count=len(getattr(proposal, 'references', ())))
 
 
@@ -632,14 +632,11 @@ class DiagnosedPlanningAttempt:
 @dataclass(frozen=True)
 class DiagnosedCandidateAttempt:
     """A parsed scientific candidate; deliberately has no executable plan."""
-    analysis: object
+    decision: object
     context: PlanningDiagnosticContext
     diagnostics: tuple[PlanningDiagnostic, ...]
 
     def __post_init__(self):
-        from .semantic_compiler import CandidateAnalysis, AnalysisDisposition
-        if not isinstance(self.analysis, CandidateAnalysis):
-            raise TypeError('Candidate acquisition requires an analyzed candidate.')
         if not isinstance(self.context, PlanningDiagnosticContext):
             raise TypeError('Invalid candidate diagnostic context.')
         if not isinstance(self.diagnostics, tuple) or any(not isinstance(d, PlanningDiagnostic) for d in self.diagnostics):

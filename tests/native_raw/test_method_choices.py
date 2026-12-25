@@ -1,4 +1,5 @@
 """Planner method choices use existing scalar ports; no live provider or PBMC data."""
+from tests.argument_examples import literal_values
 from hashlib import sha256
 from pathlib import Path
 import pytest
@@ -97,12 +98,11 @@ def test_explicit_native_function_keeps_omitted_defaults(reverse, sample):
 
 def test_user_counting_declaration_uses_existing_function_scope():
     from agent.application.turn_decisions import _ground_declaration, _scientific_arguments
-    from agent.application.dialogue_execution import _bind_arguments
     text = 'Use fragment-overlap counts for the matrix.'
     raw = dict(tool=TOOL, argument='counting_strategy', native_function=FUNCTION,
                value='fragment', literal='fragment-overlap counts', evidence='fragment-overlap counts')
     declarations = _scientific_arguments([_ground_declaration(raw, text)])
-    assert _bind_arguments(build_default_tool_registry(), text, {}, declarations) == {
+    assert literal_values(build_default_tool_registry(), text, {}, declarations) == {
         input_name(TOOL, FUNCTION, 'counting_strategy'): 'fragment'}
 
 

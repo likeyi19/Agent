@@ -12,7 +12,7 @@ from agent.schemas.orchestration import _JsonModel, _serialize, freeze_json_mapp
 from agent.orchestration.scientific_inputs import ScientificInputRequired
 from .turn_decisions import IntentError, _object, _shape
 from .session_state import SessionConflictError
-from .turn_context import result_groups as _result_groups, input_origins, offered_groups
+from .turn_context import input_origins, offered_groups
 from .sequence_result_details import DETAIL_SECTIONS as SEQUENCE_SECTIONS, SECTIONS as SEQUENCE_DETAILS
 
 def _scientific(interaction):
@@ -128,12 +128,9 @@ def validate_capture(state, interaction, preceding):
     if value is None:
         return
     keys = ('outputs' if 'outputs' in value else 'turn_count', 'predecessor', 'requested_predecessor', 'ambiguous')
-    _shape(_serialize(value), keys + tuple(k for k in ('context', 'results', 'source_fields', 'source_view', 'prerequisite_capture_version') if k in value))
+    _shape(_serialize(value), keys + tuple(k for k in ('context', 'results', 'source_fields', 'source_view', 'prerequisite_capture_version', 'direct') if k in value))
     if 'prerequisite_capture_version' in value and (type(value['prerequisite_capture_version']) is not int or value['prerequisite_capture_version'] != 2):
         raise ValueError('Invalid prerequisite capture version.')
-    if 'source_fields' in value or 'source_view' in value:
-        from .dialogue_execution import validate_source_fields
-        validate_source_fields(interaction, preceding)
     if type(value['ambiguous']) is not bool:
         raise ValueError('Invalid dialogue capture.')
     predecessor = value['predecessor']
@@ -172,7 +169,9 @@ def public(captured, state, registry, *, sessions, groups, files, execution_inpu
         focus['detail'] = _serialize(previous.admitted['detail'])
     sessions._discovery_runs = {}
     runs = {}
-    outputs, descriptions, groupings = [], [], []
+    descriptions = []
+    task_ids = {op['run_id']:t['task_id'] for t in state.tasks.values() if t.get('objective')
+                for op in t['operations'] if op.get('run_id')}
     for group in groups:
         item = group['canonical']
         locator = group['locator']
@@ -187,17 +186,16 @@ def public(captured, state, registry, *, sessions, groups, files, execution_inpu
                 runs[locator.run_id] = {}
         step, planned = runs[locator.run_id].get(locator.step_id, (None, None))
         group['derived_from'] = inputs(locator.run_id, planned) if planned else []
-        entry = dict(handle=group['handle'], canonical_output=item['handle'], name=item['output_name'],
-                     tool=step.tool_name if step else None, outputs=[m['handle'] for m in group['members']],
+        entry = dict(handle=group['handle'], step_id=locator.step_id, name=item['output_name'],
+                     source_port=locator.source_port, version=item.get("version"),
+                     tool=step.tool_name if step else None,
                      derived_from=group['derived_from'], outcome=step.status.value if step else 'unavailable')
+        if locator.run_id in task_ids:
+            entry['task_id'] = task_ids[locator.run_id]
         if step:
             for field in ('n_cells', 'n_features', 'n_groups', 'embedding_dim'):
                 if type(step.result.get(field)) is int:
                     entry[field] = step.result[field]
-            from .annotation_groups import grouping
-            row = grouping(step, locator.run_id, locator.accepted_step_sha256)
-            if row:
-                groupings.append({k:row[k] for k in ('handle','n_cells','n_groups','resolution')})
             function = (step.resolved_arguments or {}).get('function_name')
             if function:
                 entry['recorded_function'] = function
@@ -220,11 +218,8 @@ def public(captured, state, registry, *, sessions, groups, files, execution_inpu
                     entry['subjects'] = dict(candidates=subject_candidates(r['branch_id'] for r in branches),
                                              complete=step.result.get('branches_omitted') == 0)
         descriptions.append(entry)
-        for member in group['members']:
-            outputs.append(dict(handle=member['handle'], output_name=member['output_name'],
-                                **({'subjects':entry['subjects']} if 'subjects' in entry else {})))
     from .scientific_guidance import predecessor_public
-    result = dict(guidance_predecessor=predecessor_public(previous), outputs=outputs, result_groups=descriptions, annotation_group_results=groupings,
+    result = dict(guidance_predecessor=predecessor_public(previous), result_groups=descriptions,
         predecessor=focus, ambiguous_predecessor=value['ambiguous'], tools=list(registry.planning_names))
     from .guidance_selection import public_candidates
     result['execution_candidates'] = public_candidates(state, captured)
@@ -301,6 +296,9 @@ def admit(sessions, interaction, question, *, allow_unavailable=False):
             result = {k:item[k] for k in ('revision_id', 'output_name', 'accepted_step_sha256')}
             result['subject'] = subject
         elif target.output in ('@focus', '@previous'):
+            if not offered and prior is None:
+                raise IntentError('unavailable_context', diagnostic_reason='unavailable_result_referent',
+                                  operand=operand + '.output')
             if prior is None:
                 raise IntentError('ambiguous_predecessor' if captured['ambiguous'] else 'ambiguous_subject',
                     diagnostic_reason='missing_discussion_predecessor', operand=operand + '.output')
@@ -527,7 +525,13 @@ def context(sessions, session_id, admitted, *, evidence_targets=None, historical
         locator = view.source.output_locator
         run = runs[locator['run_id']] if completion_run is not None else sessions._application.run_store.load(locator['run_id'])
         operation_index = locator.get('operation_index')
-        labels[-1]['identity'] = dict(revision_id=revision.revision_id,
+        objects = [o for o in revision.outputs if o.run_id == locator['run_id']
+                   and o.step_id == locator['step_id'] and operation_index is None]
+        obj = next((o for o in objects if o.name == target['output_name']), None)
+        if completion_run is not None:
+            labels[-1]['products'] = [dict(object_id=o.identity, name=o.name,
+                field=o.output_key, port=o.source_port) for o in objects]
+        labels[-1]['identity'] = dict(**(dict(object_id=obj.identity) if obj else {}), revision_id=revision.revision_id,
             parent_revision_id=revision.parent_revision_id, run_id=locator['run_id'],
             step_id=locator['step_id'], accepted_step_sha256=locator['accepted_step_sha256'],
             **({} if operation_index is None else dict(operation_index=operation_index)))
@@ -830,7 +834,8 @@ class _AnswerFailure(ValueError):
 def _language_complete(model, prompt, schema):
     try:
         return model.complete(prompt=prompt, response_schema=schema)
-    except (ValueError, TypeError, KeyError, RuntimeError, OSError, AttributeError) as exc:
+    except Exception as exc:
+        # A provider failure cannot revoke the completed call or pending controls.
         reason = ('provider_request_too_large' if getattr(exc, 'code', None) == 'PROVIDER_REQUEST_TOO_LARGE'
                   else 'provider_failure')
         from agent.orchestration.error_policy import BUILTIN_ERROR_CODES
@@ -838,7 +843,7 @@ def _language_complete(model, prompt, schema):
         raise _AnswerFailure('provider', reason, code if code in BUILTIN_ERROR_CODES else None) from exc
 
 
-def _diagnose(stage, reason, *, context=None, candidate=None, evidence=None):
+def _diagnose(stage, reason, *, context=None, candidate=None, evidence=None, recommendations=None):
     """Record bounded identifiers and fingerprints for a failed answer."""
     try:
         import hashlib
@@ -906,6 +911,10 @@ def response_schema(public, claims):
     fields['language'] = RESPONSE_LANGUAGE_SCHEMA
     if public.get('summary_candidates'):
         fields['summary'] = dict(references(c['id'] for c in public['summary_candidates']))
+    available = [row['object_id'] for row in public.get('scientific_objects', ()) if row['status'] == 'none']
+    if available:
+        fields['recommendations'] = dict(type='array', items=_object(dict(
+            object_id=dict(type='string', enum=available), reason=dict(type='string'))))
     return _object(fields)
 
 
@@ -927,8 +936,10 @@ ANSWER_INSTRUCTIONS = (
 )
 
 DELIVERY_INSTRUCTIONS = (
-    'For execution outcomes, explain the observed status, actual methods and provenance. Distinguish current '
-    'outputs and explicit choices from earlier results, defaults and reused settings. Use saved delivery '
+    'For execution outcomes, explain the observed status, actual methods and provenance. '
+    'When task operations have different outcomes, report successful results alongside failed or waiting operations. '
+    'Use their failure codes and missing inputs. Never infer overall success from an available output. '
+    'Distinguish current outputs and explicit choices from earlier results, defaults and reused settings. Use saved delivery '
     'descriptors for figures and exports, and distinguish availability from confirmed transfer. Explain failures '
     'in researcher-facing language and leave internal error codes and exception details to the technical record.',
 )
@@ -1007,6 +1018,10 @@ def generate(model, question, focus, public, claims, *, diagnostic=None, convers
     # Keep the exact pins for freshness and delivery. The model cites claim IDs.
     evidence = dict(public)
     instructions = ANSWER_INSTRUCTIONS
+    if any(row['status'] == 'none' for row in public.get('scientific_objects', ())):
+        instructions += ('You may recommend retaining objects with status none for future use across laboratory '
+                         'conversations. Give the object_id and a short scientific reuse reason. Return [] if none. '
+                         'A recommendation does not authorize sharing.',)
     if focus == 'outcome':
         instructions += DELIVERY_INSTRUCTIONS + OUTCOME_INSTRUCTIONS
     if public.get('targets'):
@@ -1040,6 +1055,10 @@ def generate(model, question, focus, public, claims, *, diagnostic=None, convers
     if diagnostic is not None:
         diagnostic['candidate'] = result
     try:
+        if isinstance(result, dict):
+            recommendations = result.pop('recommendations', [])
+            if diagnostic is not None:
+                diagnostic['recommendations'] = recommendations
         return render_response(result, public, claims)
     except _AnswerFailure:
         raise
@@ -1141,8 +1160,8 @@ def answer(sessions, session_id, interaction, model, *, evidence_targets=None, q
             artifacts, _, plot_delivery = _compose_presentation(sessions, session_id, interaction, model)
         except ScientificInputRequired as exc:
             from .turn_decisions import Clarify
-            roles = tuple(item.port for item in exc.requirements)
-            return TurnOutcome('clarify', 'clarification', Clarify('missing_input_roles', roles, True), text=str(exc))
+            arguments = tuple(item.argument for item in exc.requirements)
+            return TurnOutcome('clarify', 'clarification', Clarify('missing_parameter_value', arguments, True), text=str(exc))
         if plot_delivery.get('options'):
             from .visualization_selection import question_outcome
             return question_outcome(sessions, interaction, plot_delivery)
@@ -1175,8 +1194,24 @@ def answer(sessions, session_id, interaction, model, *, evidence_targets=None, q
                                  historical_counts=historical_counts)
         from .responses import conversation_language, discussion_history
         state = sessions.load(session_id)
+        from .shared_resources import involved_objects, recommend
+        offered = []
+        task_id = next(((i.preparation or {}).get('task_id') for i in state.interactions
+                        if i.turn_id == interaction.turn_id), None)
+        payload = dict(public)
+        if task_id in state.tasks:
+            from .scientific_task import public_task
+            task = public_task(state.tasks[task_id], run_id=interaction.admitted.get('completion_run_id'))
+            payload['task'] = task
+        try:
+            targets = evidence_targets or (interaction.admitted.get('target'), interaction.admitted.get('comparison'))
+            offered = involved_objects(sessions, state, interaction, targets)
+            if offered:
+                payload['scientific_objects'] = offered
+        except (OSError, RuntimeError, LookupError, ValueError, TypeError):
+            pass  # Optional suggestions must never prevent delivery of verified evidence.
         response = generate(model, interaction.utterance if question is None else question,
-            interaction.admitted['focus'] if evidence_targets is None else 'completion', public, claims,
+            interaction.admitted['focus'] if evidence_targets is None else 'completion', payload, claims,
             diagnostic=diagnostic,
             conversation=discussion_history(state, interaction.turn_id, interaction.admitted['predecessor'])
             if evidence_targets is None else (),
@@ -1196,9 +1231,14 @@ def answer(sessions, session_id, interaction, model, *, evidence_targets=None, q
                    if t.get('completion_role') != 'reused_accepted_dependency'):
             response = replace(response, limitations=response.limitations + (
                 'This discussion includes explicitly referenced historical results.',))
+        try:
+            recommend(sessions, session_id, interaction.turn_id, offered, diagnostic.pop('recommendations', ()))
+        except (OSError, RuntimeError, ValueError):
+            pass
         return TurnOutcome('answer', 'answered', text=response.explanation,
                            scientific=response, artifacts=artifacts, language=response.language)
     except _AnswerFailure as exc:
+        diagnostic.pop('recommendations', None)
         _diagnose(exc.stage, exc.reason, context=diagnostic_context, **diagnostic)
         return unavailable(exc.code or exc.reason.upper())
     except IntentError as exc:
@@ -1311,63 +1351,27 @@ def _figure_relationships(state, figures, matching=()):
 
 
 def _completion_task_context(state, admitted, labels):
-    """Use captured declarations and bindings as context for both language calls."""
-    from .dialogue_execution import _received_origin, delivery_source
+    """Describe only the actual task and the bindings of the selected producing operations."""
     from .dialogue_evidence import _unsafe_fact_value
 
     interactions = {i.turn_id: i for i in state.interactions}
     current = interactions[admitted['presentation_turn_id']]
-    _, origin = delivery_source(state, current)
-    amendment = _received_origin(current, interactions).admitted or {}
-    declarations, bindings, choices = [], [], []
-    selected = {(item['identity']['run_id'], item['identity']['step_id']) for item in labels}
-    selected_runs = {run_id for run_id, _ in selected}
+    record = current.admitted or {}
+    selected = {(row['identity']['run_id'], row['identity']['step_id']) for row in labels}
+    bindings = []
     for turn in state.turns:
-        if turn.run_id not in selected_runs or turn.turn_id not in interactions:
+        if turn.turn_id not in interactions or not any(rid == turn.run_id for rid, _ in selected):
             continue
-        interaction = interactions[turn.turn_id]
-        source = _received_origin(interaction, state.interactions)
-        for role in ('fragments', 'bam', 'fastq', 'annotation'):
-            declaration = (source.admitted or {}).get(role) or {}
-            if not isinstance(declaration, Mapping):
-                continue
-            values = {key: val for key in ('source', 'species', 'assembly', 'tissue', 'context')
-                      if isinstance(val := declaration.get(key), str) and not _unsafe_fact_value(val)}
-            if values:
-                declarations.append(dict(run_id=turn.run_id, turn_id=source.turn_id,
-                                         input_role=role, values=values))
-        if interaction.preparation is not None:
-            from .preparation_state import active_answers
-            for answer, requirement in active_answers(state.interactions, interaction.preparation):
-                offer = answer['value']
-                if (answer['kind'] == 'resource' and answer['provenance'] == 'exact_submission'
-                        and (turn.run_id, answer['step_id']) in selected
-                        and ('parameter_change' in offer or offer.get('source_input') or 'accepted_binding' in offer)
-                        and offer in requirement['offers'] and not _unsafe_fact_value(offer['label'])):
-                    choices.append(dict(run_id=turn.run_id, step_id=answer['step_id'],
-                        turn_id=answer['answering_interaction'], selected_option=offer['label']))
-        for row in (interaction.admitted or {}).get('native_resource_bindings', ()):
+        for row in (interactions[turn.turn_id].admitted or {}).get('native_resource_bindings', ()):
             if (turn.run_id, row.get('step_id')) in selected and row.get('resource'):
                 bindings.append(dict(run_id=turn.run_id, **{
                     key: row[key] for key in ('step_id', 'port', 'resource', 'sha256', 'species', 'assembly', 'reason')
                     if key in row}))
-    edits = [dict(step_id=row['step_id'], argument=row['argument'], value=_serialize(row['value']))
-             for row in amendment.get('arguments', ()) if 'result_edit' in amendment
-             and not _unsafe_fact_value(row['value'])]
-    return dict(researcher_request=dict(turn_id=origin.turn_id, text=origin.utterance),
-        researcher_declarations=declarations, bound_resources=bindings,
-        **({'researcher_parameter_edits': edits,
-            'edit_meaning': 'The researcher changed the earlier settings using the result editor. '
-                            'Use the original request for the scientific goal and delivery. '
-                            'Use the accepted run evidence for the settings and outcome of this execution.'}
-           if 'result_edit' in amendment else {}),
-        **({'subsequent_researcher_choices': choices,
-            'choice_meaning': 'These later explicit choices amend the original request for the identified steps. '
-                              'The selected operands have already been used. Explain the accepted result and do not repeat resolved prerequisites.'} if choices else {}),
-        meaning='Use the researcher request and captured declarations for attributed sample context only. '
-                'They are supplied context, not computed observations. Bound resources describe execution '
-                'choices and do not establish the identity of the biological specimen. Preserve differences '
-                'between declarations, bindings, and accepted scientific findings.')
+    settings = [dict(step_id=r['step_id'], argument=r['argument'], value=_serialize(r['value']))
+                for r in record.get('explicit_settings', ())
+                if not _unsafe_fact_value(r['value']) and (admitted.get('completion_run_id'), r['step_id']) in selected]
+    return dict(researcher_request=dict(turn_id=current.turn_id, text=record.get('objective') or current.utterance),
+                bound_resources=bindings, explicit_settings=settings)
 
 
 def completion(sessions, session_id, turn_id, outcome, *, model=None, presentation=None, recovering=False):
@@ -1377,7 +1381,6 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None, presentati
     Explicit explanation recovery uses the original accepted evidence and saved figures.
     """
     from dataclasses import replace
-    from .turn_context import revision_results
     from .dialogue_execution import delivery_source
     state = sessions.load(session_id)
     turn = state.turn(turn_id)
@@ -1435,9 +1438,16 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None, presentati
         return replace(outcome, text='', artifacts=artifacts)
     targets = ()
     try:
-        groups = revision_results(sessions, state, revision)
-        targets = tuple(dict(revision_id=revision.revision_id, output_name=g['canonical']['output_name'],
-            accepted_step_sha256=g['canonical']['accepted_step_sha256'], subject=None) for g in groups)
+        # Scientific evidence belongs to the producing operation. Each of its
+        # publications is listed on that operation, including independently reusable fields.
+        producers = {}
+        for output in revision.outputs:
+            if output.run_id != turn.run_id:
+                continue
+            producers.setdefault((output.run_id, output.step_id), dict(
+                revision_id=revision.revision_id, output_name=output.name,
+                accepted_step_sha256=output.accepted_step_sha256, subject=None))
+        targets = tuple(producers.values())
         admitted = dict(target=None, comparison=None, completion_delivery=delivery, completion_run_id=turn.run_id,
                         completion_revision_id=revision.revision_id, presentation_artifacts=artifacts,
                         presentation_turn_id=presenter.turn_id)
@@ -1460,11 +1470,11 @@ def completion(sessions, session_id, turn_id, outcome, *, model=None, presentati
         # Only existing explicit delivery intentions request extra language work.
         reading = replace(presenter, admitted=admitted)
         result = answer(sessions, session_id, reading, model, evidence_targets=targets,
-                        question=origin.utterance)
+                        question=origin.utterance or intent.get('objective'))
         if result.error is not None:
             if presentation is not None:
                 return result
-            return status_outcome(replace(outcome, error=result.error, artifacts=artifacts), result.error.code)
+            return status_outcome(replace(outcome, artifacts=artifacts), result.error.code)
         return replace(outcome, text=result.text, scientific=result.scientific, artifacts=artifacts, language=result.language)
     except (ValueError, TypeError, KeyError, RuntimeError, OSError, StopIteration):
         return status_outcome(replace(outcome, artifacts=artifacts), 'RESPONSE_UNAVAILABLE')
@@ -1486,61 +1496,12 @@ def status_outcome(outcome, code):
     return replace(outcome, text=codes, error=error)
 
 
-def _preparation_outcome(interactions, interaction, preparation):
-    """Project canonical controls/active answers for prose, without binding data."""
-    from .preparation_state import active_answers, choice_message_id, choices, current_requirement, question_text
-    from .dialogue_evidence import _unsafe_fact_value
-    def public_choice(choice):
-        # These are the same labels/actions already offered by the canonical UI.
-        # Component records and source/answer tokens remain with their owners.
-        return {key: _serialize(choice[key]) for key in ('label', 'action')
-                if key in choice and not _unsafe_fact_value(choice[key])}
-    controls = choices(interaction)
-    requirements = []
-    current = current_requirement(preparation)
-    for row in (() if current is None else (current,)):
-        public = {key: _serialize(row[key]) for key in (
-            'step_id', 'tool_name', 'port', 'argument', 'native_function', 'member', 'kind', 'messages') if key in row}
-        from agent.locales import message
-        offered = [public_choice(dict(c, label=message('en', identity)))
-                   if (identity := choice_message_id(row, c)) else public_choice(c)
-                   for c in controls if c.get('requirement_id') == row['requirement_id']]
-        public.update(question=question_text(row), offered_choices=offered,
-                      on_screen_choices=bool(offered))
-        if row.get('applicability', {}).get('starting_population'):
-            details = row['applicability']
-            public = dict(question=question_text(row), on_screen_choices=bool(offered), starting_populations=[
-                dict(label=name, count=count, **details['cell_names'].get(name, {}))
-                for name, count in details['counts'].items()],
-                instructions=('Ask which cell type should be used as the starting population. '
-                    'When the observed identities and accepted context support a biologically plausible starting '
-                    'type, recommend one and give a short reason, without selecting it or claiming developmental '
-                    'direction. Treat ontology mappings as names only. If biology is uncertain, simply ask the '
-                    'researcher to choose. Do not expose internal parameter names.'))
-        requirements.append(public)
-    resolved = []
-    answers = () if interaction.preparation is None else active_answers(interactions, interaction.preparation)
-    for answer, requirement in answers:
-        public = {key: _serialize(requirement[key]) for key in (
-            'step_id', 'tool_name', 'port', 'argument', 'native_function', 'member') if key in requirement}
-        value = answer['value']
-        if answer['kind'] in {'scalar', 'scope'} and not _unsafe_fact_value(value):
-            public['value'] = _serialize(value)
-        elif isinstance(value, Mapping):
-            public.update(public_choice(value))
-        resolved.append(public)
-    return dict(status=preparation['status'], requirements=requirements,
-        resolved_inputs=resolved,
-        diagnostics=[dict(code=row['code']) for row in preparation.get('diagnostics', ())])
-
-
 def explain_outcome(sessions, session_id, interaction, outcome, model):
     """Explain recorded non-execution/failed outcomes with the existing R5 owner."""
     state = sessions.load(session_id)
     turn = next((t for t in state.turns if t.turn_id == interaction.turn_id), None)
     run = None if turn is None or turn.run_id is None else sessions._application.run_store.load(turn.run_id)
     admitted = interaction.admitted or {}
-    preparation = admitted.get('preparation_result')
     recorded_error = next((e for e in run.errors if outcome.error is not None
         and e.code == outcome.error.code), None) if run is not None else None
     facts = dict(kind=outcome.kind, status=outcome.status,
@@ -1552,26 +1513,21 @@ def explain_outcome(sessions, session_id, interaction, outcome, model):
         submitted_attachment_count=len((interaction.submission or {}).get('attachments', ())),
         science_started=bool(run and any(s.attempt_count for s in run.steps)),
         accepted_revision=None if turn is None else turn.revision_id,
-        pending_task_preserved=interaction.prerequisite is not None,
+        pending_task_preserved=False,
         steps=[] if run is None else [dict(step_id=s.step_id, tool=s.tool_name,
             status=s.status.value, attempt_count=s.attempt_count,
             error_code=None if s.error is None else s.error.code) for s in run.steps])
-    if preparation is not None:
-        facts['preparation'] = _preparation_outcome(state.interactions, interaction, preparation)
-        if facts['clarification'] is not None and facts['preparation']['requirements']:
-            facts['clarification']['choices'] = ()
-        from .preparation_state import resumable
-        facts['pending_task_preserved'] = (preparation['status'] in ('NEEDS_INPUT', 'READY')
-                                           and resumable(state, interaction))
-        if facts['pending_task_preserved']:
-            from .dialogue_execution import effective_origin
-            facts['preserved_objective'] = effective_origin(interaction, state.interactions, execution=True).utterance
+    task_id = (interaction.preparation or {}).get('task_id')
+    task = state.tasks.get(task_id) if task_id else None
+    if task:
+        from .scientific_task import public_task
+        facts['task'] = public_task(task)
+        facts['pending_task_preserved'] = any(op['status'] == 'pending' for op in task['operations'])
     if interaction.prerequisite is not None:
         origin = next((i for i in state.interactions
             if i.turn_id == interaction.prerequisite['origin_turn_id']), None)
         facts.setdefault('preserved_objective', None if origin is None else origin.utterance)
-        from .resource_continuation import pending_choices
-        facts['requested_inputs'] = _serialize(pending_choices(interaction.prerequisite, state.interactions))
+        facts['requested_inputs'] = _serialize(interaction.prerequisite.get('missing', ()))
     public = dict(scope='recorded_interaction_outcome', targets=[], claims=[], meanings={},
                   limitations=[], outcome=facts)
     diagnostic = {}

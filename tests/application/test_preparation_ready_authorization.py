@@ -1,4 +1,4 @@
-"""Task recheck is nonexecuting; only exact current READY authorizes admission."""
+"""Only an explicit current resume can submit ready operations."""
 from dataclasses import replace
 import pytest
 import anndata as ad
@@ -9,7 +9,7 @@ from agent.application import ResearchAgentApplication
 from test_preparation_owner_contracts import Model,setup
 
 
-def test_ready_recheck_requires_a_separate_exact_authorization(tmp_path):
+def test_ready_recheck_requires_current_explicit_resume(tmp_path):
     model=Model('run_scanpy','pp.log1p',roles=False)
     path=tmp_path/'source.h5ad';ad.AnnData(np.eye(3)).write_h5ad(path)
     ready=False
@@ -23,18 +23,13 @@ def test_ready_recheck_requires_a_separate_exact_authorization(tmp_path):
     assert first.status=='clarification',first.to_dict()
     ready=True;calls=len(model.calls)
     checked=app.submit_turn('session','recheck','',expected_generation=0,resume_task_id=first.preparation_task_id)
-    assert checked.status=='answered',checked.to_dict()
-    assert checked.preparation_recheck and checked.clarification_choices[0]['action']=='execute_preparation'
-    assert not executor.plans and not app._application.sessions.load('session').turns
-    assert len(model.calls)==calls
-    done=app.submit_turn('session','authorize','',expected_generation=0,
-        clarification_choice={'question_turn_id':'recheck','handle':checked.clarification_choices[0]['handle']})
+    done=app.submit_turn('session','recheck','',expected_generation=0,resume_task_id=first.preparation_task_id)
+    assert checked == done
     assert done.error.code=='TEST_SCIENCE_WITHHELD',done.to_dict()
     assert len(executor.plans)==1
     assert sum('turn_schema_version' in c for c in model.calls)==1
     assert sum('semantic_prompt_version' in c for c in model.calls)==1
-    stale=app.submit_turn('session','stale','',expected_generation=0,
-        clarification_choice={'question_turn_id':'recheck','handle':checked.clarification_choices[0]['handle']})
+    stale=app.submit_turn('session','stale','',expected_generation=0,resume_task_id=first.preparation_task_id)
     assert stale.status=='failed' and len(executor.plans)==1
     assert ResearchAgentApplication(app._application.workspace_root,registry=registry).sessions.load('session')==app._application.sessions.load('session')
 
@@ -83,7 +78,8 @@ def test_explicit_prerequisite_install_can_continue_the_authorized_candidate(tmp
     binding = dict(step_id=refreshed.clarification_choices[0]['step_id'], tool='run_scanpy', native_function='pp.log1p',
                    argument='count_slot', value='X')
     continued = app.submit_turn('session', 'installed', '', expected_generation=0,
-                                resume_task_id=first.preparation_task_id, parameter_overrides=[binding])
+                                clarification_choice=dict(question_turn_id='refresh', handle=refreshed.clarification_choices[0]['handle']),
+                                parameter_overrides=[binding])
     assert continued.error.code == 'TEST_SCIENCE_WITHHELD', continued.to_dict()
     assert len(executor.plans) == 1 and executor.plans[0].steps[0].arguments['count_slot'] == 'X'
     assert sum('semantic_prompt_version' in c for c in model.calls) == 1

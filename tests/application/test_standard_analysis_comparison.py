@@ -48,8 +48,7 @@ def test_explicit_older_revision_is_offered_without_navigation(app, monkeypatch)
     revisions = [accepted(app, 'inspect_scATAC', name=f'run{i}')[0] for i in range(4)]
     def decision(value):
         groups = value['dialogue']['result_groups']
-        old = next(g for g in groups if g['handle'] == 'g0')
-        current = next(g for g in groups if g['handle'] == 'g3')
+        old, current = groups[0], groups[-1]
         return question(current['handle'], comparison=dict(output=old['handle'], subject=None))
     guarded = forbid_work(app, monkeypatch)
     result = ask(guarded, 'history', 'Discuss version 1 and the current result.', Model(decision, ['n_cells']))

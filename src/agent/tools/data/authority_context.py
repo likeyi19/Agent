@@ -205,7 +205,7 @@ def execution_authorities(function):
             run_id = kwargs.get('durable_run_id')
             if run_id is None:
                 raise AuthorityError('Historical execution requires durable run persistence.')
-            context = _load_context(required_store(), run_id, 'historical_verified_sources.v1')
+            context = _load_context(required_store(), run_id, 'historical_verified_sources.v1', registry=args[0]._registry)
         elif kwargs.get('durable_run_id') is None or kwargs.get('completed_steps'):
             return function(*args, **kwargs)
         else:

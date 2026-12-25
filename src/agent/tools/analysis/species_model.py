@@ -120,8 +120,6 @@ def prepare(tool, args, context, external=None):
         ids = [e['id'] for e in entries]
         if not ids:
             raise ScientificDiagnostic('SCIENTIFIC_INPUT_PROPERTY_REQUIRED', 'Missing compatible '+title)
-        if args.get(key) is None and len(ids) == 1:
-            args[key] = ids[0]
         if args.get(key) not in ids:
             question(key,'Select '+title,ids)
         return entries[ids.index(args[key])]

@@ -246,19 +246,18 @@ def test_discovery_and_detail_requests_keep_the_whole_scope(registry):
     assert 'learning_rate' in calls[1]['tools']['train_rdi_model']['parameters']
 
 
-def test_mapped_roles_are_independent_of_registration_order(registry):
-    from agent.application.local_resources import _group_port
+def test_file_members_are_independent_of_registration_order(registry):
     checked = set()
     for name in registry.planning_names:
         spec = registry.get(name)
         for port in spec.input_ports.values():
             if port.name not in spec.source_input_types or len(port.request_sources) == 1:
                 continue
-            selected = _group_port(registry, name, port.name)[1]
+            selected = port.members
             swapped = replace(port, request_sources=port.request_sources[::-1])
             reordered = replace(spec, semantic_planning=replace(spec.semantic_planning, consumer_ports=tuple(
                 swapped if p == port else p for p in spec.input_ports.values())))
-            assert _group_port(ToolRegistry((reordered,)), name, port.name)[1] == selected
+            assert ToolRegistry((reordered,)).get(name).input_ports[port.name].members == selected
             checked.add(name)
     assert {'inspect_scATAC', 'train_pt_model'} <= checked
 
@@ -280,7 +279,7 @@ def test_register_and_chain_ordinary_callable():
     from agent.orchestration.registry import ToolSpec, ToolRegistry
     from agent.orchestration import LLMPlanner
     from agent.orchestration.executor import PlanExecutor
-    from agent.orchestration.semantic_compiler import (candidate_from_record, candidate_record,
+    from agent.orchestration.semantic_compiler import (
         analyze_candidate, SemanticPlanCandidate, SemanticPlanStep)
 
     calls = []
@@ -319,12 +318,11 @@ def test_register_and_chain_ordinary_callable():
     assert not outcome.errors and calls == [(4,3),(12,2)]
     assert outcome.step_results[-1].result['scaled'] == 24
     missing = SemanticPlanCandidate((SemanticPlanStep('a','scale'),))
-    assert analyze_candidate(request, candidate_from_record(candidate_record(missing)), registry).disposition.value == 'NEEDS_INPUT'
+    assert analyze_candidate(request, missing, registry).disposition.value == 'NEEDS_INPUT'
     from agent.orchestration.semantic_compiler import SemanticValue, compile_semantic_plan
     rejected = SemanticPlanCandidate((SemanticPlanStep('bad','scale',(
         SemanticValue('x', 4), SemanticValue('factor', -1))),))
-    restored = candidate_from_record(candidate_record(rejected))
-    failed = PlanExecutor(registry).execute(compile_semantic_plan(request, restored, registry))
+    failed = PlanExecutor(registry).execute(compile_semantic_plan(request, rejected, registry))
     assert failed.errors and calls[-1] == (4,-1)
     conflict = analyze_candidate(AgentRequest('explicit', 'Use the supplied factor.', {'factor':9}),
                                  rejected, registry)

@@ -1,4 +1,5 @@
 """Simulated native outputs test integration; genuine native parity is separate."""
+from tests.argument_examples import literal_values
 import json
 from pathlib import Path
 
@@ -189,12 +190,12 @@ def test_accepted_delivery_restart_and_historical_sources(source,native,tmp_path
 
 @pytest.mark.parametrize('literal',['{"p.cutoff": 1e-4, "bg": "even"}', '{}', '{"bg": [0.2, 0.3, 0.3, 0.2]}'])
 def test_exact_json_declaration_through_existing_binder(literal):
-    from agent.application.dialogue_execution import _bind_arguments,scientific_parameters
+    from agent.application.dialogue_execution import scientific_parameters
     from agent.application.turn_decisions import ScopedArgument
     from agent.orchestration import build_default_tool_registry
     registry=build_default_tool_registry();utterance='Use kwargs '+literal+'.'
     declaration=ScopedArgument(owner.TOOL,'kwargs',literal,11,11+len(literal))
-    assert _bind_arguments(registry,utterance,{},(declaration,))==dict(kwargs=json.loads(literal))
+    assert literal_values(registry,utterance,{},(declaration,))==dict(kwargs=json.loads(literal))
     assert next(p for p in scientific_parameters(registry) if p['tool']==owner.TOOL and p['argument']=='kwargs')['json_object']
 
 
@@ -318,13 +319,12 @@ def structured_wire(text, members, *, scoped=False):
 def test_grounded_members_reuse_the_parameter_binder(text,members,expected):
     from dataclasses import asdict
     from agent.application.turn_decisions import parse_decision,_scientific_arguments
-    from agent.application.dialogue_execution import _bind_arguments
     from agent.orchestration import build_default_tool_registry
     decision=parse_decision(structured_wire(text,members,scoped=True),utterance=text)
     declaration=decision.arguments[0]
     assert declaration.source=='source.0' and declaration.port=='dataset'
     assert _scientific_arguments([asdict(declaration)])==decision.arguments
-    actual=_bind_arguments(build_default_tool_registry(),text,{},decision.arguments)
+    actual=literal_values(build_default_tool_registry(),text,{},decision.arguments)
     assert actual=={'kwargs':expected}
     assert owner.native_arguments(dict(function_name='matchMotifs',**actual))==expected
 
@@ -338,11 +338,10 @@ def test_grounded_members_reuse_the_parameter_binder(text,members,expected):
 ])
 def test_structured_members_do_not_repair_forgery_conflicts_or_unsafe_data(text,members):
     from agent.application.turn_decisions import parse_decision,IntentError
-    from agent.application.dialogue_execution import _bind_arguments
     from agent.orchestration import build_default_tool_registry
     with pytest.raises(IntentError):
         d=parse_decision(structured_wire(text,members),utterance=text)
-        _bind_arguments(build_default_tool_registry(),text,{},d.arguments)
+        literal_values(build_default_tool_registry(),text,{},d.arguments)
 
 
 def test_missing_file_offers_distinguish_required_input_from_optional_genome():

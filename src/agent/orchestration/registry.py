@@ -391,6 +391,8 @@ class SemanticConsumerPortSpec:
 
     def ordered_value(self, inputs, handle):
         supplied = inputs.get(self.members[0].field_name)
+        if handle == self.members[0].field_name and not isinstance(supplied, Mapping):
+            return supplied
         if self.is_handle(handle) and isinstance(supplied, Mapping):
             return supplied.get(handle)
         return None
@@ -399,7 +401,7 @@ class SemanticConsumerPortSpec:
         if self.minimum_items:
             values = inputs.get(self.members[0].field_name, {})
             if not isinstance(values, Mapping):
-                return {}
+                return {s.selector: s for s in self.request_sources if s.selector in inputs}
             return {key: value for key, value in values.items() if self.is_handle(key)}
         return {s.selector: s for s in self.request_sources
                 if all(m.input_name in inputs for m in s.members)}
@@ -866,11 +868,19 @@ class ToolSpec:
     # request inputs. This supplies questions, never execution/validity authority.
     parameter_prerequisites: Callable[[Mapping[str, object]], tuple[str, ...]] | None = None
     preparation_owner: Callable | None = None
+    confirm_parameters: Callable | None = None
+    confirmed_default: Callable | None = None
+    edit_arguments: Callable | None = None
+    result_parameters: Callable | None = None
+    child_operations: Callable | None = None
+    child_arguments: Callable | None = None
     scientific_contract: Callable | None = field(default=None, compare=False, repr=False)
     source_input_types: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     source_encodings: Mapping[str, tuple[str, ...]] | None = None
     native_functions: NativeFunctionCatalog | None = None
     application_inputs: frozenset[str] = field(default_factory=frozenset)
+    # These edits can reuse the accepted publication through the plot_source port.
+    plot_parameters: frozenset[str] = field(default_factory=frozenset)
     # Reviewed, internal annotation orchestration only. No production tool opts
     # in until its coordinator/publication contract is implemented.
     annotation_children: frozenset[str] = field(default_factory=frozenset)
@@ -882,6 +892,9 @@ class ToolSpec:
 
     # Named readings or deliverables without a downstream binding port.
     additional_products: Mapping[str, str] = field(default_factory=dict)
+    # Read-only or pure functions that can share a process with other such calls.
+    concurrent: bool = False
+    scalar_calculation: bool = False
 
     @classmethod
     def from_callable(cls, function, *, results, arguments=None, purpose=None):
@@ -916,7 +929,7 @@ class ToolSpec:
             outputs.append(SemanticProducerPortSpec(name, kind.__name__, (_semantic_member('value', name),)))
         contract = ResultContract(function.__name__, {k: (t,) for k, (t, _) in results.items()},
             planning_fields={k: _planning_result(text, bindable=True) for k, (_, text) in results.items()})
-        return cls(function.__name__, function, required, optional, contract, _classify_tool_exception,
+        return cls(function.__name__, function, required, optional, contract, _classify_tool_exception, scalar_calculation=True, concurrent=True,
             planning=_tool_planning(PlanningToolRole.OPERATION, purpose or inspect.getdoc(function)),
             semantic_planning=SemanticToolSpec(tuple(inputs), tuple(outputs)))
 
@@ -924,15 +937,23 @@ class ToolSpec:
     def input_ports(self):
         return MappingProxyType({port.name: port for port in self.semantic_planning.consumer_ports} if self.semantic_planning else {})
 
+    def reference_component(self, port):
+        """The named file this port accepts from a multi-file reference."""
+        if port not in self.source_input_types:
+            return None
+        if self.source_encodings.get(port) == ('fasta',):
+            return 'reference'
+        return port
+
     def accepts_value(self, field):
         """Model-selected settings cannot supply files, identities or managed arguments."""
         spec = self.required_arguments.get(field) or self.optional_arguments[field]
         planning = spec.planning
-        return bool(planning and field not in self.application_inputs and
-                    (planning.model_value or
-                     planning.is_direct_scientific_parameter and not planning.provenance_role
-                     and not planning.observation_source and not planning.category_field
-                     and not spec.choices and set(spec.accepted_types) <= {int, float, type(None)}))
+        return bool(planning and (planning.model_value or
+            planning.scientific_parameter and not planning.accepted_artifact_kinds
+            and (field not in self.application_inputs or self.parameter_bindings.get(field) is not None)
+            and not field.endswith(('_path', '_paths', '_sha256'))))
+
 
     @cached_property
     def ordered_arguments(self):
@@ -1449,6 +1470,9 @@ class ToolRegistry:
             from agent.schemas.prior_output import PriorOutputRef
             if spec.semantic_planning and argument_name in spec.ordered_arguments:
                 port = spec.ordered_arguments[argument_name]
+                if port.minimum_items == 1 and isinstance(value, (str, Path)):
+                    argument_spec.validate(argument_name, value)
+                    continue
                 if not isinstance(value, (tuple, list)) or len(value) < port.minimum_items:
                     raise ToolArgumentError(f"{port.name} requires at least {port.minimum_items} inputs.")
                 for item in value:
@@ -2062,7 +2086,7 @@ def build_default_tool_registry() -> ToolRegistry:
             'var_columns', 'var_names_sample', 'x_dtype', 'x_is_sparse', 'x_storage_type')},
         name="inspect_scATAC",
         scientific_contract=inspection_scientific_contract,
-        function=inspect_scATAC,
+        function=inspect_scATAC, concurrent=True,
         required_arguments={
             "path": _planning_argument(
                 path_types,

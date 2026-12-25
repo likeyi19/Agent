@@ -435,9 +435,9 @@ def test_turn_roundtrip_and_no_authority_payload(app):
     value = json.loads(json.dumps(state.to_dict()))
     assert AnalysisSession.from_dict(value) == state
     assert set(value) == {'schema_version', 'session_id', 'active_revision_id', 'generation',
-                          'turns'}
+                          'turns','tasks','active_task_id','objects'}
     assert set(value['turns'][0]['outputs'][0]) == {
-        'name', 'run_id', 'step_id', 'output_key', 'accepted_step_sha256'}
+        'name', 'run_id', 'step_id', 'output_key', 'accepted_step_sha256', 'object_id', 'source_port'}
     assert 'artifact_authority' not in json.dumps(value)
     assert 'synthetic-output' not in json.dumps(value)
 

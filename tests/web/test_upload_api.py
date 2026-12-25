@@ -6,7 +6,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from agent.application.local_resources import LocalResourceAdmission, RegisteredInput
+from agent.application.local_resources import LocalResourceAdmission, RegisteredInputGroup
 from agent.application.uploads import H5ADUploadAdmission
 from agent.web.app import create_app
 
@@ -41,7 +41,7 @@ def test_upload_registration_discovery_and_retry_use_only_safe_metadata(uploaded
     assert resource['input_type'] == 'h5ad' and resource['status'] == 'registered'
     assert str(tmp_path) not in response.text
     assert client.get('/api/v1/resources').json() == {'enabled': True, 'choices': [resource], 'upload_max_bytes': uploads.max_bytes, 'upload_max_concurrent': uploads.max_concurrent}
-    assert uploads.resolve(resource['resource_id']).resource_id == resource['resource_id']
+    assert uploads.resolve(resource['resource_id']).members[0]['resource_id'] == resource['resource_id']
     retried = attach(client, data)
     assert retried.status_code == 201 and retried.json() == resource
     conflicting = attach(client, data + b'changed')
@@ -93,14 +93,15 @@ def test_registered_selection_uses_both_existing_facade_methods(uploaded_web, mo
     assert turn['status'] == 'succeeded' and turn['revision_id']
     assert backend.science_calls == ['inspect_scATAC']
     assert [method for method, _ in calls] == ['validate_submission', 'submit_turn']
-    assert all(isinstance(kwargs['registered_input'], RegisteredInput) and 'execution_inputs' not in kwargs
+    assert all(isinstance(kwargs['registered_input'], RegisteredInputGroup) and 'execution_inputs' not in kwargs
                for _, kwargs in calls)
     assert calls[0][1]['registered_input'] == calls[1][1]['registered_input']
     assert backend.models[0].model_id == 'model/beta'
     state = backend.service._application.sessions.load('session')
     attribution = state.interactions[0].submission['registered_input']
-    assert attribution['resource_id'] == resource['resource_id']
-    assert attribution['tool_name'] == 'inspect_scATAC'
+    member, = attribution['members']
+    assert member['resource_id'] == resource['resource_id'] and 'tool_name' not in attribution
+    assert state.current_task['operations'][0]['tool_name'] == 'inspect_scATAC'
 
 
 @pytest.mark.parametrize('changes,status', [
@@ -126,12 +127,16 @@ def test_conflicting_input_selection_and_stale_generation_fail_before_models(upl
     resource = attach(client, backend.source.read_bytes()).json()
     client.post('/api/v1/sessions', json={'session_id': 'session'})
     response = client.post('/api/v1/sessions/session/turns',
-        json=submission(resource_id=resource['resource_id']))
-    assert response.status_code == 400 and response.json()['error']['code'] == 'INTERACTIVE_INPUT_INVALID'
-    response = client.post('/api/v1/sessions/session/turns',
         json=submission(resource_id=resource['resource_id'], input_set_id=None, generation=1))
     assert response.status_code == 409 and response.json()['error']['code'] == 'INTERACTIVE_GENERATION_CONFLICT'
     assert not backend.models and not backend.science_calls
+    response = client.post('/api/v1/sessions/session/turns',
+        json=submission(resource_id=resource['resource_id']))
+    assert response.status_code == 202
+    assert wait_turn(client)['status'] == 'succeeded'
+    record = backend.service._application.sessions.load('session').interactions[0].submission['registered_input']
+    assert record['resource_choice']['input_set_id'] == 'tiny'
+    assert record['members'][0]['resource_id'] == resource['resource_id']
 
 
 def test_completed_retry_preserves_source_lifetime_contract(uploaded_web):
@@ -150,8 +155,10 @@ def test_completed_retry_preserves_source_lifetime_contract(uploaded_web):
     assert (len(backend.models), len(backend.science_calls)) == calls
     response = client.post('/api/v1/sessions/session/turns', json=submission(turn='new', generation=1,
         resource_id=resource['resource_id'], input_set_id=None))
-    assert response.status_code == 400 and response.json()['error']['code'] == 'LOCAL_RESOURCE_INTEGRITY_INVALID'
-    assert (len(backend.models), len(backend.science_calls)) == calls
+    assert response.status_code == 202
+    new = wait_turn(client,'new')
+    assert new['status']=='failed' and new['error']['code']=='LOCAL_RESOURCE_INTEGRITY_INVALID', new
+    assert len(backend.science_calls) == calls[1] and not new['run_id']
 
 
 def test_corrupt_h5ad_registers_bytes_then_fails_in_existing_scientific_owner(uploaded_web):
@@ -164,9 +171,10 @@ def test_corrupt_h5ad_registers_bytes_then_fails_in_existing_scientific_owner(up
     assert response.status_code == 202
     turn = wait_turn(client)
     assert turn['status'] == 'failed' and turn['revision_id'] is None
-    assert backend.science_calls == ['inspect_scATAC']
-    run = backend.service._application.run_store.load(turn['run_id'])
-    assert turn['error']['code'] == run.errors[0].code
+    assert not backend.science_calls and turn['run_id'] is None
+    assert turn['error']['code'] == 'SCIENTIFIC_INPUT_PROPERTY_REQUIRED'
+    task = backend.service._application.sessions.load('session').current_task
+    assert task['operations'][0]['failure'] == turn['error']['code']
 
 
 def test_upload_is_opt_in_and_large_json_reaches_normal_validation(tmp_path):

@@ -737,8 +737,6 @@ def _parse_plan_steps(
             )
             arguments[argument_name] = argument_value
 
-        from .native_parameters import select_native_parameters
-        arguments=select_native_parameters(registry.get(tool_name), arguments)
 
         raw_dependencies = raw_step["depends_on"]
         if not isinstance(raw_dependencies, list):
@@ -880,20 +878,6 @@ def _semantic_v4_plan(
             ),
             diagnostic_fields=exc.diagnostic_fields,
         ) from exc
-
-
-def _semantic_v4_analysis(response, request, registry, analyze, *, visible_tool_names=None):
-    from .semantic_wire_v4 import parse_semantic_wire_v4
-    candidate = parse_semantic_wire_v4(response, request, registry, visible_tool_names=visible_tool_names)
-    from .active_context import current_context
-    context = current_context()
-    # Only the planner can restore a missing consumer and its dependencies.
-    for role in context.task.get('input_roles', ()) if context else ():
-        if not any(step.tool_name == role['tool'] for step in candidate.steps):
-            raise _invalid_output('The plan omitted a selected input consumer.', code='UNUSED_REQUEST_INPUT',
-                stage=PlanningDiagnosticStage.ARGUMENT_BINDING, reason_code='unused_request_source',
-                diagnostic_fields=dict(input_name=role['input'], tool_name=role['tool'], target_port=role['port']))
-    return analyze(request, candidate, registry)
 
 
 class LLMPlanner:
@@ -1044,7 +1028,7 @@ class LLMPlanner:
         repair_context: PlanningRepairContext | None = None,
         scope: PlanningScope | None = None,
         on_provider_call: Callable[[PlanningDiagnosticContext], None] | None = None,
-        analyze: Callable | None = None,
+        decision_only: bool = False,
     ) -> DiagnosedPlanningAttempt:
         """Construct a plan, allowing explicit information requests before the decision."""
 
@@ -1249,14 +1233,15 @@ class LLMPlanner:
             if self._wire_mode is PlanningWireMode.V3:
                 steps = _parse_response(response, request, registry)
             else:
-                if analyze is not None:
-                    analysis = _semantic_v4_analysis(response, request, registry, analyze,
-                        visible_tool_names=scope.visible_tool_names)
+                if decision_only:
+                    from .semantic_wire_v4 import parse_semantic_wire_v4
+                    decision = parse_semantic_wire_v4(response, request, registry,
+                                                      visible_tool_names=scope.visible_tool_names)
                     from .planning_diagnostics import DiagnosedCandidateAttempt
                     diagnostics.extend((context.diagnostic(PlanningDiagnosticStage.PARSE, 'JSON_PARSE_SUCCEEDED', 'succeeded'),
                         context.diagnostic(PlanningDiagnosticStage.SCHEMA, 'WIRE_SCHEMA_VALID', 'succeeded'),
                         context.diagnostic(PlanningDiagnosticStage.CANDIDATE, 'SEMANTIC_CANDIDATE_ANALYZED', 'succeeded')))
-                    return DiagnosedCandidateAttempt(analysis, context, tuple(diagnostics))
+                    return DiagnosedCandidateAttempt(decision, context, tuple(diagnostics))
                 plan = _semantic_v4_plan(
                     response,
                     request,
@@ -1395,16 +1380,11 @@ class LLMPlanner:
         )
         return DiagnosedPlanningAttempt(plan, context, tuple(diagnostics))
 
-    def acquire_candidate(self, request, registry, *, analyze=None, diagnostic_sink=lambda rows: None, should_cancel=None):
-        """Acquire a wire-v4 decision under any configured operator budget.
-
-        Legitimate missing inputs are successful acquisition, not semantic repair.
-        Native-owner preparation and final preflight belong to the application.
-        """
+    def acquire_candidate(self, request, registry, *, diagnostic_sink=lambda rows: None, should_cancel=None):
+        """Read the model decision. No input resolution or tool calls occur in provider recovery."""
         if self._wire_mode is not PlanningWireMode.V4:
-            raise ValueError('Interactive scientific preparation requires wire-v4 configuration.')
-        from .semantic_compiler import analyze_candidate
-        return self.plan_with_recovery(request, registry, analyze=analyze or analyze_candidate,
+            raise ValueError('Interactive decisions require wire-v4 configuration.')
+        return self.plan_with_recovery(request, registry, decision_only=True,
             validate_candidate=lambda attempt: (None, ()), diagnostic_sink=diagnostic_sink,
             should_cancel=should_cancel)
 
@@ -1416,7 +1396,7 @@ class LLMPlanner:
         validate_candidate: CandidateValidator,
         diagnostic_sink: PlanningDiagnosticSink,
         should_cancel: PlanningCancellationCheck | None = None,
-        analyze: Callable | None = None,
+        decision_only: bool = False,
     ) -> RecoveredPlanningAttempt:
         """Acquire one Plan with bounded primary recovery and configured failover."""
 
@@ -1518,7 +1498,7 @@ class LLMPlanner:
                 repair_context=repair_context,
                 scope=scope,
                 on_provider_call=on_provider_call,
-                analyze=analyze,
+                decision_only=decision_only,
             )
 
         return self._recovery.acquire(

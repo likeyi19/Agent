@@ -86,7 +86,7 @@ def tool_spec():
     return ToolSpec(name=owner.TOOL, function=owner.score_dna_variants, required_arguments=required,
         optional_arguments=options, preparation_owner=owner.prepare_operation,
         scientific_contract=owner.scientific_contract,
-        application_inputs=frozenset(('variant_sha256', 'species', 'assembly', 'model_resource_id',
+        plot_parameters=owner.PLOT_PARAMETERS, application_inputs=frozenset(('variant_sha256', 'species', 'assembly', 'model_resource_id',
             'genome_resource_id', 'seam_resource_id', 'matrix_semantics', *owner.PLOT_SOURCE)),
         source_input_types={**dict.fromkeys(uploads,('attachment',)),'dataset': ('h5ad',), 'variant_table': ('attachment',)},
         source_encodings={**uploads,'variant_table': ('vcf','tsv','csv','maf')},

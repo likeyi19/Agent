@@ -229,12 +229,12 @@ def test_guidance_button_inherits_before_planning(tmp_path, monkeypatch):
             raw['candidates'] = [dict(capability='inspect_scATAC', explanation=raw['advice'])]
         return json.dumps(raw)
 
-    def withhold(sessions, interaction, admitted):
+    def withhold(sessions, state, interaction, admitted, task, *, planning, answers=None):
         selections.append(admitted['selected_candidate'])
-        return admitted, None, TurnOutcome('execute', 'failed')
+        return TurnOutcome('execute', 'failed')
 
     monkeypatch.setattr(ScriptedModel, 'complete', complete)
-    monkeypatch.setattr(turns, '_prepare_research', withhold)
+    monkeypatch.setattr(turns, '_research', withhold)
     backend = harness(tmp_path)
     service = backend.service
     service.create_session('session')
@@ -257,30 +257,24 @@ def test_guidance_button_inherits_before_planning(tmp_path, monkeypatch):
 
 
 def test_reopening_historical_preparation_preserves_display_offers_and_file_bytes(tmp_path):
-    from dataclasses import replace
+    from pathlib import Path
     from agent.application import preparation_state as prep
     from agent.application.interactive_schemas import PresentedResponse
-    from agent.application.session_state import Interaction
-    from agent.orchestration.semantic_compiler import ScientificRequirement
 
     service = harness(tmp_path).service
     store = service._application.sessions._store
+    # Sessions emitted by the approved ARA-6C2 store. Do not re-sign or upgrade them.
+    data = json.loads(Path(__file__).with_name('ara6c2_preparations.json').read_text())
     for session, text, choices in [('single', '原文 A&B', ['operand']),
                                    ('compound', 'Historical scientific explanation.', ['a', 'b']),
                                    ('empty', '', [])]:
         service.create_session(session)
-        row = Interaction('origin', 'original', None, 0, dict(relations={}, bases={}))
-        record = prep.start(session, row, row.utterance)
-        req = ScientificRequirement('', '@task', 'annotate_scATAC_cell_types', None, 'tissue', 'tissue', 'resource').to_dict()
-        req.update(offers=[dict(handle='tissue:ALL', label='Original archived ALL caption', value='ALL')],
-                   messages=['Original scoped instruction.'])
-        result = prep.question(record, row, [req])
+        path = store._path(session, '.json')
+        path.write_text(json.dumps(data[path.name], ensure_ascii=False))
+        saved, = store.load(session).interactions
+        req, = prep.observation(saved)['requirements']
         response = PresentedResponse('clarify', 'clarification', text, language='zh' if session == 'single' else 'en',
                                      clarification=dict(reason='missing_resources', choices=choices, value_required=True))
-        saved = replace(row, status='clarification', preparation=record, admitted={'preparation_result': result},
-                        presentation=response.to_dict())
-        store._update(session, lambda state: replace(state, interactions=(saved,)))
-        path = store._path(session, '.json')
         before = path.read_bytes()
         reopened = harness(tmp_path).service.reopen_session(session)
         turn, = reopened.turns

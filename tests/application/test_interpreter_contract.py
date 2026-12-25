@@ -1,4 +1,5 @@
 """SPP-1I current-context schema and clarification continuity, no native science."""
+from tests.argument_examples import literal_values
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -66,18 +67,21 @@ def test_current_schema_strict_validity_and_empty_offer_branches(registry,source
         d['pending_prerequisite']=dict(handle='@resources',field='resources',tool='run_scanpy',
             choices=[dict(handle=f'spp.{i}',label=f'Choice {i}') for i in range(128)])
     if shape=='results':
-        d['outputs']=[dict(handle='r0',subjects=dict(candidates=[dict(id='branch.1',references=['branch.1','cluster branch.1'])]))]
-        d['result_groups']=[dict(handle='g0',tool='run_scanpy',outputs=['r0'],canonical_output='r0')]
+        d['result_groups']=[dict(handle='g0',tool='run_scanpy',subjects=dict(candidates=[dict(id='branch.1',references=['branch.1','cluster branch.1'])]))]
+    if shape=='resources':
+        d['current_task']=dict(task_id='task', operations=[dict(step_id='scale', tool_name='run_scanpy', status='pending')],
+                               choices=d.pop('pending_prerequisite')['choices'])
     schema=decision_schema(public,utterance='Explore these data.')
     strict_structure(schema)
     assert valid(schema,dict(kind='clarify',reason='ambiguous_subject',choices=[]))
     assert not valid(schema,dict(kind='clarify',reason='ambiguous_parameter',choices=['plausible.parameter']))
     assert valid(schema,dict(kind='clarify',reason='ambiguous_parameter',choices=['run_scanpy.kwargs']))==(shape=='parameters')
-    assert valid(schema,dict(kind='answer_resources',pending='@resources',choice='spp.127',arguments=[]))==(shape=='resources')
-    assert not valid(schema,dict(kind='answer_resources',pending='@resources',choice='spp.stale',arguments=[]))
+    selected = dict(kind='set_arguments',task_id='task',step_id='scale',tool='run_scanpy',choice='spp.127',evidence='Choice 127')
+    assert valid(schema,selected) == (shape=='resources')
+    assert not valid(schema,dict(selected, choice='spp.stale'))
     if shape=='plain':
         kinds={v['properties']['kind']['enum'][0] for v in schema['properties']['decision']['anyOf']}
-        assert not {'answer_parameters','answer_roles','answer_resources','execute_candidate','answer_scientific','navigate'} & kinds
+        assert not {'answer_parameters','answer_roles','answer_resources','execute_candidate','navigate','set_arguments'} & kinds
     if shape=='results':
         target=schema['$defs']['target']
         assert accepts(target,dict(output='g0',subject='cluster branch.1'),schema)
@@ -86,7 +90,8 @@ def test_current_schema_strict_validity_and_empty_offer_branches(registry,source
 def test_explicit_scale_function_member_schema_and_grounding(registry):
     text='Run run_scanpy pp.scale with max_value=4.'
     public=context(registry)
-    value=execute([
+    from test_interpreter_contract_consolidation import scoped
+    value=scoped(public,[
         dict(tool='run_scanpy',argument='function_name',native_function='pp.scale',value='pp.scale',literal='pp.scale',evidence='pp.scale'),
         dict(tool='run_scanpy',argument='kwargs',native_function='pp.scale',members=[dict(name='max_value',kind='number',literal='4',evidence='max_value=4')])])
     schema=decision_schema(public,utterance=text)
@@ -95,7 +100,6 @@ def test_explicit_scale_function_member_schema_and_grounding(registry):
     changed['arguments'][1]['tool']='fake'
     assert not valid(schema,changed)
     from agent.application.turn_decisions import IntentError
-    from agent.application.dialogue_execution import _bind_arguments
     for key in ('argument', 'member', 'native_function'):
         changed=deepcopy(value)
         row=changed['arguments'][1]
@@ -105,17 +109,23 @@ def test_explicit_scale_function_member_schema_and_grounding(registry):
             row['members'][0]['name']='invented'
         else:
             row['argument']='made_up'
-        with pytest.raises(IntentError):
+        from agent.application.scientific_task import _apply_settings
+        from agent.orchestration.semantic_compiler import SemanticPlanCompileError
+        from types import SimpleNamespace
+        from dataclasses import asdict
+        with pytest.raises((IntentError, SemanticPlanCompileError)):
             proposal=interpret(type('Model',(),{'complete':lambda self,**kw: json.dumps(wire(changed))})(),text,public)
-            _bind_arguments(registry,text,{},proposal.arguments)
-    changed=deepcopy(value);changed['roles'][0]['source']='source.9'
+            op=dict(tool_name='run_scanpy',sources=[dict(kind='SemanticRegisteredChoiceSource',target_port='function_name',choice='pp.scale')])
+            _apply_settings(SimpleNamespace(utterance=text,turn_id='edit',snapshot={}),
+                dict(argument_step='method',arguments=[asdict(i) for i in proposal.arguments]),registry,{'method':op})
+    changed=deepcopy(value);changed['step_id']='unknown'
     assert not valid(schema,changed)
     class Model:
         def complete(self,**kwargs):
             assert kwargs['response_schema']==schema
             return json.dumps(wire(value))
     decision=interpret(Model(),text,public)
-    assert _bind_arguments(registry,text,{},decision.arguments)['run_scanpy__pp_scale__kwargs']=={'max_value':4}
+    assert literal_values(registry,text,{},decision.arguments)['run_scanpy__pp_scale__kwargs']=={'max_value':4}
 
 
 def test_registry_method_names_expand_without_package_rank(registry):
@@ -151,9 +161,9 @@ def test_ordinary_clarification_upload_precise_command_and_replay(tmp_path,inval
             if 'turn_schema_version' in data:
                 schemas.append(response_schema)
                 if data['utterance']=='开始一个无关的新任务：为另一个查询文件转移标签，我稍后上传参考和查询文件。':
-                    value=execute([],target='transfer_cell_labels',roles=[])
+                    value=execute([],target='transfer_cell_labels', input_files=[])
                 elif data['utterance'] in ('请检查上传的数据结构。','只做前一步，后面的暂缓。'):
-                    value=execute([],target='inspect_scATAC',roles=[dict(tool='inspect_scATAC',port='dataset',source='source.0')])
+                    value=execute([],target='inspect_scATAC',input_files=['source.' + source.resource_id])
                 elif invalid_middle and 'H5AD' in data['utterance']:
                     value=dict(kind='clarify',reason='ambiguous_parameter',choices=['run_scanpy.kwargs'])
                 else:
@@ -170,7 +180,7 @@ def test_ordinary_clarification_upload_precise_command_and_replay(tmp_path,inval
                 assert remembered[0]['question']==first.response.text
                 assert 'ordinary_clarification' in ' '.join(data['instructions'])
                 return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
-                    products=[dict(name='inspect',step_id='inspect',product='dataset',use=[])],steps=[dict(step_id='inspect',tool='inspect_scATAC',control_dependencies=[],sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))])])))
+                    products=[dict(name='inspect',step_id='inspect',product='dataset',use=[])],steps=[dict(step_id='inspect',tool='inspect_scATAC',control_dependencies=[],sources=[dict(target='dataset',source=dict(kind='input',input='source.' + source.resource_id))])])))
             return outcome.complete(prompt=prompt,response_schema=response_schema)
     r=build_default_tool_registry();executor=WithholdScience(r);model=Model()
     app=InteractiveAgentApplication(tmp_path/'workspace',registry=r,executor=executor,
@@ -192,7 +202,7 @@ def test_ordinary_clarification_upload_precise_command_and_replay(tmp_path,inval
     d=prompts[1]['dialogue']
     assert d['predecessor'] is None
     assert d['ordinary_clarification']==[dict(turn_id='first',utterance=original.utterance,question=first.response.text)]
-    assert d['selected_sources'][0]['source']=='source.0'
+    assert d['selected_sources'][0]['source']=='source.' + source.resource_id
     assert not valid(schemas[1],dict(kind='clarify',reason='ambiguous_parameter',choices=['run_scanpy.kwargs']))
     if invalid_middle:
         assert second.error.code=='INTERACTIVE_INTENT_BINDING_INVALID'
@@ -206,11 +216,11 @@ def test_ordinary_clarification_upload_precise_command_and_replay(tmp_path,inval
         assert last.status=='clarification',last.to_dict()
         assert state.interactions[:2]==saved and not state.turns and not executor.plans
         current=state.interactions[-1]
-        assert current.preparation['task']['objective']==command
+        assert state.current_task['objective']==command
         assert not current.admitted.get('roles', ()) and not current.admitted.get('arguments', ())
         assert 'input_path' not in current.admitted['inputs']
-        assert current.preparation['candidate_id'] is not None
-        assert {r['port'] for r in current.admitted['preparation_result']['requirements']} >= {'reference_dataset','query_dataset'}
+        assert current.preparation['task_id'] is not None
+        assert {r['port'] for r in current.preparation['requirements']} >= {'reference_dataset','query_dataset'}
         assert sum('semantic_prompt_version' in p for p in calls)==1
         return
     assert last.error.code=='TEST_SCIENCE_WITHHELD',last.to_dict()
@@ -219,9 +229,9 @@ def test_ordinary_clarification_upload_precise_command_and_replay(tmp_path,inval
     assert len(executor.plans)==1 and executor.plans[0].steps[0].arguments['path']==str(path)
     assert sum('semantic_prompt_version' in p for p in calls)==1
     assert sum(i.preparation is not None for i in state.interactions)==1
-    task=state.interactions[-1].preparation['task']
+    task=state.current_task
     assert task['objective']==command
-    assert task['context']['task']['ordinary_clarification'][0]['utterance']==original.utterance
+    assert state.interactions[0].utterance == original.utterance
     assert ResearchAgentApplication(app._application.workspace_root).sessions.load('session')==state
     count=len(calls)
     assert app.submit_turn('session','precise',command,expected_generation=0)==last
@@ -246,9 +256,8 @@ def test_ordinary_context_does_not_cross_other_activity_or_supply_authority():
 
 def test_many_exact_subjects_keep_membership_without_enum_overflow(registry):
     public=context(registry)
-    public['dialogue']['outputs']=[dict(handle=f'r{i}',subjects=dict(candidates=[
+    public['dialogue']['result_groups']=[dict(handle=f'g{i}',tool='run_scanpy',subjects=dict(candidates=[
         dict(id=f'branch.{i}.{j}',references=[f'branch.{i}.{j}',f'cluster branch.{i}.{j}']) for j in range(32)])) for i in range(20)]
-    public['dialogue']['result_groups']=[dict(handle=f'g{i}',tool='run_scanpy',outputs=[f'r{i}'],canonical_output=f'r{i}') for i in range(20)]
     schema=decision_schema(public)
     strict_structure(schema)
     target=schema['$defs']['target']
@@ -274,47 +283,37 @@ def test_scoped_resource_tokens_distinguish_same_offer_and_exclude_scalar_choice
     from types import SimpleNamespace as N
     from agent.application import preparation_state as records
     from agent.application.session_state import Interaction
-    from agent.application.scientific_preparation import interpreted_resource
-    from agent.application.turn_decisions import ResourceAnswer, IntentError
-    from agent.orchestration.semantic_compiler import ScientificRequirement, SemanticPlanCandidate, SemanticPlanStep, candidate_identity
+    from agent.application.operation_questions import typed_answer
+    from agent.application.session_state import SessionConflictError
+    from agent.orchestration.semantic_compiler import ScientificRequirement, SemanticPlanCandidate, SemanticPlanStep
     from agent.orchestration import build_default_tool_registry
     candidate=SemanticPlanCandidate(tuple(SemanticPlanStep(s,'annotate_scATAC_cell_types') for s in ('left','right')))
     origin=Interaction('origin','Annotate both sources.',None,0,dict(relations={},bases={}))
-    record=records.start('session',origin,origin.utterance,candidate=candidate,contract_identity='registry')
+    record=dict(version=3,task_id='task',task_version=1)
     reqs=[]
     for step in ('left','right'):
-        req=ScientificRequirement(candidate_identity(candidate),step,'annotate_scATAC_cell_types',None,'gene_anno','gene_anno_path','resource').to_dict()
+        req=ScientificRequirement('task',step,'annotate_scATAC_cell_types',None,'gene_anno','gene_anno_path','resource').to_dict()
         reqs.append(dict(req,offers=[dict(handle='resource.shared',label='Same installed reference')]))
-    scalar=ScientificRequirement(candidate_identity(candidate),'left','annotate_scATAC_cell_types',None,'strict','strict','scalar',choices=('yes','no')).to_dict()
+    scalar=ScientificRequirement('task','left','annotate_scATAC_cell_types',None,'strict','strict','scalar',choices=('yes','no')).to_dict()
     reqs.append(scalar)
-    origin=replace(origin,status='clarification',preparation=record,admitted=dict(tool='annotate_scATAC_cell_types',kind='execute',operation='plan',inputs={},preparation_result=records.question(record,origin,reqs)))
-    ref=records.capture_intake((origin,),0,None,None)
-    answer=Interaction('answer','Use the shared reference for the left source.',None,0,dict(relations={},bases={},preparation=ref))
-    public_question=records.public_question(answer,(origin,))
+    record.update(version=4, requirements=reqs, question_version='e'*64)
+    origin=replace(origin,status='clarification',preparation=record,admitted=dict(tool='annotate_scATAC_cell_types',kind='execute',operation='plan',inputs={}))
+    answer=Interaction('answer','Use the shared reference for the left source.',None,0,{})
     offered=records.choices(origin)
-    resource_tokens={c['handle'] for c in offered if c['choice_identity']=='resource.shared'}
-    scalar_tokens={c['handle'] for c in offered if c['choice_identity'] in ('yes','no')}
+    resource_tokens={c['handle'] for c in offered if c.get('choice_identity')=='resource.shared'}
     assert len(resource_tokens)==2
-    assert {c['handle'] for c in public_question['resource_answer_choices']}==resource_tokens
-    public=context(build_default_tool_registry(),0);public['dialogue']['pending_prerequisite']=public_question
-    public['dialogue']['pending_preparation']=dict(task_id=record['task_id'],choices=offered)
-    schema=decision_schema(public,utterance=answer.utterance)
-    def permitted(choice):return accepts(schema,dict(turn_schema_version=1,decision=dict(kind='answer_resources',pending='@resources',choice=choice,arguments=[])))
-    assert all(permitted(c) for c in resource_tokens)
-    assert all(not permitted(c) for c in scalar_tokens)
-    assert not permitted('resource.shared') and not permitted('spp.stale')
-    state=N(session_id='session',interactions=(origin,answer))
-    sessions=N(_interaction_session_id='session',load=lambda _:state)
-    before=repr(state.interactions)
+    before=repr(origin)
     for token in resource_tokens:
-        admitted,next_record=interpreted_resource(sessions,answer,ResourceAnswer('@resources',token))
+        task=dict(turn_id='origin',operations=[dict(step_id=step,status='pending',sources=[]) for step in ('left','right')])
+        state=N(tasks={'task':task},generation=0,interactions=(origin,))
+        evidence=typed_answer(None,answer,state,task,choice=token)
         selected=next(c for c in offered if c['handle']==token)
-        assert len(next_record['answers'])==1
-        assert next_record['answers'][0]['requirement_id']==selected['requirement_id']
-        assert next_record['task_id']==record['task_id'] and next_record['candidate_id']==record['candidate_id']
-        assert admitted['inputs']=={} and repr(state.interactions)==before
-    for bad in ['resource.shared','spp.stale',*scalar_tokens]:
-        with pytest.raises(IntentError):interpreted_resource(sessions,answer,ResourceAnswer('@resources',bad))
+        assert [r['requirement_id'] for r in evidence]==[selected['requirement_id']]
+        assert [op['step_id'] for op in task['operations'] if 'resources' in op]==[selected['step_id']]
+        assert repr(origin)==before
+    for bad in ['resource.shared','spp.stale']:
+        with pytest.raises(SessionConflictError):
+            records.selected_handles(origin,dict(handle=bad))
 
 
 def test_global_enum_budget_across_many_offered_sets(registry):
@@ -366,7 +365,6 @@ def test_qualitative_active_result_preserves_recorded_function_and_discovery(reg
     assert set(projected['run_scanpy']) == {'description'}
     assert _interpretation_public(public,text)['dialogue']['result_groups'] == public['dialogue']['result_groups']
     assert 'function_parameters' not in projected['run_episcanpy']
-    value=execute([],target='run_scanpy',roles=[],missing_parameters=[dict(tool='run_scanpy',argument='kwargs',
-        native_function='tl.leiden',member='resolution',source=None,port=None,evidence=text)])
+    value=execute([],target='run_scanpy',input_results=['g0'])
     assert valid(decision_schema(public,utterance=text),value)
     assert 'offered_function' not in decision_schema(public,utterance=text)['$defs']

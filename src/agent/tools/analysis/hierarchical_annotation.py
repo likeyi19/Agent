@@ -765,3 +765,83 @@ def presentation_data(path, sha, *, level=None, marker_only=False, before=None):
 def scientific_contract(arguments):
     from agent.orchestration.scientific_inputs import ScientificContract
     return ScientificContract()
+
+
+def annotation_operations(parent, store, registry):
+    """Actual accepted children of this selected result, keyed by branch and operation."""
+    from agent.tools.analysis.hierarchical_annotation import read_evidence as read
+    from agent.schemas.prior_output import PriorOutputBinding
+    from agent.orchestration.prior_outputs import validate_binding
+    from agent.application.session_state import digest
+    from dataclasses import replace
+    from agent.schemas.orchestration import _serialize
+    result = {}
+    hierarchy = read(parent.result['hierarchy_path'], parent.result['hierarchy_sha256'])
+    if 'marker_reference' not in hierarchy:
+        return result, hierarchy
+    populations = {row['branch_id']: dict(level=row['level'], cluster=row['cluster'],
+        label=(row.get('reportable') or {}).get('label')) for row in hierarchy.get('branches', ())}
+    for operation in hierarchy['operations']:
+        binding = PriorOutputBinding(**operation['binding'])
+        child = validate_binding(binding, store=store, registry=registry)
+        if _serialize(child.result) != operation['native_result']:
+            raise ValueError('Selected annotation child differs from accepted evidence')
+        native = operation['native_result']
+        branch = operation['branch_id']
+        members = [(operation['operation_id'], child)]
+        if 'scientific_operations' in native:
+            arguments = _serialize(child.resolved_arguments)
+            successors = arguments.pop('continuous_operations')
+            arguments.pop('local_peaks')
+            members = [
+                (args['function_name'], replace(child, resolved_arguments=args, result=record))
+                for args, record in zip([arguments, *successors], native['scientific_operations'], strict=True)]
+        for operation_id, member in members:
+            handle = parent.step_id + '.child.' + digest(dict(branch=branch, operation=operation_id))[:32]
+            result[handle] = dict(parent_step_id=parent.step_id, branch_id=branch,
+                operation_id=operation_id, run_id=binding.run_id, step=member,
+                editable_fields=() if operation_id == 'activity' else ('count_slot', 'parameter_selection'),
+                **({'population': populations[branch]} if branch in populations else {}))
+    return result, hierarchy
+
+
+def child_arguments(args, child, row):
+    from agent.schemas.orchestration import _serialize
+    overrides = _serialize(args.get('operation_overrides', {}))
+    args['operation_overrides'] = overrides
+    return overrides.setdefault(row['step_id'], dict(branch_id=child['branch_id'],
+        operation_id=child['operation_id'], tool_name=row['tool'],
+        function_name=row['native_function'], arguments={}))['arguments']
+
+
+def parameter_fields(item, arguments, hierarchy):
+    marker = hierarchy.get('marker_reference', {})
+    item['parameters'] = [p for p in item['parameters'] if p['argument'] in ('species', 'tissue', 'maximum_levels')]
+    for field in item['parameters']:
+        name = field['argument']
+        field.update(value=hierarchy['maximum_levels'] if name == 'maximum_levels' else marker.get(name),
+                     recorded=name == 'maximum_levels' or name in marker,
+                     editable='marker_reference_id' in arguments)
+    interpretation = hierarchy.get('interpretation', {})
+    activity = interpretation.get('measurement', {})
+    item['context'] = {key: value for key, value in dict(
+        method=interpretation.get('method'), marker_reference=marker.get('version'),
+        tissue_context=marker.get('tissue_context'), levels_reached=hierarchy.get('levels_reached'),
+        activity_function=interpretation.get('activity_function'),
+        activity_use_x=activity.get('effective_parameters', {}).get('use_x')).items() if value is not None}
+
+
+def edit_arguments(args, edits, recorded, previous, upstream_changed):
+    from agent.schemas import PriorOutputRef
+    args['previous_annotation_path'] = PriorOutputRef(previous('annotation'), 'manifest_path')
+    if edits.keys() & {'species','tissue'}:
+        from . import unified_annotation as marker
+        from .sequence_prediction import library
+        lib = library()
+        entry = marker.installed(lib, args['marker_reference_id'], use_default=False)
+        species, tissues = marker.options(lib.check(entry))
+        scoped = dict(species=marker.species_scope(args.get('species'), species),
+                      tissue=marker.canonical(args.get('tissue'), {**tissues, marker.ALL: "I'm not sure"}))
+        if not all(scoped.values()):
+            raise ValueError('Select canonical species and tissue values from the managed marker reference.')
+        args.update(scoped)

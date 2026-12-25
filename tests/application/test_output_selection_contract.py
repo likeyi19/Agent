@@ -123,8 +123,9 @@ def assert_rejected(service, model, executor, view, error_code='PLANNER_OUTPUT_I
     state = service._application.sessions.load('session')
     assert not executor.plans and not state.revisions and not state.turns and state.generation == 0
     from agent.orchestration.run_store import RunNotFoundError
+    assert view.run_id is None
     with pytest.raises(RunNotFoundError):
-        service._application.run_store.load(view.run_id)
+        service._application.run_store.load(state.interactions[-1].admitted['request_id'] + ':run')
     assert any('products' in call for call in model.calls)
 
 
@@ -159,7 +160,16 @@ def test_output_key_absent_from_offered_step_is_rejected(tmp_path):
 
 @pytest.mark.parametrize('step_id,output_key', [('fabricated_step', 'n_cells'), ('inspect_again', 'resolution')])
 def test_fabricated_or_incompatible_step_output_pair_is_rejected(tmp_path, step_id, output_key):
-    assert_rejected(*submit(tmp_path, [selected(step_id=step_id, output_key=output_key)], steps=2))
+    result = submit(tmp_path, [selected(step_id=step_id, output_key=output_key)], steps=2)
+    if step_id == 'fabricated_step':
+        assert_rejected(*result)
+        return
+    service, model, executor, view = result
+    assert view.status == 'failed' and view.error.code == 'PLANNER_OUTPUT_INVALID'
+    valid, invalid = service._application.sessions.load('session').current_task['operations']
+    assert valid['status'] == 'succeeded' and valid['results']
+    assert invalid['failure'] == view.error.code
+    assert [s.step_id for s in executor.plans[0].steps] == [valid['step_id']]
 
 
 def test_bounded_subset_does_not_require_retaining_every_offered_field(tmp_path):
@@ -272,7 +282,7 @@ def test_comparison_operand_is_independent_of_revision_retention(tmp_path, keep)
             assert task['comparison']['right'] == old['handle'] and 'retainable' not in task
             assert not task.get('input_results') and task['product_uses'] == ['comparison_result']
             assert 'n_cells' in payload['products'][task['tool']]['choices']
-            step = dict(step_id='current', tool=task['tool'], sources=[], control_dependencies=[])
+            step = dict(step_id='current', tool=task['tool'], sources=[dict(target='dataset', source=dict(kind='input', input='input_path'))], control_dependencies=[])
             product = dict(step_id=step['step_id'], product='n_cells', name='Current count',
                            use=task['product_uses'])
             return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step],

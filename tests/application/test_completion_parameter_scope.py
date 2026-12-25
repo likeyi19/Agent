@@ -1,5 +1,6 @@
 """Scientific completion follows the receiving task, including exact parameter continuations."""
 
+from tests.argument_examples import literal_values
 import json
 from dataclasses import dataclass, replace
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ class Interaction:
     admitted: dict
     language: str = 'en'
     presentation: object = None
+    preparation: object = None
 
 
 def test_completion_excludes_unrelated_settings_but_followup_keeps_conversation(monkeypatch):
@@ -22,7 +24,7 @@ def test_completion_excludes_unrelated_settings_but_followup_keeps_conversation(
     current = Interaction('pretrained', 'Use the pretrained model with its defaults.', {})
     continuation = Interaction('answer', '', {'focus': 'method'})
     rows = [old, current, continuation]
-    sessions = SimpleNamespace(load=lambda sid: SimpleNamespace(interactions=rows))
+    sessions = SimpleNamespace(load=lambda sid: SimpleNamespace(interactions=rows, tasks={}))
     claim = scientific_dialogue.ScientificClaim(
         'c1', 'current', None, 'configuration', {'tfidf_mode': 'local', 'max_length': 8192}, {}
     )
@@ -86,21 +88,16 @@ def test_partial_correction_keeps_registry_grounded_sibling_operands(monkeypatch
         dict(tool=tool, argument='max_length', literal='512', evidence='max_length=512'),
         dict(tool=tool, argument='random_repeats', literal='3', evidence='a few random controls'),
     ]
+    from agent.application.turn_decisions import parse_decision, DeclarationGroundingError
+    import pytest
     registry = build_default_tool_registry()
-    interaction = SimpleNamespace(
-        utterance=text, submission={}, snapshot=dict(dialogue={'predecessor': None}), preparation=None
-    )
-    sessions = SimpleNamespace(
-        _application=SimpleNamespace(registry=registry),
-        _interaction_session_id='s',
-        load=lambda sid: SimpleNamespace(interactions=[]),
-    )
-    monkeypatch.setattr(dialogue_execution, 'captured_input_group', lambda interaction: None)
-    monkeypatch.setattr(dialogue_execution, 'admit', lambda s, i, d, inputs: d)
-    raw = json.dumps(
-        dict(turn_schema_version=1, decision=dict(kind='execute_plan', target=tool, arguments=declarations))
-    )
-    accepted = dialogue_execution.admit_parameter_correction(sessions, interaction, raw, {})
-    assert [r['argument'] for r in accepted.missing_parameters] == ['random_repeats']
-    values = dialogue_execution._bind_arguments(registry, text, {}, accepted.arguments)
+    def parse(rows):
+        raw = json.dumps(dict(turn_schema_version=1,
+            decision=dict(kind='set_arguments', task_id='task', step_id='simulation', arguments=rows)))
+        return parse_decision(raw, utterance=text, registry=registry)
+    with pytest.raises(DeclarationGroundingError) as failure:
+        parse(declarations)
+    assert any('random_repeats' in str(item) for item in failure.value.parameters)
+    accepted = parse(declarations[:-1])
+    values = literal_values(registry, text, {}, accepted.arguments)
     assert values == dict(query_kind='synthetic', batch_size=4, max_length=512)

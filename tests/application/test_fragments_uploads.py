@@ -169,10 +169,11 @@ def test_index_change_before_registration_fails_existing_owner_identity_check(up
     assert uploads.choices() == ()
 
 
-def test_fragments_cannot_accept_h5ad_resource_selection_failure(uploads):
+def test_fragments_are_selected_without_a_tool_or_model(uploads):
     record = receive(uploads, index=None)
-    with pytest.raises(ResourceAdmissionError) as error:
-        uploads.resolve(record.resource_id, resource_selection_error='EPIZOO_RESOURCE_REQUIRED')
-    assert error.value.code == 'EPIZOO_RESOURCE_REQUIRED'
+    selected = uploads.resolve(record.resource_id)
+    member, = selected.members
+    assert member['input_type'] == 'external_fragments' and member['resource_id'] == record.resource_id
+    assert not selected.execution_inputs
     assert uploads.choices() == (record.public(),)
     assert not tuple(uploads.resources._workspace.runs.iterdir())

@@ -39,7 +39,7 @@ def test_member_attribution_and_catalog_completion_never_execute_science(uploads
         pytest.fail('Byte/collection admission executed science')
     monkeypatch.setattr(chromap_native,'execute',forbidden)
     records = [receive(uploads, role) for role in ('R1', 'R2', 'R3')]
-    assert uploads.choices() == ()
+    assert uploads.choices() == uploads.fastq_members()
     assert len(uploads.fastq_members()) == 3
     assert all(record.source_sha256 == hashlib.sha256(b'not scientifically qualified').hexdigest() for record in records)
     for record, role in zip(records, ('R1', 'R2', 'R3')):
@@ -48,12 +48,11 @@ def test_member_attribution_and_catalog_completion_never_execute_science(uploads
         assert record.public()['fastq_attribution'] == declaration(role)
     completed = uploads.complete_fastq_collection('library', 'Explicit reads', [r.resource_id for r in records])
     assert completed.public()['fastq_collection'] is True
-    assert uploads.choices() == (completed.public(),)
+    assert sorted(uploads.choices(), key=lambda row: row['resource_id']) == sorted(
+        (*uploads.fastq_members(), completed.public()), key=lambda row: row['resource_id'])
     binding = uploads.resolve(completed.resource_id)
-    assert isinstance(binding, RegisteredInputCollection)
-    assert binding.tool_name=='run_chromap'
-    assert _serialize(binding.execution_inputs)==dict(read1_path=[records[0].source_path],
-        read2_path=[records[2].source_path],barcode_path=[records[1].source_path])
+    assert [m['resource_id'] for m in binding.members] == [r.resource_id for r in records]
+    assert not binding.execution_inputs
     assert not tuple(uploads.resources._workspace.runs.iterdir())
     assert not (uploads.resources._workspace.root / 'sessions').exists()
     reopened = H5ADUploadAdmission(LocalResourceAdmission(uploads.resources._workspace,
@@ -69,11 +68,10 @@ def test_incomplete_role_group_cannot_publish_a_complete_library(uploads):
         uploads.complete_fastq_collection('incomplete', 'Incomplete', [first.resource_id])
     assert error.value.code == 'FASTQ_COLLECTION_INCOMPLETE'
     assert 'R2' in error.value.message and 'R3' in error.value.message and 'barcode' in error.value.message
-    assert uploads.choices() == () and len(uploads.fastq_members()) == 1
+    assert uploads.choices() == uploads.fastq_members() and len(uploads.fastq_members()) == 1
     assert not uploads.resources._path(uploads.resources.registration_id('web-fastq-collection:incomplete')).exists()
-    with pytest.raises(ResourceAdmissionError) as error:
-        uploads.resolve(first.resource_id)
-    assert error.value.code == 'FASTQ_COLLECTION_REQUIRED'
+    member, = uploads.resolve(first.resource_id).members
+    assert member['resource_id'] == first.resource_id and member['input_type'] == 'fastq'
 
 
 @pytest.mark.parametrize('changes', [
@@ -83,7 +81,7 @@ def test_incomplete_role_group_cannot_publish_a_complete_library(uploads):
 def test_invalid_typed_attribution_is_rejected_before_transfer(uploads, changes):
     with pytest.raises(ResourceAdmissionError):
         receive(uploads, **changes)
-    assert uploads.fastq_members() == () and uploads.choices() == ()
+    assert uploads.fastq_members() == () and uploads.choices() == uploads.fastq_members()
     assert not tuple(uploads.completed.iterdir()) and not tuple(uploads.staging.iterdir())
 
 
@@ -127,7 +125,7 @@ def test_interrupted_member_and_oversize_leave_existing_members_unchanged(upload
         receive(uploads, 'R2')
     assert error.value.code == 'UPLOAD_TOO_LARGE' and '8 bytes' in error.value.message
     assert uploads.fastq_members() == (first.public(),)
-    assert uploads.choices() == () and not tuple(uploads.staging.iterdir())
+    assert uploads.choices() == uploads.fastq_members() and not tuple(uploads.staging.iterdir())
 
 
 def test_changed_member_prevents_group_publication_and_new_consumption(uploads):
@@ -136,7 +134,7 @@ def test_changed_member_prevents_group_publication_and_new_consumption(uploads):
     with pytest.raises(ResourceAdmissionError) as error:
         uploads.complete_fastq_collection('library', 'Library', [r.resource_id for r in records])
     assert error.value.code == 'LOCAL_RESOURCE_INTEGRITY_INVALID'
-    assert uploads.choices() == ()
+    assert uploads.choices() == uploads.fastq_members()
 
 
 def test_existing_collection_identity_cannot_be_changed_by_conflicting_completion(uploads):
@@ -149,7 +147,8 @@ def test_existing_collection_identity_cannot_be_changed_by_conflicting_completio
             uploads.complete_fastq_collection('library', label, [r.resource_id for r in members])
         assert error.value.code == 'LOCAL_RESOURCE_CONFLICT'
         assert uploads.resources._path(completed.resource_id).read_bytes() == before
-    assert uploads.choices() == (completed.public(),)
+    assert sorted(uploads.choices(), key=lambda row: row['resource_id']) == sorted(
+        (*uploads.fastq_members(), completed.public()), key=lambda row: row['resource_id'])
 
 
 def test_collection_registration_failure_does_not_publish_partial_choice(uploads, monkeypatch):
@@ -160,7 +159,7 @@ def test_collection_registration_failure_does_not_publish_partial_choice(uploads
     monkeypatch.setattr(uploads.resources, '_publish', failed)
     with pytest.raises(ResourceAdmissionError):
         uploads.complete_fastq_collection('library', 'Library', [r.resource_id for r in records])
-    assert uploads.choices() == () and len(uploads.fastq_members()) == 3
+    assert uploads.choices() == uploads.fastq_members() and len(uploads.fastq_members()) == 3
     monkeypatch.setattr(uploads.resources, '_publish', original)
     assert uploads.complete_fastq_collection('library', 'Library', [r.resource_id for r in records]).public() in uploads.choices()
 
@@ -170,7 +169,8 @@ def test_deleted_completed_sources_preserve_metadata_but_prevent_new_consumption
     completed = uploads.complete_fastq_collection('library', 'Library', [r.resource_id for r in records])
     binding = uploads.resolve(completed.resource_id)
     Path(records[0].source_path).unlink()
-    assert uploads.choices() == (completed.public(),)
+    assert sorted(uploads.choices(), key=lambda row: row['resource_id']) == sorted(
+        (*uploads.fastq_members(), completed.public()), key=lambda row: row['resource_id'])
     assert uploads.resolve(completed.resource_id, verify_source=False) == binding
     with pytest.raises(ResourceAdmissionError) as error:
         uploads.resolve(completed.resource_id)

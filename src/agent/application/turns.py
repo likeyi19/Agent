@@ -3,15 +3,16 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 import logging
 
+from agent.schemas import AgentRequest
 from agent.schemas.orchestration import _serialize
+from agent.orchestration.active_context import ActivePlanningContext, planning_context
 from agent.orchestration.planning_model import PlanningModelError
 from agent.orchestration.error_policy import safe_message_for
 from .session_state import Interaction, SessionConflictError, digest
 from .turn_context import snapshot, public_context
-from .preparation_state import captured_owner as captured_source_owner
 from agent.orchestration.planning_diagnostics import log_operation_event
-from .turn_decisions import (Execute, ExecuteCandidate, ContinueTask, Navigate, Clarify, Answer, ParameterAnswer, RequestRoles, RoleAnswer, RequestResources, ResourceAnswer, IntentError, DeclarationGroundingError, interpret,
-                             resolve_relation)
+from .turn_decisions import Execute, ExecuteCandidate, Navigate, Clarify, Answer, IntentError, interpret, resolve_relation
+from . import scientific_task as tasks
 
 logger = logging.getLogger(__name__)
 
@@ -34,12 +35,6 @@ class TurnOutcome:
 
 def _update(sessions, turn_id, **changes):
     def change(state):
-        record = changes.get('preparation')
-        if record is not None and record['previous'] is not None:
-            from .preparation_state import head
-            previous = head(tuple(i for i in state.interactions if i.turn_id != turn_id), record['task_id'])
-            if previous is None or previous.turn_id != record['previous']:
-                raise SessionConflictError('Preparation answer raced with another continuation.')
         updates = dict(interactions=tuple(replace(i, **changes) if i.turn_id == turn_id else i
                                           for i in state.interactions))
         return replace(state, **updates)
@@ -51,44 +46,23 @@ def sessions_id(sessions):
 
 
 def _failed_admission(sessions, interaction, decision, *, preserve_pending=False):
-    changes = dict(status='failed')
-    reference = interaction.snapshot.get('prerequisite')
-    if reference and (preserve_pending or isinstance(decision, (Clarify, ParameterAnswer, RoleAnswer, ResourceAnswer))):
-        # Failed binding is not authority to retry. A later explicit reply can
-        # still address the same pending objective and last valid association.
-        changes['prerequisite'] = {k: _serialize(v) for k, v in reference.items()
-                                   if k != 'predecessor_turn_id'}
-    _update(sessions, interaction.turn_id, **changes)
+    _update(sessions, interaction.turn_id, status='failed')
 
 
 def _terminal(sessions, interaction, clarification):
     captured = _serialize(interaction.snapshot)
     choices = clarification.choices
-    prerequisite = None
-    species_reason = clarification.reason in {'missing_species', 'ambiguous_species', 'unsupported_species', 'conflicting_species'}
-    parameter_reason = clarification.reason in {'conflicting_scientific_parameter', 'invalid_parameter_value', 'ungrounded_operand'}
-    reference = captured.get('prerequisite')
-    if reference is not None and reference['field'] == 'parameters' and reference.get('native_failure'):
-        prerequisite = {k: _serialize(v) for k, v in reference.items() if k != 'predecessor_turn_id'}
-        choices = tuple(reference['missing'])
-    elif species_reason:
-        if clarification.reason == 'missing_species':
-            # Only compiler diagnosis creates a new durable missing declaration.
-            clarification = Clarify('invalid_prerequisite')
-        else:
-            # A fresh semantic refusal owns no pending request or execution.
-            choices = ('human', 'mouse')
     if clarification.reason == 'ambiguous_revision':
         choices = tuple(k for k in ('parent', 'previous_active') if k in captured['relations'])
     clarification = replace(clarification, choices=choices,
                             value_required=clarification.reason in {'missing_parameter_value', 'missing_species', 'ambiguous_species',
-                                                                   'conflicting_scientific_parameter', 'invalid_parameter_value', 'ungrounded_operand', 'missing_input_roles', 'missing_resources', 'missing_fastq_declarations', 'missing_bam_declarations', 'missing_fragments_declarations', 'missing_annotation_declarations'})
+                                                                   'conflicting_scientific_parameter', 'invalid_parameter_value', 'ungrounded_operand', 'missing_resources', 'missing_fastq_declarations', 'missing_bam_declarations', 'missing_fragments_declarations', 'missing_annotation_declarations'})
     admitted = dict(kind='clarify', **asdict(clarification))
     def change(state):
         # A clarification is an interaction, not an execution checkpoint.
         # Existing navigation-only SessionTurn records remain readable history.
         return replace(state, interactions=tuple(
-            replace(i, status='clarification', admitted=admitted, prerequisite=prerequisite) if i.turn_id == interaction.turn_id else i
+            replace(i, status='clarification', admitted=admitted) if i.turn_id == interaction.turn_id else i
             for i in state.interactions))
     sessions._store._update(sessions_id(sessions), change)
     return TurnOutcome('clarify', 'clarification', clarification)
@@ -121,39 +95,8 @@ def _outcome(sessions, interaction, answerer=None):
             return result
         return TurnOutcome('answer', 'unavailable', text='Response unavailable: HISTORICAL_PRESENTATION_MISSING')
     if interaction.status == 'clarification':
-        if admitted.get('kind') == 'request_resources':
-            from .resource_continuation import offers
-            from .input_sets import ScientificInputSet
-            choices = tuple(c['label'] for c in offers(interaction.submission,
-                tuple(ScientificInputSet(**_serialize(r)) for r in admitted['resource_catalog'])))
-            return TurnOutcome('clarify', 'clarification', Clarify('missing_resources', choices, True))
-        if admitted.get('kind') == 'request_roles':
-            assigned = {(r['tool'], r['port']) for r in admitted['roles']}
-            choices = tuple(r['tool'] + '.' + r['port'] for r in admitted['required_roles']
-                            if (r['tool'], r['port']) not in assigned)
-            return TurnOutcome('clarify', 'clarification', Clarify('missing_input_roles', choices, True))
-        if admitted.get('kind') == 'execute' and interaction.prerequisite is None:
-            if 'parameter_scope' in admitted:
-                return TurnOutcome('clarify', 'clarification', Clarify('ambiguous_parameter'))
-            from .dialogue_execution import parameter_scope_choices
-            state = sessions.load(sessions_id(sessions))
-            run = sessions._application.run_store.load(admitted['request_id'] + ':run')
-            if not any(error.code == 'AMBIGUOUS_PARAMETER_SCOPE' for error in run.errors):
-                raise IntentError('invalid_prerequisite')
-            return TurnOutcome('clarify', 'clarification', Clarify('ambiguous_parameter',
-                parameter_scope_choices(admitted, state.interactions,interaction=interaction)))
-        if interaction.prerequisite is not None and admitted.get('kind') == 'execute':
-            if interaction.prerequisite['field'] == 'resources':
-                from .resource_continuation import offers
-                from .input_sets import ScientificInputSet
-                choices = tuple(c['label'] for c in offers(interaction.submission,
-                    tuple(ScientificInputSet(**_serialize(r)) for r in admitted['resource_catalog'])))
-                return TurnOutcome('clarify', 'clarification', Clarify('missing_resources', choices, True))
-            if interaction.prerequisite['field'] == 'parameters':
-                return TurnOutcome('clarify', 'clarification', Clarify('missing_parameter_value',
-                    tuple(interaction.prerequisite['missing']), True))
-            return TurnOutcome('clarify', 'clarification', Clarify('missing_species', ('human', 'mouse'), True))
-        return TurnOutcome('clarify', 'clarification', Clarify(admitted['reason'],
+
+        return TurnOutcome('clarify', 'clarification', Clarify(admitted.get('reason','missing_parameter_value'),
             tuple(admitted.get('choices', ())), admitted.get('value_required', False)))
     state = sessions.load(sessions_id(sessions))
     turn = next((t for t in state.turns if t.turn_id == interaction.turn_id), None)
@@ -169,86 +112,188 @@ def admit(sessions, interaction, decision):
     return dict(kind='navigate', revision_id=resolve_relation(decision.relation, interaction.snapshot))
 
 
-def _execute_prepared(sessions, interaction, admitted, prepared):
-    from .dialogue_execution import execute
-    state = _update(sessions, interaction.turn_id, admitted=admitted, status='admitted')
-    return execute(sessions, interaction, admitted, prepared=prepared, state=state)
-
-
-def _prepare_research(sessions, interaction, admitted, *, record=None, intake_needs=None, intake_owner=None):
-    from .scientific_preparation import prepare
-    from .local_resources import ResourceAdmissionError
-    from .interactive_schemas import ClientError
-    # Keep only the observation used by an offered-field declaration for replay.
-    requested = {a['source'] for a in admitted.get('arguments', ()) if a.get('mode') == 'offered'}
-    if requested:
-        binding = admitted.get('annotation_sources') or admitted.get('registered_input') or {}
-        observed = getattr(sessions, '_observed_fields', {})
-        fields = [dict(observed[m['resource_id']], source=f'source.{i}')
-                  for i, m in enumerate(binding.get('members', ()))
-                  if f'source.{i}' in requested and m['resource_id'] in observed]
-        if fields:
-            admitted['source_fields'] = fields
-    recoverable = record is not None and record['candidate_id'] is not None and (
-        record['answers'] or record.get('authorization') or record.get('resume'))
-    # Corrections can supersede a declaration without adding a scalar answer.
-    # Publish the continuation once, including the head check, before compilation.
-    if (record is not None and record['candidate_origin'] is not None
-            and not record.get('amendment', {}).get('replan')):
-        # A changed objective must acquire its new candidate before publication.
-        state = _update(sessions, interaction.turn_id, preparation=record)
-    else:
-        state = sessions.load(sessions_id(sessions))
+def _direct_source_capture(path):
+    """Capture bytes without allowing disappearing files to escape the turn."""
+    from agent.tools._file_identity import pins as file_entries
+    source = dict(source_path=path)
     try:
-        admitted, pending, error, prepared = prepare(sessions, state, interaction, admitted,
-            record=record, intake_needs=intake_needs, intake_owner=intake_owner)
-    except SessionConflictError:
-        raise
-    except Exception as exc:
-        if not recoverable:
-            raise
-        log_operation_event(logger, 'turn.boundary_failed',
-            context=(sessions_id(sessions), interaction.turn_id), stage='continued_preparation', error=exc)
-        if isinstance(exc, (IntentError, ResourceAdmissionError)):
-            from .preparation_state import question
-            error = (exc.error if isinstance(exc, ResourceAdmissionError) else ClientError(
-                'PREPARATION_CONTEXT_CHANGED', 'The captured scientific context is unavailable or changed.'))
-            admitted = dict(admitted, preparation_result=question(record, interaction, (), status='INVALID',
-                                                                 diagnostics=({'code': error.code},)))
-        else:
-            error = ClientError('PREPARATION_INTERRUPTED', 'Preparation stopped before analysis started. Your answer was saved.')
-        _update(sessions, interaction.turn_id, admitted=admitted, status='failed')
-        return admitted, None, TurnOutcome('execute', 'failed', text=error.message, error=error)
-    result = admitted.get('preparation_result', {})
-    if prepared is not None:
-        from .cluster_refinement import defer_bound_pairing
-        plan, context, candidate = prepared
-        followup, plan = defer_bound_pairing(context.task, plan)
-        if followup:
-            admitted = dict(admitted, cluster_followup=followup)
-        return admitted, (plan, context, candidate), None
-    if result.get('status') == 'NEEDS_INPUT':
-        _update(sessions, interaction.turn_id, admitted=admitted, prerequisite=pending, status='clarification')
-        names = tuple(r['step_id'] + '.' + r['argument'] for r in result['requirements'])
-        return admitted, None, TurnOutcome('clarify', 'clarification',
-            Clarify('missing_parameter_value', names, True))
-    _update(sessions, interaction.turn_id, admitted=admitted, status='failed')
-    return admitted, None, TurnOutcome('execute', 'failed', error=error,
-        text='Scientific preparation failed; execution has not started.' if error is None else error.message)
+        source['source_sha256'] = file_entries([path])[0]['sha256']
+    except OSError:
+        pass
+    return source
 
 
-def retry_context(submission, input_sets):
+def _context(sessions, state, interaction, admitted):
+    from .dialogue_execution import planning_task
+    current = replace(interaction, admitted=admitted)
+    if 'selected_candidate' in admitted:
+        # Qualify guidance against the captured Session before treating it as admitted.
+        from .guidance_selection import execution_context, planning_intent
+        context, subjects = execution_context(sessions, state, current, admitted)
+    state = replace(state, interactions=tuple(current if i.turn_id == current.turn_id else i
+                                               for i in state.interactions))
+    objective = current.utterance or admitted['objective']
+    if 'selected_candidate' in admitted:
+        if not current.preparation:
+            objective = planning_intent(state, current, admitted, subjects)
+        context = replace(context, task=planning_task(current, state, sessions._application.registry))
+    else:
+        context, _ = sessions.execution_context_for_interaction(state.session_id, current.turn_id, state=state, allow_unavailable=True)
+        context = context or ActivePlanningContext(state.session_id,
+            interaction.base_revision_id, interaction.base_generation, ())
+    from .dialogue_execution import product_context
+    return state, current, replace(context, task=product_context(current, context), parameter_utterance=objective)
+
+
+def _setting_targets(settings):
+    return [{k: _serialize(row[k]) for k in ('step_id', 'tool', 'argument', 'native_function', 'port', 'source')
+             if row.get(k) is not None} for row in settings]
+
+
+def _research(sessions, state, interaction, admitted, task, *, planning, answers=None):
+    from .dialogue_execution import execute
+    from .structured_parameters import ParameterEditUnavailable
+    if task['version']:
+        if not planning and (interaction.submission or {}).get('resume_task_id'):
+            prior = next(i for i in state.interactions if i.turn_id == task['turn_id'])
+            if prior.status == 'admitted' and prior.base_generation != state.generation:
+                from .interactive_schemas import ClientError
+                error = ClientError('PREPARATION_CONTEXT_CHANGED', 'The interrupted request changed context.')
+                _update(sessions, interaction.turn_id, status='failed')
+                return TurnOutcome('execute', 'failed', error=error)
+        admitted = {**task.get('context', {}), **admitted}
+    else:
+        task['context'] = {k:_serialize(v) for k,v in admitted.items() if k in (
+            'tool','inputs','source_pins','cluster_confirmation','revision_id','registered_input','context','delivery','comparison','visualization','unfulfilled')}
+    admitted.update(kind='execute', operation='plan')
+    from .interactive_schemas import ClientError
+    from .shared_resources import scientific_resource_scope
+    from agent.orchestration.prior_outputs import prior_output_store, session_runs
+    from agent.orchestration.planner import PlannerError
+    from agent.orchestration.semantic_compiler import SemanticPlanCompileError
+    from .local_resources import file_handle, source_field_choices
+    from .dialogue_execution import captured_input_group
+    app = sessions._application
+    reference_owner = getattr(sessions, '_reference_resources', None)
+    if not task['version']:
+        pins = getattr(sessions, '_direct_files', None)
+        if pins is None and not (interaction.submission or {}).get('registered_input'):
+            pins = _capture_files(admitted['inputs'])
+        if pins:
+            task['context']['source_pins'] = admitted['source_pins'] = pins
+    record = dict(version=4, task_id=task['task_id'], task_version=task['version'] + 1)
+    admitted['objective'] = task['objective']
+    admitted['request_id'] = 'turn-' + digest(dict(session=state.session_id, turn=interaction.turn_id))
+    admitted.setdefault('input_results', [])
+    state, current, context = _context(sessions, state, interaction, admitted)
+    if 'selected_candidate' in admitted:
+        task['objective'] = admitted['objective'] = context.parameter_utterance
+    files = dict(sessions._files)
+    library = reference_owner and reference_owner.library
+    if library:
+        from .shared_resources import object_member
+        for entry in sessions._library_entries:
+            if entry['kind'] == 'object':
+                files.setdefault(entry['resource']['object_id'], object_member(entry))
+    request, workspace = app._prepare_request(AgentRequest(admitted['request_id'], context.parameter_utterance, admitted['inputs']))
+    with (scientific_resource_scope(library), prior_output_store(app.run_store),
+          session_runs(t.run_id for t in state.turns if t.run_id)):
+        try:
+            if planning:
+                source_group = captured_input_group(current)
+                handles = admitted.get('input_files', [file_handle(m) for m in source_group.members] if source_group else [])
+                visible = dict(context.task)
+                if admitted.get('arguments'):
+                    visible['structured_parameters'] = _setting_targets(admitted['arguments'])
+                resources = getattr(sessions, '_resource_summaries', ())
+                if resources:
+                    visible['shared_resources'] = resources
+                if task['version']:
+                    visible['current_task'] = tasks.public_task(task, detailed=True)
+                members = [files[h] for h in handles if h in files and not files[h].get('shared')]
+                if members:
+                    visible['selected_sources'] = [
+                        dict({k:v for k,v in row.items() if k not in ('resource_id','source_sha256')}, position=i)
+                        for i, row in enumerate(source_field_choices(members, observed=sessions._observed_fields), 1)]
+                offered = {h:m for h,m in files.items() if h in handles or m.get('shared')}
+                with planning_context(replace(context, task=visible, files=offered, resources=sessions._resources)):
+                    decision = app.runtime.planner.acquire_candidate(request, app.registry).attempt.decision
+                if task['version']:
+                    task, revisions = tasks.revised_task(sessions, state, interaction, task, decision)
+                    if revisions:
+                        admitted.update(revisions)
+                        record.update(task_id=task['task_id'], task_version=1)
+                tasks.apply_proposal(task, decision, app.registry, turn_id=interaction.turn_id)
+                if 'source_pins' in task['context']:
+                    admitted['source_pins'] = task['context']['source_pins']
+                if admitted.get('implementation_evidence') and not any(
+                        op['tool_name'] == admitted['tool'] for op in task['operations']):
+                    raise SemanticPlanCompileError('INVALID_REQUEST_BINDING', 'Plan omitted the requested implementation.')
+            for field in ('delivery', 'comparison', 'visualization', 'unfulfilled'):
+                if field in admitted:
+                    task['context'][field] = _serialize(admitted[field])
+            admitted['objective'] = task['objective']
+            if not task['operations']:
+                task['context'] = dict(tool=admitted['tool'], inputs={})
+                admitted.pop('source_pins', None)
+            ready, requirements, errors, declarations = tasks.runnable(sessions, state, current, task,
+                request, replace(context, files=files), admitted, record)
+        except ParameterEditUnavailable as exc:
+            _update(sessions, interaction.turn_id, status='failed')
+            return TurnOutcome('execute', 'failed', error=ClientError('INVALID_REQUEST_BINDING', str(exc)))
+        except (PlannerError, SemanticPlanCompileError) as exc:
+            _update(sessions, interaction.turn_id, status='failed', admitted=admitted)
+            return TurnOutcome('execute', 'failed', text=str(exc), error=ClientError(exc.code, str(exc)))
+    if answers:
+        record['answers'] = answers
+    status = 'admitted' if ready else 'failed' if errors else 'clarification' if requirements else 'answered'
+    current = tasks.publish(sessions, state, interaction, task, declarations=declarations, status=status, preparation=record, admitted=admitted)
+    while ready:
+        try:
+            outcome = execute(sessions, interaction, admitted, calls=ready, work=task, delivery=context.task,
+                              state=current, effective=request, workspace=workspace)
+        except PlannerError as exc:
+            # A named preflight failure happens before reservation. Never retry a submitted call.
+            key = exc.diagnostic_fields.get('step_id')
+            if key not in {s.step_id for s in ready}:
+                raise
+            ready = tasks.reject_call(task, ready, key, exc.code)
+            errors.append((key, ClientError(exc.code, str(exc))))
+            def record_rejection(live):
+                if live.current_task != current.current_task or live.generation != current.generation:
+                    raise SessionConflictError('Task changed during preflight.')
+                return replace(live, tasks={**live.tasks, task['task_id']:task},
+                    interactions=tuple(replace(i, status='failed') if i.turn_id == interaction.turn_id and not ready
+                                       else i for i in live.interactions))
+            current = sessions._store._update(state.session_id, record_rejection)
+            continue
+        if errors and not outcome.error:
+            return replace(outcome, status='failed', error=errors[0][1])
+        return outcome
+    if errors:
+        key, error = errors[0]
+        return TurnOutcome('execute', 'failed', text=key + ' · ' + error.message, error=error)
+    if requirements:
+        names = tuple(r['step_id'] + '.' + r['argument'] for r in requirements)
+        return TurnOutcome('clarify','clarification',Clarify('missing_parameter_value', names, True))
+    if (interaction.submission or {}).get('resume_task_id'):
+        return TurnOutcome('answer', 'answered')
+    if tasks.pending(task):
+        return TurnOutcome('answer', 'answered', text='Pending operations are waiting for their upstream results.')
+    return TurnOutcome('answer','answered',text='The pending operations have been withdrawn.')
+
+
+def _capture_files(values):
+    from agent.schemas.orchestration import argument_items
+    paths = {v for name, _, v in argument_items(values)
+             if name.endswith(('_path', '_paths')) and isinstance(v, str)}
+    return [_direct_source_capture(p) for p in sorted(paths)]
+
+
+def retry_context(sessions, values, input_sets):
     """Pin direct file inputs before interpretation. Registrations already pin bytes."""
-    from .scientific_preparation import _direct_source_capture
-    paths = []
-    if submission and not submission.get('registered_input'):
-        for key, value in submission.get('execution_inputs', {}).items():
-            if key.endswith('_path') and isinstance(value, str):
-                paths.append(value)
-            elif key.endswith('_paths') and isinstance(value, (list, tuple)):
-                paths.extend(item for item in value if isinstance(item, str))
-    return digest(dict(inputs=[item.definition() for item in input_sets],
-                       files=[_direct_source_capture(p) for p in sorted(set(paths))]))
+    sessions._direct_files = _capture_files(values)
+    return digest(dict(inputs=[item.definition() for item in input_sets],files=sessions._direct_files))
 
 
 def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_generation=None,
@@ -269,14 +314,28 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
         # capture and the preceding conversation, including the question head.
         if existing != retry or existing is not state.interactions[-1]:
             raise SessionConflictError('Retry target changed.')
-    if (existing is None or retry is not None) and reference_resources is not None:
-        from .shared_resources import discover
-        sessions._registrations = reference_resources.session_records(session_id)
-        input_sets = tuple(input_sets) + discover(reference_resources, session_id, records=sessions._registrations)
+    if existing is None or retry is not None:
+        from .local_resources import LocalResourceAdmission
+        from .shared_resources import resource_evidence
+        owner = reference_resources or LocalResourceAdmission(sessions._application._workspace)
+        sessions._registrations = owner.session_records(session_id)
+        sessions._library_entries = owner.library.entries() if owner.library else ()
+        sessions._resources = resource_evidence(input_sets, sessions._library_entries, sessions._registrations)
+    registered = (submission or {}).get('registered_input')
+    direct = {} if registered else (submission or {}).get('execution_inputs', {})
+    if (existing is None or retry is not None) and registered and registered.get('attachment_candidates'):
+        # A configured request can supply inputs alongside any registered files.
+        # Keep its original identity. Component choices are resolved at the consuming port.
+        choice = registered.get('resource_choice')
+        if choice:
+            selected = next((item for item in input_sets if item.input_set_id == choice['input_set_id']), None)
+            if selected is None or selected.resource_choice() != choice:
+                raise SessionConflictError('Selected operator inputs changed.')
+            if selected.input_set_id not in sessions._resources:
+                direct = execution_inputs = selected.inputs()
     if retry is not None:
-        if retry_context(submission, input_sets) != existing.snapshot.get('retry_context_sha256'):
+        if retry_context(sessions, direct, input_sets) != existing.snapshot.get('retry_context_sha256'):
             raise SessionConflictError('Captured retry inputs changed.')
-        sessions._input_sets = input_sets
         interaction = existing.restart_provider_attempt()
 
         def restart(current):
@@ -286,10 +345,12 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
         captured_state = sessions._store._update(session_id, restart, retry_turn_id=turn_id)
         state = replace(state, interactions=state.interactions[:-1])
         if existing.admitted:
-            return _retry_admitted(sessions, interaction, existing, answerer)
+            if existing.admitted.get('kind') == 'answer':
+                _update(sessions, turn_id, admitted=existing.admitted, status='admitted')
+                return _answer_admitted(sessions,interaction,existing.admitted,answerer)
         from .responses import conversation_language
         return _respond_captured(sessions, state, captured_state, interaction, _serialize(existing.snapshot),
-            submission, execution_inputs, input_sets, reference_resources, interpreter, answerer,
+            submission, execution_inputs, reference_resources, interpreter, answerer,
             conversation_language(state.interactions))
     if existing is not None:
         if existing.utterance != utterance: raise SessionConflictError('Interaction identity changed.')
@@ -305,7 +366,7 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
                 matches = digest(_serialize(execution_inputs)) == fingerprint
             else:
                 expected_inputs = ((existing.submission or {}).get('execution_inputs', {})
-                    if any(k in existing.admitted for k in ('continuation', 'argument', 'arguments', 'roles'))
+                    if existing.submission is not None
                     else existing.admitted['inputs'])
                 matches = _serialize(execution_inputs) == _serialize(expected_inputs)
             if not matches:
@@ -314,49 +375,13 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
     if any(t.turn_id == turn_id for t in state.turns): raise SessionConflictError('Turn identity already used.')
     generation = state.generation if expected_generation is None else expected_generation
     if generation != state.generation: raise SessionConflictError('Session generation changed.')
-    sessions._input_sets = input_sets
     try:
         captured = snapshot(sessions, state)
         if (submission or {}).get('profile_id'):
-            captured['retry_context_sha256'] = retry_context(submission, input_sets)
+            captured['retry_context_sha256'] = retry_context(sessions, direct, input_sets)
         from .scientific_dialogue import capture as dialogue_capture
         captured['dialogue'] = dialogue_capture(sessions, state, captured, predecessor_turn_id)
-        captured['dialogue']['prerequisite_capture_version'] = 2
-        if (submission or {}).get('resume_task_id'):
-            from .resource_continuation import catalog
-            from .preparation_state import head, intake_task
-            previous = head(state.interactions, submission['resume_task_id'])
-            resources = dict(catalog=catalog(input_sets))
-            if previous is not None and 'raw_resource_evidence' in (previous.admitted or {}):
-                field = intake_task(state.interactions, previous.preparation)
-                if field in {'fastq', 'bam', 'fragments'}:
-                    from .native_raw_handoff import resource_evidence
-                    resources['evidence'] = resource_evidence(input_sets, field=field)
-            captured['preparation_resources'] = resources
-        if not (submission or {}).get('resume_task_id'):
-            from .dialogue_execution import capture_prerequisite
-            pending = capture_prerequisite(state.interactions, state.active_revision_id, generation,
-                                          submission, predecessor_turn_id, execution_inputs=execution_inputs,
-                                          canonical_sources=True, utterance=utterance, live=True)
-            if pending is not None:
-                captured['prerequisite'] = pending
-                if pending.get('native_failure'):
-                    from .preparation_state import capture_intake
-                    intake=capture_intake(state.interactions,generation,state.active_revision_id,submission,predecessor_turn_id)
-                    if intake is not None:captured['preparation']=intake
-            else:
-                from .preparation_state import capture_intake
-                intake = capture_intake(state.interactions, generation, state.active_revision_id, submission, predecessor_turn_id)
-                if intake is not None:
-                    captured['preparation'] = intake
-        from .dialogue_execution import captured_input_group
-        selected = captured_input_group(Interaction(turn_id, utterance, state.active_revision_id,
-            generation, captured, submission=submission), state.interactions)
-        if selected is not None:
-            view = dict(execution_inputs=_serialize(selected.execution_inputs),
-                        registered_input=selected.attribution())
-            submitted = all(value == (submission or {}).get(k) for k, value in view.items())
-            captured['dialogue']['source_view'] = 'submission' if submitted else view
+        captured['dialogue']['direct'] = True
     except SessionConflictError:
         raise
     except (ValueError, RuntimeError, OSError, KeyError):
@@ -372,21 +397,7 @@ def respond(sessions, session_id, turn_id, utterance, *, interpreter, expected_g
         return replace(current, interactions=current.interactions+(interaction,))
     captured_state = sessions._store._update(session_id, capture)
     return _respond_captured(sessions, state, captured_state, interaction, captured, submission, execution_inputs,
-        input_sets, reference_resources, interpreter, answerer, inherited_language)
-
-
-def _retry_admitted(sessions, interaction, previous, model):
-    """Reuse the exact admitted task and, when present, its candidate and answers."""
-    admitted = _serialize(previous.admitted)
-    if admitted.get('operation') == 'plan':
-        admitted, plan, outcome = _prepare_research(sessions, interaction, admitted,
-                                                   record=previous.preparation)
-        if outcome is not None:
-            return outcome
-        return _execute_prepared(sessions, interaction, admitted, plan)
-    _update(sessions, interaction.turn_id, admitted=admitted, status='admitted',
-            prerequisite=previous.prerequisite)
-    return _answer_admitted(sessions, interaction, admitted, model)
+        reference_resources, interpreter, answerer, inherited_language)
 
 
 def _answer_admitted(sessions, interaction, admitted, model):
@@ -402,66 +413,98 @@ def _answer_admitted(sessions, interaction, admitted, model):
 
 
 def _respond_captured(sessions, state, captured_state, interaction, captured, submission, execution_inputs,
-                      input_sets, reference_resources, interpreter, answerer, inherited_language):
+                      reference_resources, interpreter, answerer, inherited_language):
     session_id, generation = state.session_id, state.generation
     turn_id, utterance = interaction.turn_id, interaction.utterance
     from . import cluster_refinement
+    from .local_resources import LocalResourceAdmission, ResourceAdmissionError, group_member, file_handle, group_sources, FILE_TYPES, file_description
+    from .dialogue_execution import captured_input_group
+    from .operation_questions import typed_answer
+    from .turn_context import result_groups, result_descriptions
+    from .visualization_selection import typed_answer as select_coloring
+    selected_plot = select_coloring(sessions, interaction, state, answerer)
+    if selected_plot is not None:
+        return selected_plot
+    registrations = sessions._registrations
+    binding = captured_input_group(interaction)
+    members = binding.members if binding else ()
+    sessions._files = {file_handle(m):m for m in (group_member(r) for r in registrations)
+                       if m['input_type'] in FILE_TYPES}
+    private = set(sessions._files)
+    sessions._files.update({file_handle(m):m for m in members})
+    for handle, item in state.objects.items():
+        if handle not in sessions._files and 'registration' in item:
+            owner = reference_resources or LocalResourceAdmission(sessions._application._workspace)
+            try:
+                record = owner.load(handle.removeprefix('source.'))
+            except ResourceAdmissionError:
+                continue
+            if record.session_id is None and record.record_sha256 == item['registration']:
+                sessions._files[handle] = group_member(record)
+    sessions._shared = {file_handle(m):m['record_sha256'] for m in members if file_handle(m) not in private}
+    library = reference_resources and reference_resources.library
+    sessions._observed_fields = {}
     if cluster_refinement.is_confirmation(submission):
         return cluster_refinement.confirm(sessions, interaction, state)
-    if (submission or {}).get('resume_task_id'):
-        from .scientific_preparation import resume
-        return resume(sessions, interaction, submission['resume_task_id'])
-    try:
-        from .visualization_selection import typed_answer as select_coloring
-        selected_plot = select_coloring(sessions, interaction, state, answerer)
-        if selected_plot is not None:
-            return selected_plot
-        from .scientific_preparation import typed_answer
-        scalar_admitted = typed_answer(sessions, interaction, captured_state)
-        if scalar_admitted is not None and not utterance.strip():
-            admitted, answer_record, needs, owner = scalar_admitted
-            if admitted.get('native_failure'):
-                from .dialogue_execution import execute as execute_request
-                from .preparation_state import question
-                admitted=dict(admitted,preparation_result=question(answer_record,interaction,(),status='READY'))
-                _update(sessions,turn_id,preparation=answer_record,admitted=admitted,status='admitted')
-                return execute_request(sessions,interaction,admitted)
-            admitted, prepared, outcome = _prepare_research(sessions, interaction, admitted, record=answer_record, intake_needs=needs, intake_owner=owner)
-            if outcome is not None:
-                return outcome
-            return _execute_prepared(sessions, interaction, admitted, prepared)
-    except Exception as exc:
-        log_operation_event(logger, 'turn.boundary_failed', context=(session_id, turn_id),
-                            stage='exact_preparation', error=exc)
-        _failed_admission(sessions, interaction, None)
-        raise
+    task_id = (submission or {}).get('resume_task_id') or state.active_task_id
+    choice = (submission or {}).get('clarification_choice') or {}
+    if 'handles' in choice or choice.get('handle', '').startswith('spp.'):
+        task_id = next(((i.preparation or {}).get('task_id') for i in state.interactions
+                        if i.turn_id == choice.get('question_turn_id')), None)
+    task = _serialize(state.tasks.get(task_id))
+    answers = typed_answer(sessions, interaction, state, task)
+    if interaction.failed_attempts:
+        admitted = _serialize(interaction.failed_attempts[-1].get('admitted') or {})
+        if admitted.get('operation') == 'plan':
+            if not admitted.get('editing_task'):
+                task = tasks.new_task(state,interaction)
+            elif task is None or admitted['editing_task'] != task['task_id']:
+                raise SessionConflictError('The selected task changed before retry.')
+            return _research(sessions,captured_state,interaction,admitted,task,planning=True,answers=answers)
+    if not utterance.strip() and not (submission or {}).get('rerun_revision_id'):
+        rechecking_files = task and submission.get('resume_task_id') and any(
+            tasks.can_recheck(op) for op in task['operations'])
+        if not task or not (tasks.pending(task) or rechecking_files):
+            if (submission or {}).get('resume_task_id'):
+                from .interactive_schemas import ClientError
+                error = ClientError('PREPARATION_RESUME_UNAVAILABLE', 'No pending operation to resume.')
+                _update(sessions, turn_id, status='failed')
+                return TurnOutcome('answer', 'failed', error=error)
+            raise SessionConflictError('No pending task.')
+        if submission.get('resume_task_id') and submission.get('parameter_overrides'):
+            from .operation_questions import apply_reference
+            previous = next(i for i in state.interactions if i.turn_id == task['turn_id'])
+            if len(submission['parameter_overrides']) != 1:
+                raise SessionConflictError('Select one reference for the current question.')
+            apply_reference(task, previous, submission['parameter_overrides'][0], turn_id)
+        elif answers is None and not submission.get('resume_task_id'):
+            if not (submission or {}).get('parameter_overrides'):
+                raise SessionConflictError('No operation changes were supplied.')
+            for row in submission['parameter_overrides']:
+                op = tasks.pending(task).get(row.get('step_id'))
+                if not op or row['tool'] != op['tool_name']:
+                    raise SessionConflictError('The selected pending operation changed.')
+                if row.get('native_function') and row['native_function'] != tasks.selected_function(op):
+                    raise SessionConflictError('The selected function changed.')
+                tasks.set_value(op,row['argument'],row['value'],turn_id)
+        return _research(sessions,captured_state,interaction,{},task,planning=False,answers=answers)
     if (submission or {}).get('rerun_revision_id'):
-        from .structured_parameters import prepare_result_edit, ParameterEditUnavailable
-        from .dialogue_execution import execute as execute_request
+        from .structured_parameters import revise_task, ParameterEditUnavailable
         try:
-            admitted = prepare_result_edit(sessions, interaction)
-            _update(sessions, turn_id, admitted=admitted, status='admitted')
-            return execute_request(sessions, interaction, admitted)
+            task = tasks.new_task(state, interaction)
+            admitted = revise_task(sessions, interaction, task)
+            return _research(sessions, captured_state, interaction, admitted, task, planning=False)
         except ParameterEditUnavailable as exc:
             _update(sessions, turn_id, status='failed')
             return TurnOutcome('execute', 'failed', text=str(exc))
-    prepared = None
     decision = None
     diagnostic_context = (session_id, turn_id)
     diagnostic_stage = 'preparation'
     try:
         visible = public_context(captured)
-        context = None
+
         from .scientific_dialogue import public as dialogue_public
-        from .local_resources import LocalResourceAdmission, available_input_view
-        from .turn_context import result_groups, result_descriptions
-        role_submission = available_input_view(interaction, allow_empty=True).submission
-        members = (role_submission or {}).get('registered_input', {}).get('members', ())
-        files = {m['resource_id']:dict(source=f'source.{i}', label=m['label']) for i, m in enumerate(members)}
-        records = (sessions._registrations if reference_resources else
-                   LocalResourceAdmission(sessions._application._workspace).session_records(session_id))
-        earlier_files = {f'file.{i}': r for i, r in enumerate(records) if r.resource_id not in files}
-        files.update({r.resource_id:dict(source=h, label=r.label) for h,r in earlier_files.items()})
+        files = {m['resource_id']:dict(source=h, label=m['label']) for h,m in sessions._files.items()}
         groups = result_groups(captured, state)
         sessions._offered_turn = turn_id
         sessions._offered_groups = groups
@@ -474,80 +517,51 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
         ordinary = ordinary_clarification(captured, state)
         if ordinary:
             visible['dialogue']['ordinary_clarification'] = ordinary
-        from .dialogue_execution import prerequisite_public
-        pending_public = prerequisite_public(interaction, state.interactions)
-        if pending_public is not None and reference_resources is not None:
-            from .reference_supplementation import pending_choices
-            pending_choices(pending_public, interaction, state, reference_resources)
-        if pending_public is not None:
-            visible['dialogue']['pending_prerequisite'] = pending_public
-        from .resource_continuation import offers, source_kind, catalog
-        catalog(input_sets)
-        visible['dialogue']['resource_choices'] = offers(submission, input_sets)
-        visible['dialogue']['resource_source'] = source_kind(submission)
-        visible['dialogue']['reference_supplementation'] = (reference_resources is not None
-            and source_kind(submission) == 'h5ad')
+
+        if task:
+            visible['dialogue']['current_task'] = tasks.public_task(task)
+        other_tasks = [dict(task_id=t['task_id'], objective=t['objective'])
+                       for t in state.tasks.values() if t['task_id'] != task_id and t.get('objective')
+                       and tasks.pending(t)]
+        if other_tasks:
+            visible['dialogue']['pending_tasks'] = other_tasks
+        if task and tasks.pending(task):
+            from .preparation_state import choices
+            from .dialogue_evidence import _unsafe_fact_value
+            head = next(i for i in state.interactions if i.turn_id == task['turn_id'])
+            offered = [{k:row[k] for k in ('handle','tool','step_id','argument','label')}
+                       for row in choices(head) if 'choice_identity' in row
+                       and not _unsafe_fact_value(row['label'])]
+            if offered:
+                visible['dialogue']['current_task']['choices'] = offered
         from .dialogue_execution import scientific_capabilities
         sessions._observed_fields = {r['resource_id']:r for r in captured['dialogue'].get('source_fields', ())}
         visible['dialogue']['capabilities'] = scientific_capabilities(sessions._application.registry)
         if reference_resources is not None and reference_resources.library is not None:
-            visible['dialogue']['sequence_models'] = reference_resources.library.sequence_models()
-        binding = None
-        if (role_submission is not None
-                and role_submission.get('registered_input', {}).get('composition') == 'scientific-role-selection.v1'):
-            from .local_resources import LocalResourceAdmission, group_choices
-            binding = LocalResourceAdmission._submission_binding(role_submission)
-            choices = group_choices(binding, sessions._application.registry)
-            from .scientific_context import ScientificContext
-            projected = ScientificContext.for_task(sessions, state, interaction, context, {}, binding)
-            scientific = {row['source']:row for row in projected.public_sources()}
-            visible['dialogue']['selected_sources'] = [dict(row, **scientific[row['source']])
-                                                       for row in choices['sources']]
-            visible['dialogue']['input_roles'] = choices['roles']
-            current = (submission or {}).get('registered_input', {})
-            current_ids = {member['resource_id'] for member in current.get('members', ())}
-            current_ids.update(item['resource_id'] for item in (submission or {}).get('attachments', ()))
-            primary_id = current.get('resource_id') if current.get('tool_name') == 'inspect_scATAC' else None
-            if primary_id is not None:
-                current_ids.add(primary_id)
-            visible['dialogue']['current_turn_sources'] = [f'source.{i}' for i, member in enumerate(binding.members)
-                if member['resource_id'] in current_ids]
-            if any(member['resource_id'] not in current_ids for member in binding.members):
-                visible['dialogue']['session_source_candidates'] = True
-            if primary_id is not None:
-                primary = [f'source.{i}' for i, member in enumerate(binding.members) if member['resource_id'] == primary_id]
-                if len(primary) != 1:
-                    raise IntentError('invalid_reference')
-                visible['dialogue']['selected_primary_source'] = primary[0]
-            if binding.attachment_candidates:
-                visible['dialogue']['attachment_candidates'] = True
-                from .raw_handoff import offers as raw_offers
-                visible['dialogue']['fastq_resources'] = raw_offers(input_sets)
-                visible['dialogue']['bam_resources'] = raw_offers(input_sets, 'bam')
-                visible['dialogue']['fragments_resources'] = raw_offers(input_sets, 'fragments')
-                visible['dialogue']['annotation_resources'] = raw_offers(input_sets, 'annotation')
-        if earlier_files:
-            visible['dialogue']['session_files'] = [dict(source=h, label=r.label, input_type=r.input_type)
-                                                     for h, r in earlier_files.items()]
-        if 'preparation' in captured:
-            from .preparation_state import intake_context
-            _, pending_task = intake_context(interaction, state.interactions)
-            from .scientific_preparation import pending_plan
-            from .dialogue_execution import effective_origin
-            origin = effective_origin(pending_task, state.interactions)
-            from .structured_parameters import pending_requirements
-            pending_public.update(objective=origin.utterance,
-                requirements=pending_requirements(pending_task, state.interactions),
-                **{k:_serialize(origin.admitted[k]) for k in ('delivery','comparison','visualization')
-                   if k in origin.admitted},
-                **pending_plan(pending_task, state.interactions, sessions._application.registry, context))
-            if scalar_admitted is not None:
-                pending_public['selected'] = _serialize(submission['clarification_choice'])
-        settings = (submission or {}).get('parameter_overrides', ())
+            visible['dialogue']['shared_resources'] = library.overview(sessions._library_entries, components=sessions._resources)
+
+        if members:
+            visible['dialogue']['selected_sources'] = group_sources(binding)
+            visible['dialogue']['current_turn_sources'] = [file_handle(m) for m in members]
+        if sessions._resources:
+            resources = visible['dialogue'].setdefault('shared_resources', [])
+            known = {row['id'] for row in resources}
+            for identity, row in sessions._resources.items():
+                if row and identity not in known:
+                    resources.append(dict(id=identity, label=row['label'], species=row['species'],
+                                          assembly=row['assembly'], components=sorted(row['components'])))
+            chosen = ((submission or {}).get('registered_input') or {}).get('resource_choice', {}).get('input_set_id')
+            for row in resources:
+                if chosen == row['id']:
+                    row['selected'] = True
+        sessions._resource_summaries = visible['dialogue'].get('shared_resources', ())
+        earlier = [file_description(m)
+                   for h,m in sessions._files.items() if m not in members]
+        if earlier:
+            visible['dialogue']['session_files'] = earlier
+        settings = () if answers is not None else (submission or {}).get('parameter_overrides', ())
         if settings:
-            visible['dialogue']['structured_parameters'] = [
-                {k: _serialize(row[k]) for k in ('tool', 'argument', 'native_function', 'port', 'source') if row.get(k) is not None}
-                for row in settings]
+            visible['dialogue']['structured_parameters'] = _setting_targets(settings)
             visible['dialogue']['structured_parameter_instruction'] = (
                 'These are explicit researcher settings already captured by the application. '
                 'Use the selected tool/function scope to understand the task. Do not reconstruct '
@@ -560,32 +574,32 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
                 'selected_input_results records the interface selection in order. '
                 'Use the request to identify the relevant operands and question targets.')
         diagnostic_stage = 'interpretation'
-        from .resource_continuation import selected_answer
+
         from .guidance_selection import selected_candidate
-        correction = pending_public and pending_public.get('correction')
-        if scalar_admitted is None and not correction:
-            decision = selected_candidate(interaction) or selected_answer(interaction, state.interactions)
+        decision = selected_candidate(interaction)
         if decision is None:
             from .structured_parameters import resolve_sources
-            from .dialogue_execution import captured_input_group
-            authoritative = resolve_sources(settings, captured_input_group(interaction))
+            authoritative = resolve_sources(settings, binding)
             from .shared_resources import scientific_resource_scope
             resources = getattr(sessions, '_reference_resources', None)
             def object_details(handles):
-                from .local_resources import RegisteredInputGroup, group_member, source_field_choices
+                from .local_resources import source_field_choices
                 requested = [g for g in groups if g['handle'] in handles]
                 details = result_descriptions(sessions, state, captured, groups=requested) if requested else []
                 by_handle = {row['handle']: row for row in details}
-                current = {h for h in handles if h.startswith('source.')}
-                if current and binding is not None:
-                    for row in source_field_choices(binding, sources=current, observed=sessions._observed_fields):
+
+                if task:
+                    requested_ops = [h['operation'] for h in handles if isinstance(h, dict)]
+                    if requested_ops:
+                        for op in tasks.public_task(task, detailed=True)['operations']:
+                            if op['step_id'] in requested_ops:
+                                by_handle[('operation', op['step_id'])] = op
+                current = [sessions._files[h] for h in handles if isinstance(h,str) and h in sessions._files]
+                if current:
+                    for row in source_field_choices(current, observed=sessions._observed_fields):
                         by_handle[row['source']] = row
-                for handle in handles:
-                    if handle in earlier_files:
-                        group = RegisteredInputGroup([group_member(earlier_files[handle])], {}, attachment_candidates=True)
-                        row, = source_field_choices(group, observed=sessions._observed_fields)
-                        by_handle[handle] = dict(row, source=handle)
-                return [{k: v for k, v in by_handle[h].items() if k not in ('resource_id', 'source_sha256')}
+                return [{k: v for k, v in by_handle[('operation', h['operation']) if isinstance(h,dict) else h].items()
+                         if k not in ('resource_id', 'source_sha256')}
                         for h in handles]
 
             with scientific_resource_scope(resources.library if resources else None):
@@ -595,33 +609,20 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
             if language is not None:
                 _update(sessions, turn_id, language=language, language_source='authored')
                 interaction = replace(interaction, language=language, language_source='authored')
-        if correction:
-            answer_kind = {'@parameters': ParameterAnswer, '@roles': RoleAnswer, '@resources': ResourceAnswer}
-            if not isinstance(decision, (answer_kind[pending_public['handle']], Clarify)):
-                raise IntentError('invalid_prerequisite')
+
         from .structured_parameters import merge_decision
-        if scalar_admitted is not None:
-            if not isinstance(decision, ContinueTask):
-                raise IntentError('invalid_prerequisite')
-        else:
-            decision = merge_decision(decision, interaction, sessions._application.registry)
+        if answers is None:
+            decision = merge_decision(decision,interaction,sessions._application.registry)
         subject = decision.scientific if isinstance(decision, Answer) and decision.intent == 'scientific' else decision
-        offered_fields = [dict(sessions._observed_fields[m['resource_id']], source=f'source.{i}')
-                          for i,m in enumerate(members) if m['resource_id'] in sessions._observed_fields]
+        offered_fields = list(sessions._observed_fields.values())
         projection = dict(captured['dialogue'])
         if offered_fields:
             projection['source_fields'] = offered_fields
         if groups:
-            details = getattr(subject, 'retain_parameters', ()) or getattr(subject, 'visualization', None)
-            amendment = getattr(decision, 'amendment', None)
-            if details or amendment:
+            drawing = getattr(subject, 'visualization', None)
+            if drawing:
                 from .dialogue_execution import visualization_operands
-                drawing = (amendment or {}).get('visualization') or getattr(subject, 'visualization', None)
-                requested = {p.result for p in getattr(subject, 'retain_parameters', ())}
-                if drawing:
-                    requested.update(obj[field].partition(':')[0] for obj, field, _ in visualization_operands(drawing))
-                if '@model' in requested:
-                    requested.update(g['handle'] for g in visible['dialogue']['result_groups'] if g.get('collections'))
+                requested = {obj[field].partition(':')[0] for obj, field, _ in visualization_operands(drawing)}
                 picked = [g for g in groups if g['handle'] in requested]
                 descriptions = result_descriptions(sessions, state, captured, groups=picked)
             else:
@@ -632,15 +633,8 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
         if groups or offered_fields:
             interaction = replace(interaction, snapshot=dict(captured, dialogue=projection))
         diagnostic_stage = 'admission'
-        if isinstance(decision, RequestResources) or isinstance(decision, RequestRoles) and decision.required_roles:
-            raise IntentError('invalid_decision')
-        if not state.results:
-            if not (isinstance(decision, (ExecuteCandidate, ContinueTask, Clarify, ParameterAnswer, RequestRoles, RoleAnswer, RequestResources, ResourceAnswer))
-                    or isinstance(decision, Execute)
-                    or isinstance(decision, Answer) and (decision.intent == 'guidance'
-                        or decision.scientific.target.output.startswith('source.'))):
-                raise IntentError('unavailable_context')
-        if isinstance(decision, (Execute, RequestRoles, RequestResources)):
+
+        if isinstance(decision, Execute):
             from .scientific_guidance import references_candidate
             from .guidance_selection import candidates
             refs = candidates(state.interactions, captured)
@@ -657,67 +651,9 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
                     raise IntentError('invalid_decision')
             if decision.reason == 'unavailable_model_condition':
                 conditions = tuple(model['family'] + ': ' + ', '.join(model['conditions'])
-                                   for model in visible['dialogue'].get('sequence_models', ()))
+                                   for model in visible['dialogue'].get('shared_resources', ()) if 'conditions' in model)
                 decision = Clarify(decision.reason, conditions)
             return _terminal(sessions, interaction, decision)
-        if isinstance(decision, ContinueTask) or (
-                isinstance(decision, (RoleAnswer, ResourceAnswer, ParameterAnswer)) and 'preparation' in captured):
-            from . import scientific_preparation as science
-            needs, owner = (), None
-            if isinstance(decision, ContinueTask):
-                if scalar_admitted is not None:
-                    admitted, record, needs, owner = scalar_admitted
-                elif decision.amendment and pending_public and pending_public.get('operations'):
-                    from . import preparation_state as records
-                    records.validate_exact_submission(state.interactions, interaction, pending_task)
-                    record = records.record_answers(pending_task, interaction, {}, provenance='interpreted_parameter')
-                    admitted = records.continued_admission(state.interactions, record,
-                        'turn-' + digest(dict(session=session_id, turn=turn_id)))
-                else:
-                    raise IntentError('invalid_prerequisite')
-            elif isinstance(decision, RoleAnswer):
-                if captured_source_owner(interaction, state.interactions) in {'fastq','bam','fragments','annotation'}:
-                    admitted, record, needs, owner = science.interpreted_source(sessions, interaction, decision)
-                else:
-                    admitted, record = science.interpreted_roles(sessions, interaction, decision)
-            elif isinstance(decision, ResourceAnswer):
-                admitted, record = science.interpreted_resource(sessions, interaction, decision)
-            else:
-                admitted, record = science.interpreted_parameters(sessions, interaction, decision)
-            if decision.amendment is not None:
-                record = science.amend_task(state, interaction, record, decision.amendment, pending_public)
-                if decision.amendment['withdraw']:
-                    from .structured_parameters import withdraw_requirements
-                    withdraw_requirements(admitted, pending_task, state.interactions, decision.amendment['withdraw'])
-            admitted, prepared, outcome = _prepare_research(sessions, interaction, admitted,
-                record=record, intake_needs=needs, intake_owner=owner)
-            if outcome is not None:
-                return outcome
-            return _execute_prepared(sessions, interaction, admitted, prepared)
-        elif isinstance(decision, RequestRoles):
-            if any((decision.fastq, decision.bam, decision.fragments, decision.annotation)):
-                from .scientific_preparation import source_admission
-                admitted, needs = source_admission(sessions, interaction, decision)
-                owner = next(field for field in ('fastq','bam','fragments','annotation') if field in admitted)
-                admitted, prepared, outcome = _prepare_research(sessions, interaction, admitted,
-                    intake_needs=needs, intake_owner=owner)
-                if outcome is not None:
-                    return outcome
-                return _execute_prepared(sessions, interaction, admitted, prepared)
-            from .dialogue_execution import admit_role_request
-            admitted = admit_role_request(sessions, interaction, decision)
-            return _prepare_research(sessions, interaction, admitted)[2]
-        elif isinstance(decision, (RoleAnswer, ResourceAnswer)):
-            raise IntentError('invalid_prerequisite')
-        elif isinstance(decision, ParameterAnswer):
-            from .dialogue_execution import admit_parameters
-            admitted = admit_parameters(sessions, interaction, decision, execution_inputs=execution_inputs)
-            if admitted['kind'] == 'clarify':
-                reference = captured['prerequisite']
-                prerequisite = {k: _serialize(v) for k, v in reference.items() if k != 'predecessor_turn_id'}
-                prerequisite.update(binding_turn_id=interaction.turn_id, missing=admitted['choices'])
-                _update(sessions, turn_id, status='clarification', admitted=admitted, prerequisite=prerequisite)
-                return TurnOutcome('clarify', 'clarification', Clarify('missing_parameter_value', tuple(admitted['choices']), True))
         elif isinstance(decision, Answer):
             if decision.intent == 'guidance':
                 from .scientific_guidance import admit as admit_guidance
@@ -730,54 +666,41 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
             admitted = admit_candidate(sessions, interaction, decision, execution_inputs)
         elif isinstance(decision, Execute):
             from .dialogue_execution import admit as admit_execution
-            if decision.target == 'annotate_scATAC_cell_types':
-                from .annotation_preparation import admit as admit_annotation
-                admitted, needs = admit_annotation(sessions, interaction, decision, input_sets)
-                admitted, prepared, outcome = _prepare_research(sessions, interaction, admitted,
-                    intake_needs=needs, intake_owner='annotation')
-                if outcome is not None:
-                    return outcome
+
+            admitted = admit_execution(sessions,interaction,decision,execution_inputs)
+            if decision.task_id:
+                if decision.task_id != task_id:
+                    if answers is not None:
+                        raise IntentError('invalid_prerequisite')
+                    task = _serialize(state.tasks.get(decision.task_id))
+                if not task or not task.get('objective'):
+                    raise SessionConflictError('Task selection changed.')
+                admitted.pop('inputs',None)
+                admitted['editing_task'] = decision.task_id
+                if decision.step_id:
+                    op = tasks.pending(task).get(decision.step_id)
+                    if not op or any(d.tool != op['tool_name'] for d in decision.arguments):
+                        raise IntentError('invalid_prerequisite')
+                    if decision.choice:
+                        if (answers is not None or decision.target != op['tool_name'] or
+                                not any(c['handle'] == decision.choice and c['step_id'] == decision.step_id
+                                        for c in offered)):
+                            raise IntentError('invalid_prerequisite')
+                        answers = typed_answer(sessions, interaction, state, task, choice=decision.choice)
+                    admitted['argument_step'] = decision.step_id
+                    return _research(sessions,captured_state,replace(interaction, snapshot=captured),admitted,task,planning=False,answers=answers)
             else:
-                admitted = admit_execution(sessions, interaction, decision, execution_inputs)
-                if decision.input_files is not None and (decision.input_files or members) and not admitted.get('roles'):
-                    selected = {m['source'] for m in visible['dialogue'].get('selected_sources', ())}
-                    if (not set(decision.input_files) <= selected | earlier_files.keys()
-                            or len(set(decision.input_files)) != len(decision.input_files)):
-                        raise IntentError('invalid_reference')
-                    members = list((role_submission or {}).get('registered_input', {}).get('members', ()))
-                    from .local_resources import group_member
-                    handles = []
-                    for handle in decision.input_files:
-                        if handle in earlier_files:
-                            record = earlier_files[handle]
-                            handles.append(f'source.{len(members)}')
-                            members.append(group_member(record))
-                        else:
-                            handles.append(handle)
-                    from .local_resources import RegisteredInputGroup
-                    group = RegisteredInputGroup(members, {}, attachment_candidates=True)
-                    admitted.update(roles=[], registered_input=group.attribution(), input_files=handles)
-                    if (submission or {}).get('candidate_input'):
-                        admitted['inputs'].pop('input_path', None)
-            if visible['dialogue'].get('resource_source'):
-                from .resource_continuation import catalog
-                admitted['resource_catalog'] = catalog(input_sets)
+                task = tasks.new_task(state, interaction)
         else:
-            admitted = admit(sessions, interaction, decision)
-        interaction = replace(interaction, snapshot=captured)
+            admitted = admit(sessions,interaction,decision)
+        interaction = replace(interaction,snapshot=captured)
         if admitted.get('tool') == 'merge_clusters':
-            state = _update(sessions, turn_id, admitted=admitted, status='admitted')
-            return cluster_refinement.review(sessions, state, replace(interaction, admitted=admitted), None, answerer)
-        if admitted.get('kind') == 'execute' and admitted.get('operation') == 'plan' and 'native_failure' not in admitted and prepared is None:
-            try:
-                admitted, prepared, preparation_outcome = _prepare_research(sessions, interaction, admitted)
-            except Exception:
-                # A guidance selection is admitted only after its subjects qualify.
-                if not isinstance(decision, ExecuteCandidate):
-                    _update(sessions, turn_id, admitted=admitted)
-                raise
-            if preparation_outcome is not None:
-                return preparation_outcome
+            current = _update(sessions,turn_id,admitted=admitted,status='admitted')
+            return cluster_refinement.review(sessions,current,replace(interaction,admitted=admitted),None,answerer)
+        if admitted.get('operation') == 'plan':
+            if isinstance(decision,ExecuteCandidate):
+                task = tasks.new_task(state, interaction)
+            return _research(sessions,captured_state,interaction,admitted,task,planning=True,answers=answers)
     except Exception as exc:
         log_operation_event(logger, 'turn.boundary_failed', context=diagnostic_context,
             stage=diagnostic_stage, error=exc, kind=None if decision is None else type(decision).__name__,
@@ -801,25 +724,6 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
             _failed_admission(sessions, interaction, decision)
             raise
         reason = exc.reason
-        raw_rejection = exc.raw if isinstance(exc, DeclarationGroundingError) else None
-        candidate = decision
-        if (reason in {'invalid_parameter_value', 'ungrounded_operand', 'ambiguous_parameter'}
-                and isinstance(candidate, Execute)):
-            import json
-            value = dict(kind='execute_plan', **_serialize(asdict(candidate)))
-            raw_rejection = json.dumps(dict(turn_schema_version=1, decision=value))
-        if raw_rejection is not None and captured.get('prerequisite') is None:
-            from .dialogue_execution import admit_parameter_correction
-            try:
-                admitted = admit_parameter_correction(sessions, interaction,
-                    raw_rejection, execution_inputs)
-            except (ValueError, TypeError, KeyError):
-                pass  # An unsafe or unsupported objective stays an ordinary clarification.
-            else:
-                admitted, prepared, outcome = _prepare_research(sessions, interaction, admitted)
-                if outcome is not None:
-                    return outcome
-                return _execute_prepared(sessions, interaction, admitted, prepared)
         if (reason in {'invalid_decision', 'invalid_reference', 'invalid_prerequisite',
                        'unsupported_intent', 'unavailable_context'}
                 and getattr(exc, 'diagnostic_reason', None) != 'incompatible_scientific_reference'):
@@ -837,9 +741,6 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
                                'failed', text=error.message, error=error)
         return _terminal(sessions, interaction, Clarify(reason, exc.parameters))
     changes = dict(admitted=admitted, status='admitted')
-    if isinstance(decision, Answer) and decision.intent == 'guidance' and captured.get('prerequisite'):
-        changes['prerequisite'] = {k: _serialize(v) for k, v in captured['prerequisite'].items()
-                                   if k != 'predecessor_turn_id'}
     state = _update(sessions, turn_id, **changes)
     try:
         if isinstance(decision, Answer):
@@ -848,9 +749,6 @@ def _respond_captured(sessions, state, captured_state, interaction, captured, su
             sessions.switch(session_id, turn_id, admitted['revision_id'], expected_generation=generation)
             _update(sessions, turn_id, status='navigated')
             return TurnOutcome('navigate', 'activated')
-        if admitted.get('operation') == 'plan':
-            from .dialogue_execution import execute as execute_request
-            return execute_request(sessions, interaction, admitted, prepared=prepared, state=state)
         raise IntentError('unsupported_intent')
     except Exception:
         _update(sessions, turn_id, status='failed')

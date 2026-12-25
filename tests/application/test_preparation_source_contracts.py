@@ -16,8 +16,8 @@ from fastapi.testclient import TestClient
 
 from agent.application import InteractiveAgentApplication, preparation_state as records
 from agent.application.input_sets import ScientificInputSet
-from agent.application.native_raw_handoff import gene_annotation_component, _component, bind_plan, _species
-from agent.application.raw_handoff import AnnotationDeclaration, declaration_dict
+from agent.application.native_raw_handoff import gene_annotation_component, _component
+from agent.application.shared_resources import _species, resource_evidence
 from agent.application.session_state import SessionConflictError
 from agent.application.uploads import H5ADUploadAdmission
 from agent.orchestration import PlanningModelProfile, build_default_tool_registry
@@ -48,7 +48,7 @@ def receipt(tmp_path, *, assembly=None, count=1):
         path=tmp_path/f'genes{i}.gtf';path.write_text(f'# controlled reference {i}\n')
         catalog[str(i)]=dict(species=_species('human'),assembly='GRCh38',label=f'GTF {i}',default=False,
             component_identity_version=2,components={'gene_anno':dict(path=str(path),sha256=pin(path))})
-    return dict(catalog=catalog,selected=None,custom={},assembly=assembly,species='human')
+    return dict(catalog=catalog,assembly=assembly,species='human')
 
 
 @pytest.fixture
@@ -72,7 +72,7 @@ def accepted_annotation_context(tmp_path, monkeypatch):
             dict(species='human', assembly='GRCh38', file=dict(path=str(path), sha256=pin(path))),
             label=f'Qualified genes {index}', version='1', provenance='Fixture', usage='Testing'))
     monkeypatch.setattr(sequence_prediction, 'library', lambda: SimpleNamespace(check=lambda entry: entry,
-        entries=lambda: [dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')], choices=library.choices))
+        entries=lambda: [dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')]))
     monkeypatch.setattr(unified_annotation, 'options', lambda _: (
         {'NCBITaxon:9606': 'Homo sapiens'}, {'UBERON:0004535': 'cardiovascular system'}))
 
@@ -118,24 +118,27 @@ def accepted_annotation_context(tmp_path, monkeypatch):
         lambda binding, **kwargs: accepted_step(None, binding.run_id, binding.step_id)[0])
     registry = build_default_tool_registry()
     tool = registry.get('annotate_scATAC_cell_types')
-    sessions = SimpleNamespace(_application=SimpleNamespace(run_store=object()))
+    sessions = SimpleNamespace(_application=SimpleNamespace(run_store=object()), _resources=resource_evidence(entries=library.entries()))
 
-    def prepare(step, declaration, **arguments):
+    def prepare(step, resource=None, **arguments):
         binding = PriorOutputBinding('run', step, 'run_snapatac2', 'dataset',
             'native_matrix_h5ad.v1', 'a'*64, 'b'*64, 'c'*64)
         context = OperationPreparationContext(tool, 'annotate', registry, {},
-            dict(annotation=declaration_dict(declaration), resource_catalog=[]),
-            {}, [], sessions, None, {})
+             {}, {'gene_anno_path': dict(handle=resource)} if resource else {},
+            [], sessions, None)
         source = PriorOutputRef(binding, 'matrix_path')
-        args = dict(input_path=source, group_column='other_groups', tissue='ALL', **arguments)
+        args = dict(input_path=source, group_column='other_groups', **arguments)
         return tool.preparation_owner(args, context), context.receipts, source
 
     return prepare, genes
 
 
-def test_accepted_species_and_assembly_inherit_the_qualified_gene_reference(accepted_annotation_context):
+def test_accepted_coordinates_and_provenance_survive_explicit_reference_selection(accepted_annotation_context):
     prepare, genes = accepted_annotation_context
-    arguments, records, source = prepare('counts', AnnotationDeclaration())
+    with pytest.raises(ScientificInputRequired) as missing:
+        prepare('counts')
+    assert missing.value.requirements[0].argument == 'gene_anno_path'
+    arguments, records, source = prepare('counts', resource=genes[0]['id'])
     assert arguments['input_path'] == source
     assert arguments['species'] == 'NCBITaxon:9606'
     assert arguments['gene_anno_sha256'] == genes[0]['resource']['file']['sha256']
@@ -149,30 +152,30 @@ def test_accepted_species_and_assembly_inherit_the_qualified_gene_reference(acce
         'species': 'human', 'species_id': 'NCBITaxon:9606', 'assembly': 'GRCh38',
         'tissue_context': 'atrioventricular node'}
     assert arguments['tissue_context'] == 'atrioventricular node'
-    assert reference['resource'] == 'library-' + genes[0]['id']
-    assert reference['reason'] == 'accepted_lineage'
-    assert reference['inherited_reference'] == dict(run_id='run', step_id='quality',
-        sha256=arguments['gene_anno_sha256'])
+    assert reference['resource'] == genes[0]['id']
+    assert reference['reason'] == 'explicit'
+    assert dict(run_id='run', step_id='quality',
+        sha256=arguments['gene_anno_sha256']) in accepted_source['accepted_source']['references']['gene_anno']
 
 
 def test_different_accepted_source_does_not_inherit_a_reference_by_equal_content(accepted_annotation_context):
     prepare, genes = accepted_annotation_context
     with pytest.raises(ScientificInputRequired) as caught:
-        prepare('unrelated', AnnotationDeclaration(tissue_scope='ALL'))
+        prepare('unrelated', tissue='ALL')
     requirement, = caught.value.requirements
     assert requirement.argument == 'gene_anno_path'
-    assert {offer['handle'] for offer in requirement.offers} == {'resource.library-' + gene['id'] for gene in genes}
+    assert {offer['handle'] for offer in requirement.offers} == {gene['id'] for gene in genes}
 
 
 @pytest.mark.parametrize('selection', ['resource', 'supplied'])
 def test_explicit_scientific_choices_take_precedence_over_accepted_reference(accepted_annotation_context, selection):
     prepare, genes = accepted_annotation_context
     alternative = genes[1]
-    declared = AnnotationDeclaration(species='Human', assembly='GRCh38',
-        resource='resource.library-' + alternative['id'] if selection == 'resource' else None)
+    declared = dict(species='Human',
+        resource=alternative['id'] if selection == 'resource' else None)
     component = alternative['resource']['file']
     supplied = dict(gene_anno_path=component['path'], gene_anno_sha256=component['sha256']) if selection == 'supplied' else {}
-    arguments, records, _ = prepare('counts', declared, **supplied)
+    arguments, records, _ = prepare('counts', **declared, **supplied)
     assert arguments['species'] == 'NCBITaxon:9606'
     assert arguments['gene_anno_sha256'] == component['sha256']
     assert records[-1]['reason'] == ('explicit' if selection == 'resource' else 'supplied_file')
@@ -186,7 +189,7 @@ def test_unavailable_or_ambiguous_accepted_reference_needs_an_explicit_choice(tm
     rec['inherited_components'] = {'gene_anno': ['f'*64] if history == 'missing' else hashes}
     with pytest.raises(ScientificInputRequired) as caught:
         gene_annotation_component(rec, source_file(tmp_path))
-    assert {offer['handle'] for offer in caught.value.options} == {'resource.' + key for key in rec['catalog']}
+    assert {offer['handle'] for offer in caught.value.options} == {key for key in rec['catalog']}
 
 
 @pytest.mark.parametrize('mode', ['consistent','unknown','mismatch','conflict','mixed','empty'])
@@ -198,9 +201,10 @@ def test_reference_qualification_uses_source_claims_not_species(tmp_path, mode):
     rec=receipt(tmp_path,assembly='hg19' if mode in ('mismatch','conflict') else None)
     if mode=='conflict':
         data=ad.read_h5ad(path);data.uns['assembly']='hg19';data.write_h5ad(path)
+    rec['component_selections']=dict(gene_anno='0')
     if mode=='consistent':
         component,chosen,reason,observed,assembly=gene_annotation_component(rec,path)
-        assert chosen=='0' and assembly=='GRCh38' and reason=='automatic'
+        assert chosen=='0' and assembly=='GRCh38' and reason=='explicit'
         assert observed['source_sha256']==pin(path)
         assert observed['observations']==[dict(origin='var.genome',values=['GRCh38'],complete=True)]
         assert component==rec['catalog']['0']['components']['gene_anno']
@@ -215,11 +219,11 @@ def test_unknown_cannot_select_default_and_multiple_are_exact_choices(tmp_path):
     path=source_file(tmp_path)
     with pytest.raises(ScientificInputRequired) as multiple: gene_annotation_component(rec,path)
     offers=multiple.value.requirements[0].offers
-    assert {o['handle'] for o in offers}=={'resource.0','resource.1'}
+    assert {o['handle'] for o in offers}=={'0','1'}
     for key in ('0','1'):
-        component,chosen,*_=gene_annotation_component(dict(rec,selected=key),path,explicit=True)
+        component,chosen,*_=gene_annotation_component(dict(rec,component_selections=dict(gene_anno=key)),path)
         assert chosen==key and component==rec['catalog'][key]['components']['gene_anno']
-    with pytest.raises(ScientificInputRequired): gene_annotation_component(dict(rec,selected='absent'),path,explicit=True)
+    with pytest.raises(ScientificInputRequired): gene_annotation_component(dict(rec,component_selections=dict(gene_anno='absent')),path)
 
 
 def test_exact_reference_alias_witness_survives_supplied_selection(tmp_path):
@@ -229,7 +233,7 @@ def test_exact_reference_alias_witness_survives_supplied_selection(tmp_path):
     rec['catalog']['0']['components'].update(identity)
     rec['catalog']['alias']=dict(rec['catalog']['0'],assembly='GRCh38',components=identity)
     component=rec['catalog']['0']['components']['gene_anno']
-    assert gene_annotation_component(rec,path,supplied=component['path'],supplied_sha256=component['sha256'])[1]=='0'
+    assert gene_annotation_component(rec,path,supplied=component['path'],supplied_sha256=component['sha256'])[:3]==(component,None,'supplied_file')
     rec['catalog']['alias']['components']=dict(identity,chrom_sizes=dict(identity['chrom_sizes'],sha256='d'*64))
     with pytest.raises(ScientificInputRequired): gene_annotation_component(rec,path)
 
@@ -262,7 +266,8 @@ def test_saved_plan_replay_never_calls_current_source_observation(tmp_path,monke
     candidate=SemanticPlanCandidate((SemanticPlanStep('activity','run_episcanpy',(Input('dataset','input_path'),Choice('function_name','tl.geneactivity'),Input('gene_anno','gene_anno_path'))),))
     analysis=analyze_candidate(request,candidate,registry)
     plan=compile_analysis(request,analysis,registry,planner_name='recorded')
-    assert bind_plan(plan,rec)==plan
+    from agent.schemas.run_state import _decode_plan
+    assert _decode_plan(plan.to_dict())==plan
 
 
 class Model:
@@ -273,25 +278,29 @@ class Model:
         if value.get('focus')=='outcome':
             return json.dumps(dict(support='supported',paragraphs=[dict(text='请提供所需输入，科学执行尚未开始。',kind='limitation',citations=[],comparisons=[])]))
         if 'turn_schema_version' in value:
+            dialogue = value['dialogue']
             if 'cellranger_graphclust' in value['utterance']:
-                if 'object_details' not in value:
-                    return json.dumps(dict(turn_schema_version=1, decision=dict(kind='inspect_capabilities',
-                        requests=[dict(object='source.0')])))
-                # Genuine response005 decision, replayed through current admission.
-                return json.dumps(dict(turn_schema_version=1,decision=dict(kind='answer_roles',pending='@roles',roles=[dict(tool='annotate_scATAC_cell_types',port='source',source='source.0')],arguments=[dict(tool='annotate_scATAC_cell_types',argument='group_column',literal='cellranger_graphclust',evidence='请沿用文件中的 cellranger_graphclust 作为初始分组。',source='source.0',mode='offered',value='cellranger_graphclust')])))
-            decision=(dict(kind='execute_plan',target='run_scanpy',roles=[dict(tool='run_scanpy',port='dataset',source='source.0')]) if self.finite else
-                dict(kind='execute_plan',target='annotate_scATAC_cell_types',roles=[dict(tool='annotate_scATAC_cell_types',port='source',source='source.0')],arguments=[dict(tool='annotate_scATAC_cell_types',argument='species',literal='人类',evidence=value['utterance'])]))
-            if not self.finite and '不限组织' in value['utterance']:
-                decision['arguments'].append(dict(tool='annotate_scATAC_cell_types',
-                    argument='tissue', literal='不限组织', evidence=value['utterance']))
+                task = dialogue['current_task']
+                choice = next(c for c in task['choices'] if 'cellranger_graphclust' in c['label'])
+                decision=dict(kind='set_arguments', task_id=task['task_id'], step_id='annotation',
+                    tool='annotate_scATAC_cell_types', choice=choice['handle'], evidence=value['utterance'])
+            else:
+                self.source = dialogue['current_turn_sources'][0]
+                tool = 'run_scanpy' if self.finite else 'annotate_scATAC_cell_types'
+                decision=dict(kind='execute_plan', target=tool, input_files=[self.source],
+                              candidates=[tool]+(['inspect_scATAC'] if self.inspect else []))
             return json.dumps(dict(turn_schema_version=1,decision=decision))
         if 'semantic_prompt_version' in value:
             if self.finite:
-                steps=[dict(step_id='method',tool='run_scanpy',sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))],control_dependencies=[])]
+                steps=[dict(step_id='method',tool='run_scanpy',sources=[dict(target='dataset',source=dict(kind='input',input=self.source))],control_dependencies=[])]
             else:
-                source=dict(kind='step_port',step='inspect',source_port='dataset') if self.inspect else dict(kind='input',input='input_path')
-                steps=[dict(step_id='annotation',tool='annotate_scATAC_cell_types',control_dependencies=[],sources=[dict(target='source',source=source)])]
-                if self.inspect:steps.insert(0,dict(step_id='inspect',tool='inspect_scATAC',sources=[dict(target='dataset',source=dict(kind='input',input='input_path'))],control_dependencies=[]))
+                source=dict(kind='step_port',step='inspect',source_port='dataset') if self.inspect else dict(kind='input',input=self.source)
+                steps=[dict(step_id='annotation',tool='annotate_scATAC_cell_types',control_dependencies=[],sources=[
+                    dict(target='source',source=source),
+                    dict(target='gene_anno',source=dict(kind='input',input='genes')),
+                    dict(target='assembly',source=dict(kind='value',value='GRCh38')), dict(target='species', source=dict(kind='value',value='Human')),
+                    dict(target='tissue', source=dict(kind='value',value='ALL'))])]
+                if self.inspect:steps.insert(0,dict(step_id='inspect',tool='inspect_scATAC',sources=[dict(target='dataset',source=dict(kind='input',input=self.source))],control_dependencies=[]))
             product = dict(name='result', step_id='method' if self.finite else 'annotation',
                            product='dataset' if self.finite else 'hierarchy', use=[])
             return json.dumps(dict(schema_version=4,decision=dict(kind='plan',steps=steps,products=[product])))
@@ -302,7 +311,13 @@ def app_fixture(tmp_path,monkeypatch,*,finite=False,inspect=False):
     from agent.tools.analysis import sequence_prediction
 
     monkeypatch.setattr(sequence_prediction,'library',lambda:SimpleNamespace(choices=lambda: (),check=lambda entry: entry,entries=lambda:[dict(kind='unified_marker_reference', version='phase6b-v2', resource={}, id='installed')]))
-    registry=build_default_tool_registry();executor=WithholdScience(registry);model=Model(finite=finite,inspect=inspect)
+    from agent.orchestration.executor import PlanExecutor
+    class StopBeforeAnalysis(WithholdScience):
+        def execute(self, plan, **kwargs):
+            if all(step.tool_name=='inspect_scATAC' for step in plan.steps):
+                return PlanExecutor.execute(self, plan, **kwargs)
+            return super().execute(plan, **kwargs)
+    registry=build_default_tool_registry();executor=StopBeforeAnalysis(registry);model=Model(finite=finite,inspect=inspect)
     profile=PlanningModelProfile('offline','scripted',model.model_id)
     app=InteractiveAgentApplication(tmp_path/'workspace',registry=registry,executor=executor,model_profiles=(profile,),default_profile_id='offline',approved_source_roots=(tmp_path,),planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted':lambda _:model}))
     app.create_session('session');path=source_file(tmp_path)
@@ -335,13 +350,17 @@ def test_http_human_then_source_field_converge_without_candidate_regeneration(tm
         assert client.post('/api/v1/sessions/session/turns',json=body).status_code==202
         first=wait(client,'task')
         captured=app._application.sessions.load('session').interactions[0]
+        assert first.get('clarification_choices'),first
         assert all(c.get('argument') not in ('species', 'tissue') for c in first['clarification_choices'])
-        fields=[c for c in first['clarification_choices'] if c.get('source_field')]
-        assert {c['value'] for c in fields}=={'cellranger_graphclust','other_groups'}
-        assert all(c['source_field']['axis']=='obs' and c['source_field']['port']=='source' for c in fields)
+        fields=[c for c in first['clarification_choices'] if c.get('argument')=='group_column']
+        assert {c['value'] for c in fields}=={'cellranger_graphclust','other_groups'},first['clarification_choices']
+        assert all('source_field' not in c and c['step_id']=='annotation' for c in fields)
+        req=next(r for r in records.observation(captured)['requirements'] if r['argument']=='group_column')
+        assert {c['handle'] for c in req['offers']}=={c['choice_identity'] for c in fields}
+        assert all(c['source_field']['axis']=='obs' and c['source_field']['port']=='source' for c in req['offers'])
         assert str(tmp_path) not in json.dumps(first['clarification_choices'])
         selected=next(c for c in fields if c['value']=='cellranger_graphclust')
-        reply=dict(turn_id='field',expected_generation=0,utterance='请沿用文件中的 cellranger_graphclust 作为初始分组。' if textual else '')
+        reply=dict(turn_id='field',expected_generation=app._application.sessions.load('session').generation,utterance='请沿用文件中的 cellranger_graphclust 作为初始分组。' if textual else '')
         if not textual:reply['clarification_choice']=dict(question_turn_id='task',handle=selected['handle'])
         assert client.post('/api/v1/sessions/session/turns',json=reply).status_code==202
         final=wait(client,'field')
@@ -356,8 +375,8 @@ def test_http_human_then_source_field_converge_without_candidate_regeneration(tm
         answers=state.interactions[-1].preparation['answers']
         assert len(answers)==1 and answers[0]['requirement_id']==selected['requirement_id']
         assert sum('semantic_prompt_version' in c for c in model.calls)==1
-        assert sum('turn_schema_version' in c for c in model.calls)==(3 if textual else 1)
-        assert not state.revisions
+        assert sum('turn_schema_version' in c for c in model.calls)==(2 if textual else 1)
+        assert len(state.revisions)==int(inspect)
 
 
 def test_http_non_field_finite_choice_uses_same_question_contract(tmp_path,monkeypatch):
@@ -375,29 +394,14 @@ def test_http_non_field_finite_choice_uses_same_question_contract(tmp_path,monke
         assert sum('semantic_prompt_version' in c for c in model.calls)==1
 
 
-def test_canonical_role_resolution_is_exact_and_consumer_scoped():
-    from agent.application.session_state import SessionError
+def test_declarations_follow_exact_objects_across_reordering():
+    from agent.application.scientific_task import set_source
     members=[dict(resource_id=f'id{i}',record_sha256=str(i)*64,source_path=f'/source{i}',source_sha256=str(i+1)*64) for i in range(2)]
-    admitted=dict(tool='annotate_scATAC_cell_types',annotation={'source':None},annotation_sources={'members':members},
-        roles=[dict(tool='annotate_scATAC_cell_types',port='source',source='source.1')])
-    captured={'members':members}
-    scope=records.declaration_source(admitted,'annotation',captured)
-    assert scope['sources']==[members[1]]
-    explicit=dict(admitted,annotation={'source':'source.0'},roles=[dict(tool='annotate_scATAC_cell_types',port='source',source='source.0')])
-    assert records.declaration_source(explicit,'annotation',captured)['sources']==[members[0]]
-    for roles in ([dict(tool='annotate_scATAC_cell_types',port='groups',source='source.1')],
-                  [dict(tool='run_scanpy',port='dataset',source='source.1')],
-                  [dict(tool='annotate_scATAC_cell_types',port='source',source=f'source.{i}') for i in range(2)]):
-        with pytest.raises(SessionConflictError): records.declaration_source(dict(admitted,roles=roles),'annotation',captured)
-    forged=[members[0],dict(members[1],source_sha256='f'*64)]
-    from agent.application.session_state import Interaction
-    previous=Interaction('previous','Original choice',None,0,{},admitted=admitted)
-    interaction=Interaction('changed','Changed choice',None,0,{})
-    with pytest.raises(SessionConflictError):
-        records.declaration_changes(previous,interaction,dict(admitted,annotation_sources={'members':forged}),'annotation',captured)
-    accepted=dict(accepted_results=[{'run_id':'exact','authority_sha256':'a'*64}])
-    no_roles=dict(tool='annotate_scATAC_cell_types',annotation={'source':None})
-    assert records.declaration_source(no_roles,'annotation',accepted)['sources']==[{'accepted_binding':accepted['accepted_results'][0]}]
+    op=dict(sources=[],resources={'source':dict(handle='old')})
+    set_source(op,'source',[dict(target_port='source',input_name='source.id0')])
+    assert op['sources'][0]['input_name']=='source.id0' and not op['resources']
+    from agent.application.scientific_context import registration, key
+    assert [key(registration(m)) for m in reversed(members)] == ['source.id1','source.id0']
 
 
 @pytest.mark.parametrize('invalid',['forged','changed_bytes','stale'])
@@ -417,7 +421,7 @@ def test_http_field_answers_reject_forgery_changes_and_staleness(tmp_path,monkey
             assert wait(client,'valid')['error']['code']=='TEST_SCIENCE_WITHHELD'
         client.post('/api/v1/sessions/session/turns',json=dict(turn_id='invalid',expected_generation=0,utterance='',clarification_choice=choice))
         result=wait(client,'invalid')
-        assert result['error']['code']==('LOCAL_RESOURCE_INTEGRITY_INVALID' if invalid=='changed_bytes' else 'INTERACTIVE_TURN_CONFLICT'),result
+        assert result['error']['code']==('LOCAL_RESOURCE_INTEGRITY_INVALID' if invalid=='changed_bytes' else 'PREPARATION_QUESTION_STALE'),result
         assert len(executor.plans)==(1 if invalid=='stale' else 0)
         assert app._application.sessions.load('session').interactions[:len(before.interactions)]==before.interactions
         assert sum('semantic_prompt_version' in c for c in model.calls)==1
@@ -425,7 +429,7 @@ def test_http_field_answers_reject_forgery_changes_and_staleness(tmp_path,monkey
 
 
 def test_metadata_axes_are_bounded_private_and_never_read_the_count_matrix(tmp_path,monkeypatch):
-    from agent.application.local_resources import source_field_choices,source_field_inputs
+    from agent.application.local_resources import source_field_choices
     from agent.orchestration.registry import ToolRegistry
     from agent.tools.analysis.categorical import has_field
     app,model,executor,registered,refs=app_fixture(tmp_path,monkeypatch)
@@ -442,7 +446,7 @@ def test_metadata_axes_are_bounded_private_and_never_read_the_count_matrix(tmp_p
         return getitem(dataset,*args,**kwargs)
     monkeypatch.setattr(h5py.Dataset,'__getitem__',guarded)
     observed=source_field_choices(binding);row,=observed
-    assert len(row['fields'])==64 and row['complete'] is False
+    assert len(row['fields'])==70 and row['complete'] is False
     assert 'api_key' not in json.dumps(observed) and 'private-secret' not in json.dumps(observed)
     assert row['axes']['var']['fields']==['chrom','start','end']
     assert row['axes']['uns']['fields']==['assembly']
@@ -455,16 +459,20 @@ def test_metadata_axes_are_bounded_private_and_never_read_the_count_matrix(tmp_p
     tool=replace(tool,optional_arguments=dict(tool.optional_arguments,feature_chrom_key=replace(spec,
         planning=replace(spec.planning,observation_source='dataset',observation_axis='var'))))
     scoped=ToolRegistry(tuple(tool if n==tool.name else registry.get(n) for n in registry.names()))
-    roles=[dict(tool=tool.name,port='dataset',source='source.0')]
-    values=source_field_inputs(scoped,binding,roles,observed)
-    assert values[(tool.name,'feature_chrom_key')]==('chrom','start','end')
-    assert all(name.startswith('group_') for name in source_field_inputs(registry,binding,
-        [dict(tool='annotate_scATAC_cell_types',port='source',source='source.0')],observed)[('annotate_scATAC_cell_types','group_column')])
+    from agent.application.session_state import Interaction
+    from agent.application.operation_questions import source_field_offers
+    interaction=Interaction('question','Choose a field',None,0,{},submission=dict(registered_input=binding.attribution()))
+    def offers(consumer,argument):
+        return source_field_offers(scoped,interaction,(),consumer,argument,dict(input_path=str(path)),{},
+                                   observed_fields={registered.resource_id:row})
+    assert [r['value'] for r in offers(tool,'feature_chrom_key')]==['chrom','start','end']
+    names={r['value'] for r in offers(registry.get('annotate_scATAC_cell_types'),'group_column')}
+    assert names=={f'group_{i}' for i in range(70)}
 
 
 def test_empty_metadata_does_not_override_valid_researcher_assembly(tmp_path):
     path=source_file(tmp_path,genomes=('',)*3)
-    assert gene_annotation_component(receipt(tmp_path,assembly='GRCh38'),path)[-1]=='GRCh38'
+    assert gene_annotation_component(dict(receipt(tmp_path,assembly='GRCh38'),component_selections=dict(gene_anno='0')),path)[-1]=='GRCh38'
     with pytest.raises(ScientificInputRequired):gene_annotation_component(receipt(tmp_path),path)
 
 
@@ -474,27 +482,29 @@ def test_future_count_branch_retains_conflicting_source_declaration(tmp_path):
     with pytest.raises(ScientificInputRequired,match='conflicts'):
         gene_annotation_component(dict(rec,source_assembly='hg19'),StepOutputRef('matrix','matrix_path'))
     # Reference selection and source declaration are separate authorities.
-    assert gene_annotation_component(dict(rec,source_assembly='GRCh38'),StepOutputRef('matrix','matrix_path'))[-1]=='GRCh38'
+    assert gene_annotation_component(dict(rec,component_selections=dict(gene_anno='0'),source_assembly='GRCh38'),StepOutputRef('matrix','matrix_path'))[-1]=='GRCh38'
 
 
 def test_planned_mapping_reference_establishes_assembly_only_on_its_exact_lineage(tmp_path):
     from agent.schemas import StepOutputRef
-    from agent.application.native_raw_handoff import mapped_source_reference
+    from agent.orchestration.scientific_inputs import OperationPreparationContext
     rec=receipt(tmp_path);fasta=tmp_path/'genome.fa';fasta.write_text('>chr1\nACGT\n')
     fasta_pin=dict(path=str(fasta),sha256=pin(fasta))
     rec['catalog']['0']['components'].update(reference=fasta_pin,
         chrom_sizes=dict(path='/fai',sha256='a'*64,ordered_sizes='b'*64,fasta_sha256=pin(fasta)))
     selected={'map':('run_chromap',dict(function_name='map',reference_path=str(fasta),reference_sha256=pin(fasta))),
               'import':('run_snapatac2',dict(function_name='pp.import_fragments',input_path=StepOutputRef('map','fragments_path')))}
-    proof=mapped_source_reference(StepOutputRef('import','matrix_path'),selected,build_default_tool_registry())
+    registry=build_default_tool_registry()
+    context=OperationPreparationContext(registry.get('run_snapatac2'),'consumer',registry,selected,{}, {}, [],None,None)
+    proof=context.planned(StepOutputRef('import','matrix_path'))['source_reference']
     assert proof==dict(step_id='map',**fasta_pin)
-    assert mapped_source_reference('/existing/fragments',selected,build_default_tool_registry()) is None
+    assert 'source_reference' not in context.planned('/existing/fragments')
     resources=dict(reference_path=str(fasta),reference_sha256=pin(fasta))
-    result=gene_annotation_component(dict(rec,resources=resources,source_reference=proof),StepOutputRef('import','matrix_path'))
+    result=gene_annotation_component(dict(rec,component_selections=dict(gene_anno='0'),resources=resources,source_reference=proof),StepOutputRef('import','matrix_path'))
     assert result[-1]=='GRCh38' and result[-2]['planned_mapping_reference']==proof
     assert rec['assembly'] is None
-    with pytest.raises(ScientificInputRequired,match='differs'):
-        gene_annotation_component(dict(rec,resources=dict(resources,reference_sha256='f'*64),source_reference=proof),StepOutputRef('import','matrix_path'))
+    with pytest.raises(ScientificInputRequired,match='assembly'):
+        gene_annotation_component(dict(rec,source_reference=dict(proof,sha256='f'*64)),StepOutputRef('import','matrix_path'))
     with pytest.raises(ScientificInputRequired,match='assembly'):
         gene_annotation_component(dict(rec,resources=resources),StepOutputRef('import','matrix_path'))
 
@@ -505,7 +515,7 @@ def test_a_single_observed_group_is_still_a_researcher_choice(tmp_path,monkeypat
     del data.obs['other_groups'];data.write_h5ad(path)
     registered=app.resources.register('single',path,input_type='h5ad',session_id='session',label='Single field',attribution='Controlled fixture')
     first=app.submit_turn('session','task','请注释人类数据，不限组织。',expected_generation=0,attachment_ids=[registered.resource_id],input_sets=refs)
-    fields=[c for c in first.clarification_choices if c.get('source_field')]
+    fields=[c for c in first.clarification_choices if c.get('argument')=='group_column']
     assert first.status=='clarification' and len(fields)==1
     assert fields[0]['value']=='cellranger_graphclust'
     assert not executor.plans and not app._application.sessions.load('session').turns
@@ -528,33 +538,50 @@ def test_selected_assembly_metadata_never_follows_external_ancestors(tmp_path,mo
 def test_later_authorized_source_answers_unselected_task_without_replacing_history(tmp_path,monkeypatch):
     from agent.tools.analysis import annotation_input
     app,model,executor,source,refs=app_fixture(tmp_path,monkeypatch)
-    normal=model.complete
+    from test_direct_task import operation, product, file_input, operand, edit
+    tool='annotate_scATAC_cell_types'
     def complete(*,prompt,response_schema):
         value=json.loads(prompt)
-        if 'turn_schema_version' not in value:return normal(prompt=prompt,response_schema=response_schema)
         model.calls.append(value)
-        if value['utterance']=='Annotate whichever dataset I identify next.':
-            decision=dict(kind='request_roles',target='annotate_scATAC_cell_types',required_roles=[],roles=[],arguments=[],annotation=declaration_dict(AnnotationDeclaration()))
-        elif 'object_details' not in value:
-            decision=dict(kind='inspect_capabilities',requests=[dict(object='source.1')])
+        if 'turn_schema_version' in value:
+            d=value['dialogue']
+            if 'current_task' in d:
+                model.source,=d['current_turn_sources']
+                decision=dict(kind='update_task',target=tool,task_id=d['current_task']['task_id'],
+                              candidates=[tool],input_files=[model.source])
+            else:
+                decision=dict(kind='execute_plan',target=tool,candidates=[tool],input_files=[])
+            return json.dumps(dict(turn_schema_version=1,decision=decision))
+        if hasattr(model,'source'):
+            decision=edit(changes=[dict(step_id='annotation',clear=[],control_dependencies=None,sources=[
+                file_input(model.source,'source'),operand('group_column','value',value='cellranger_graphclust'),
+                operand('species','value',value='Human'),operand('tissue','value',value='ALL')])])
         else:
-            decision=dict(kind='answer_roles',pending='@roles',roles=[],annotation=declaration_dict(AnnotationDeclaration(source='source.1',species='Human',assembly='GRCh38',context='ALL',generate_umap=False)),arguments=[dict(tool='annotate_scATAC_cell_types',argument='group_column',source='source.1',mode='offered',value='cellranger_graphclust',literal='cellranger_graphclust',evidence=value['utterance'])])
-        return json.dumps(dict(turn_schema_version=1,decision=decision))
+            decision=dict(kind='plan',steps=[operation('annotation',tool)],products=[product('annotation','hierarchy')])
+        return json.dumps(dict(schema_version=4,decision=decision))
     model.complete=complete
     first=app.submit_turn('session','task','Annotate whichever dataset I identify next.',expected_generation=0,
         registered_input=app.resources.compose_group([source.resource_id],attachment_candidates=True),input_sets=refs)
     before=app._application.sessions.load('session');origin=before.interactions[0]
-    assert first.status=='clarification' and origin.preparation['candidate_id'] is None
+    assert first.status=='clarification' and not before.current_task['operations'][0]['sources'],first.to_dict()
     data=ad.read_h5ad(source.source_path);path=tmp_path/'later.h5ad';data.write_h5ad(path)
     later=app.resources.register('later',path,input_type='h5ad',session_id='session',label='Later supplied source',attribution='Authorized append fixture')
     monkeypatch.setattr(annotation_input,'observe',annotation_input._observe)
-    result=app.submit_turn('session','select','Use the new dataset and cellranger_graphclust.',expected_generation=0,
+    result=app.submit_turn('session','select','Use the new Human dataset and cellranger_graphclust, tissue ALL.',expected_generation=0,
         attachment_ids=[later.resource_id],input_sets=refs)
+    assert result.status=='clarification',result.to_dict()
+    selection, = (c for c in result.clarification_choices if c.get("choice_identity"))
+    assert any(c.get("action") == "upload_source" for c in result.clarification_choices)
+    assert selection['argument']=='gene_anno_path' and selection['choice_identity']=='genes',selection
+    calls=len(model.calls)
+    result=app.submit_turn('session','reference','',expected_generation=0,input_sets=refs,
+        clarification_choice=dict(question_turn_id='select',handle=selection['handle']))
+    assert len(model.calls)==calls
     assert result.status=='failed' and result.error.code=='TEST_SCIENCE_WITHHELD',result.to_dict()
     state=app._application.sessions.load('session')
     assert state.interactions[0]==origin and not state.revisions
     assert state.interactions[-1].preparation['task_id']==origin.preparation['task_id']
     assert len(executor.plans)==1 and executor.plans[0].steps[0].arguments['input_path']==str(path)
-    assert sum('semantic_prompt_version' in c for c in model.calls)==1
-    assert state.interactions[-1].admitted['annotation_sources']['members'][0]['source_sha256']==source.source_sha256
-    assert state.interactions[-1].admitted['annotation_sources']['members'][1]['source_sha256']==later.source_sha256
+    assert sum('semantic_prompt_version' in c for c in model.calls)==2
+    assert next(s['input_name'] for s in state.current_task['operations'][0]['sources'] if s['target_port']=='source')=='source.' + later.resource_id
+    assert origin.submission['registered_input']['members'][0]['source_sha256']==source.source_sha256

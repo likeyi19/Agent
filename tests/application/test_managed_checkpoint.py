@@ -26,15 +26,18 @@ class Conversation(Replay):
     def complete(self, *, prompt, response_schema):
         value = json.loads(prompt)
         if self.continuation and 'turn_schema_version' in value:
+            self.file = value['dialogue']['session_files'][0]['source']
             return json.dumps(dict(turn_schema_version=1, language='zh',
-                decision=dict(execute(self.continuation, target=TRAIN, roles=[], context='current'),
-                              input_files=[value['dialogue']['session_files'][0]['source']])))
+                decision=dict(execute([], target=TRAIN, context='current'),input_files=[self.file])))
         if self.continuation and 'semantic_prompt_version' in value:
             products = value['products'][TRAIN]
             return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
                 products=[dict(name='延长训练模型' if '保留' in value['user_request'] else '恢复训练模型', step_id='model_step',
                                product=products['complete'], use=[])], steps=[
-                dict(step_id='model_step', tool=TRAIN, sources=[], control_dependencies=[])])))
+                dict(step_id='model_step', tool=TRAIN, control_dependencies=[], sources=[
+                    dict(target='dataset',source=dict(kind='input',input=self.file)),
+                    *[dict(target=row['argument'],source=dict(kind='value',value=row['value']) if 'value' in row
+                      else dict(kind='parameter_quote',literal=row['literal'],evidence=row['evidence'])) for row in self.continuation]])])))
         if 'dialogue_schema_version' in value and value.get('focus')!='outcome':
             claims=value['evidence']['claims']
             return json.dumps(dict(**({'language':'zh'} if 'language' in response_schema['properties'] else {}),
@@ -107,7 +110,7 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
                           species='human',assembly='hg38',matrix_semantics='peak_counts')
             outcome=app.submit_turn(sid,'first','Train EpiAgent.', expected_generation=0,
                 registered_input=group,attachment_ids=[registered.resource_id],
-                parameter_overrides=[dict(tool=TRAIN,argument=k,value=v) for k,v in settings.items()])
+                parameter_overrides=[dict(step_id='model_step',tool=TRAIN,argument=k,value=v) for k,v in settings.items()])
             outcome = confirm_settings(app, outcome)
             print('start',sid,outcome.status, str(outcome.to_dict())[:550],flush=True)
             assert outcome.status==('failed' if interrupt else 'succeeded'), outcome.to_dict()
@@ -175,9 +178,9 @@ def test_session_checkpoint_restore(tmp_path, monkeypatch):
         state = restart()._load('session')
         sessions = app._application.sessions
         choices = interaction_options(sessions, state)['results']
-        assert [(c['reference']['label'], c['reference']['revision_number']) for c in choices] == [
+        assert [(c['reference']['label'], c['reference']['revision_number']) for c in choices if c['model']] == [
             ('model.pth', 1), ('model.pth', 2)]
-        assert len(choices) == 2 and all(c['model'] for c in choices)
+        assert len({c['object_id'] for c in choices}) == len(choices)
         original, child = state.revisions
         assert all(o.run_id == child.run_id for o in child.outputs)
         retained = original.outputs[0]

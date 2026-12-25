@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Mapping
+from dataclasses import dataclass
 
 from agent.schemas import AgentRequest, ErrorCategory, JsonValue
 
@@ -16,7 +17,7 @@ from .planner import PlannerError
 from .planning_diagnostics import PlanningDiagnosticStage
 from .registry import ToolRegistry
 from .semantic_compiler import (
-    SemanticContextSource,
+    SemanticContextSource, SemanticResultValue,
     SemanticRegisteredChoiceSource,
     SemanticPlanCandidate,
     PlannedProduct,
@@ -96,10 +97,19 @@ def build_semantic_wire_v4_schema(
                source("step_port", "step", "source_port"), source("registered_choice", "choice")]
     sources.append(_closed_object_schema(dict(kind={'type':'string', 'enum': ['value']}, value={
         'anyOf': [dict(type=t) for t in ('number', 'boolean', 'string', 'null')]})))
-    if request.inputs:
+    sources.append(source('json', 'json'))
+    sources.append(_closed_object_schema(dict(kind={'type':'string','enum':['review']},
+        member={'anyOf':[text, {'type':'null'}]})))
+    if request.inputs or active and (active.files or active.resources):
         sources.append(source("input", "input"))
     if active and active.items:
         sources.append(source("context", "handle"))
+    if active and active.results:
+        sources.extend(source(kind, 'handle', 'argument') for kind in ('parameter', 'observation'))
+        if any(r.get('collections') for r in active.results):
+            sources.append(_closed_object_schema(dict(kind={'enum': ['collection'], 'type':'string'},
+                handle={'anyOf': [text, {'type':'null'}]}, argument=text,
+                requested_count={'anyOf':[{'type':'integer','minimum':1}, {'type':'null'}]})))
     if active and active.parameter_utterance:
         sources.append(source("parameter_quote", "literal", "evidence"))
     operand = _closed_object_schema(dict(target=text, source={"anyOf": sources}))
@@ -124,6 +134,16 @@ def build_semantic_wire_v4_schema(
         definitions['plan_decision'] = _closed_object_schema(dict(
             definitions['plan_decision']['properties'],
             products=dict(type='array', minItems=1, items=product)))
+        if active.task.get('current_task'):
+            names = dict(type='array', items=text)
+            edit_operand = _closed_object_schema(dict(target=text,
+                source={'anyOf': [*sources, source('keywords', 'json')]}))
+            edit = _closed_object_schema(dict(step_id=text, sources=dict(type='array', items=edit_operand),
+                clear=names, control_dependencies={'anyOf':[names, {'type':'null'}]}))
+            definitions['plan_decision'] = _closed_object_schema(dict(
+                kind={'type':'string','enum':['edit']}, objective={'anyOf':[text, {'type':'null'}]},
+                steps=dict(type='array',items={'$ref':'#/$defs/step'}), changes=dict(type='array',items=edit),
+                remove=names, order=names, products=dict(type='array',items=product), omit=names))
     definitions["unsupported_decision"] = _closed_object_schema(
         {
             "kind": {"type": "string", "enum": ("unsupported",)},
@@ -152,6 +172,12 @@ def build_semantic_wire_v4_schema(
     return root
 
 
+@dataclass(frozen=True)
+class KeywordEdit:
+    target_port: str
+    value: dict
+
+
 def _parse_source(
     raw_source: object,
     *,
@@ -160,7 +186,8 @@ def _parse_source(
     context: str,
     step_index: int,
     step_id: str,
-) -> SemanticSourceSelection:
+    editing=False,
+) -> SemanticSourceSelection | KeywordEdit:
     if not isinstance(raw_source, dict):
         raise _invalid_output(f"{context} must be an object.")
     if "source" in raw_source:
@@ -183,14 +210,12 @@ def _parse_source(
     if raw_source.get('kind') == 'input':
         port = tool.input_ports[target]
         label = _nonempty_string(raw_source.get('input'), field_name=f'{context}.input')
-        if port.minimum_items or (port.is_handle(label) and target in tool.source_input_types):
-            from .active_context import current_context
+        from .active_context import current_context
+        active = current_context()
+        if (port.minimum_items and port.ordered_value(request.inputs, label) is not None
+                or active and ((label in active.files or label.startswith('source.')) and target in tool.source_input_types
+                or label in active.resources)):
             _require_fields(raw_source, required=frozenset({'kind','target','input'}), context=context)
-            active = current_context()
-            offered = active.task.get('selected_sources', ()) if active else ()
-            if not (port.minimum_items and port.ordered_value(request.inputs, label) is not None
-                    or any(row['source'] == label for row in offered)):
-                raise _invalid_output('Unoffered input handle.')
             return SemanticRequestInputSource(target, label)
         offer = tool.source_offers[target].get(label)
         if offer is not None:
@@ -198,6 +223,34 @@ def _parse_source(
         elif label in tool.function_inputs:
             raise _invalid_output('Unknown function input.')
     kind = raw_source.get("kind")
+    if kind in ('parameter', 'observation', 'collection'):
+        from .active_context import current_context
+        active = current_context()
+        fields = {'kind', 'target', 'handle', 'argument'}
+        if kind == 'collection':
+            fields.add('requested_count')
+        _require_fields(raw_source, required=frozenset(fields), context=context)
+        handle, count = raw_source['handle'], raw_source.get('requested_count')
+        if not active or not (kind == 'collection' and handle is None or
+                              any(row['handle'] == handle for row in active.results)):
+            raise _invalid_output('Unoffered historical result.')
+        if count is not None and (type(count) is not int or count < 1):
+            raise _invalid_output('Invalid collection count.')
+        return SemanticResultValue(target, kind, handle,
+            _nonempty_string(raw_source['argument'], field_name='argument'), count)
+    if kind == 'review':
+        from .semantic_compiler import SemanticReview
+        _require_fields(raw_source, required=frozenset({'kind','target','member'}), context=context)
+        return SemanticReview(target, raw_source['member'])
+    if kind == 'json' or editing and kind == 'keywords':
+        _require_fields(raw_source, required=frozenset({'kind','target','json'}), context=context)
+        import json
+        value = json.loads(raw_source['json'])
+        if kind == 'keywords':
+            if target != 'kwargs' or not isinstance(value, dict):
+                raise _invalid_output('Keyword changes require a map on kwargs.')
+            return KeywordEdit(target, value)
+        return SemanticValue(target, value)
     if kind == 'value':
         _require_fields(raw_source, required=frozenset({'kind','target','value'}), context=context)
         return SemanticValue(target, raw_source['value'])
@@ -217,7 +270,7 @@ def _parse_source(
         from .active_context import current_context
         active = current_context()
         handle = _nonempty_string(raw_source['handle'], field_name=f'{context}.handle')
-        if active is None or handle not in {i.handle for i in active.items}:
+        if active is None or handle not in {i.handle for i in active.items} | set(active.task.get('input_results', ())):
             raise _invalid_output('Unknown or unoffered historical context handle.')
         return SemanticContextSource(_nonempty_string(raw_source['target'], field_name=f'{context}.target'), handle)
     if kind == "input":
@@ -444,6 +497,27 @@ def parse_semantic_wire_v4(
             reason,
             category=ErrorCategory.USER_INPUT_ERROR,
         )
+    from .active_context import current_context
+    active = current_context()
+    if active and active.task.get('current_task'):
+        if kind != 'edit':
+            raise _invalid_output('Modify the current task with an edit.')
+        _require_fields(decision, required=frozenset(('kind','objective','steps','changes','remove','order','products','omit')),
+                        context='Task edit')
+        try:
+            additions = _parse_steps(decision['steps'], request=request, registry=registry,
+                visible_tool_names=visible_tool_names).steps if decision['steps'] else ()
+            current = {op['step_id']: op['tool_name'] for op in active.task['current_task']['operations']}
+            changes = []
+            for index, row in enumerate(decision['changes']):
+                _require_fields(row, required=frozenset(('step_id','sources','clear','control_dependencies')), context='Operation edit')
+                step_id = row['step_id']
+                tool = registry.get(current[step_id])
+                changes.append(dict(row, sources=tuple(_parse_source(source, tool=tool, request=request,
+                    context='Operation argument', step_index=index, step_id=step_id, editing=True) for source in row['sources'])))
+            return dict(decision, steps=additions, changes=changes)
+        except (KeyError, ValueError, TypeError) as exc:
+            raise _invalid_output('Invalid operation edit.') from exc
     if kind != "plan":
         raise _invalid_output(
             "Wire-v4 decision kind must be 'plan' or 'unsupported'."

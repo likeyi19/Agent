@@ -3,10 +3,9 @@ import json
 
 from agent.orchestration.prior_outputs import bind_output, validate_binding
 from dataclasses import replace
-from pathlib import Path
 
 from agent.locales import message, resolve_locale
-from agent.schemas import AgentPlan, AgentRequest, PlanStep, PriorOutputRef, StepOutputRef
+from agent.schemas import PriorOutputRef, StepOutputRef
 from agent.schemas.orchestration import _serialize
 from agent.tools.analysis import ccre_evolution as evo, ccre_refinement as measurements
 from agent.tools.analysis.cluster_mapping import identity, validate
@@ -16,29 +15,6 @@ from .turns import TurnOutcome, _update
 DELIVERY = 'cluster_refinement'
 STEP = 'refine_clusters'
 PREFIX = 'cluster-refinement.'
-
-
-def defer_bound_pairing(task, plan):
-    """Keep an already prepared all-groups pairing behind the review decision."""
-    if DELIVERY not in task.get('delivery', ()):
-        return None, plan
-    landscape = [step for step in plan.steps if step.tool_name == evo.LANDSCAPE]
-    macros = [step for step in plan.steps if step.tool_name == evo.MACRO]
-    if len(landscape) != 1 or len(macros) != 1:
-        return None, plan
-    source, pairing = landscape[0], macros[0]
-    target = dict(pairing.arguments)
-    path, sha = (target.pop(key, None) for key in ('landscape_path', 'landscape_sha256'))
-    target.pop('output_dir', None)
-    if (path != StepOutputRef(source.step_id, 'manifest_path')
-            or sha != StepOutputRef(source.step_id, 'manifest_sha256')
-            or pairing.depends_on != (source.step_id,)
-            or any(pairing.step_id in step.depends_on for step in plan.steps)
-            or target.get('clusters') != 'all'
-            or any(isinstance(value, (PriorOutputRef, StepOutputRef)) for value in target.values())):
-        return None, plan
-    return (dict(step_id=pairing.step_id, options=_serialize(target)),
-            replace(plan, steps=tuple(step for step in plan.steps if step != pairing)))
 
 
 def _binding(sessions, outputs):
@@ -180,8 +156,6 @@ def review(sessions, state, interaction, outcome, model, *, origin=None):
         return TurnOutcome('answer', 'unavailable', text=text)
     record = dict(proposal=proposal, binding=binding.to_dict(), revision_id=rid,
                   base_revision_id=state.active_revision_id, generation=state.generation)
-    if fresh and 'cluster_followup' in admitted:
-        record['pairing'] = _serialize(admitted['cluster_followup']['options'])
     _update(sessions, turn_id, cluster_review=record, **({} if fresh else {'status': 'answered'}))
     view = {key: proposal[key] for key in ('mapping', 'reasons')}
     view.update(handle=PREFIX + digest(record), generation=state.generation,
@@ -198,8 +172,6 @@ def is_confirmation(submission):
 
 def confirm(sessions, interaction, state):
     from agent.schemas.prior_output import PriorOutputBinding
-    from .dialogue_execution import _bind_arguments, execute
-    from .turn_decisions import ExplicitArgument
 
     submission = interaction.submission
     choice = submission['clarification_choice']
@@ -235,7 +207,7 @@ def confirm(sessions, interaction, state):
     confirmation = dict(origin_turn_id=origin_id, action=action, edited=mapping != proposal['mapping'],
                         mapping=mapping, revision_id=record['revision_id'])
     language = resolve_locale(interaction.language)
-    inputs = _bind_arguments(app.registry, '', {}, tuple(ExplicitArgument(**row) for row in rows))
+    inputs = dict(mapping=mapping) if rows else {}
     declared = dict(arguments=rows) if rows else {}
     if action == 'skip':
         confirmation.update(mapping=dict(zip(mapping, mapping, strict=True)), edited=False)
@@ -250,27 +222,24 @@ def confirm(sessions, interaction, state):
         size = len(mapping)
         text = _confirmation_text(language, applied=False, paired=False, before=size, after=size)
         return TurnOutcome('answer', 'answered', text=text, language=language)
-    request_id = 'turn-' + digest(dict(session=state.session_id, turn=interaction.turn_id))
-    objective = 'Apply the researcher-confirmed grouping to the accepted cCRE landscape.'
-    effective, _ = app._prepare_request(AgentRequest(request_id, objective, {}))
-    root = effective.inputs['output_dir']
+    from .scientific_task import new_task, bound_operation
+    from .turns import _research
+    task = new_task(state, interaction)
+    task['objective'] = 'Apply the researcher-confirmed grouping to the accepted cCRE landscape.'
     source = dict(landscape_path=PriorOutputRef(binding, 'manifest_path'),
                   landscape_sha256=PriorOutputRef(binding, 'manifest_sha256'))
-    steps = []
+    def add(key, tool, name, args):
+        task['operations'].append(bound_operation(key, tool, args, app.registry))
+        task['products'].append(dict(name=name, step_id=key, output_key='manifest_path'))
     if apply:
-        steps.append(PlanStep(STEP, evo.MERGE, dict(source, mapping=mapping, proposal=proposal,
-            output_dir=str(Path(root) / 'refined') if pairing is not None else root)))
+        add(STEP, evo.MERGE, 'refined cCRE landscape', dict(source, mapping=mapping, proposal=proposal))
         source = dict(landscape_path=StepOutputRef(STEP, 'manifest_path'),
                       landscape_sha256=StepOutputRef(STEP, 'manifest_sha256'))
     if pairing is not None:
-        steps.append(PlanStep('macro_ccre_pairs', evo.MACRO, dict(source, **pairing,
-            output_dir=str(Path(root) / 'pairs') if apply else root), (STEP,) if apply else ()))
-    plan = AgentPlan(request_id + ':confirmed', request_id, 'structured scientific continuation', tuple(steps))
-    admitted = dict(kind='execute', operation='plan', tool=steps[0].tool_name, request_id=request_id,
-                    revision_id=record['base_revision_id'], inputs=inputs, cluster_confirmation=confirmation,
-                    objective=objective, **declared)
-    _update(sessions, interaction.turn_id, status='admitted', admitted=admitted)
-    outcome = execute(sessions, interaction, admitted, prepared_plan=plan)
+        add('macro_ccre_pairs', evo.MACRO, 'Candidate macro-cCRE pairs', dict(source, **pairing))
+    admitted = dict(tool=task['operations'][0]['tool_name'], revision_id=record['base_revision_id'],
+                    inputs=inputs, cluster_confirmation=confirmation, **declared)
+    outcome = _research(sessions, sessions.load(state.session_id), interaction, admitted, task, planning=False)
     before, after = len(mapping), len(set(mapping.values()))
     if outcome.status == 'activated':
         text = _confirmation_text(language, applied=apply, paired=pairing is not None, before=before, after=after)

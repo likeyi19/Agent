@@ -24,7 +24,7 @@ def prepare_registered(tool, arguments, **admitted):
 
     registry = build_default_tool_registry()
     owner = registry.get(tool)
-    context = OperationPreparationContext(owner, 'step', registry, {}, admitted, {}, [], None, None, {})
+    context = OperationPreparationContext(owner, 'step', registry, {}, admitted, {}, [], None, None)
     return owner.preparation_owner(arguments, context)
 
 

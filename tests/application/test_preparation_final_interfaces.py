@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from agent.application.turn_decisions import (
-    DeclarationGroundingError, IntentError, RequestRoles, _intent_instructions,
+    DeclarationGroundingError, IntentError,  _intent_instructions,
     decision_schema, parse_decision,
 )
 from agent.schemas import StepOutputRef
@@ -25,6 +25,7 @@ SAVED = json.loads((Path(__file__).parent/'fixtures/spp_final_saved_interpretati
 
 def corrected(case):
     decision=json.loads(SAVED[case]['response'])['decision']
+    decision.pop('roles',None)
     if case=='B':
         # Preferred current intent route: Preparation derives control applicability.
         decision['kind']='execute_plan'
@@ -51,9 +52,9 @@ def test_saved_wires_retain_exact_bytes_and_invalid_grounding():
         with pytest.raises(IntentError) as error:
             parse_decision(SAVED[case]['response'],utterance=SAVED[case]['utterance'])
         assert error.value.reason=='invalid_decision'
-    with pytest.raises(DeclarationGroundingError) as error:
+    with pytest.raises(IntentError) as error:
         parse_decision(SAVED['D']['response'],utterance=SAVED['D']['utterance'])
-    assert error.value.parameters==('run_scanpy.function_name','run_scanpy.parameter_selection')
+    assert error.value.reason == 'invalid_decision'
     # Historical no-choice wires stay readable; they are no longer offered live.
     assert parse_decision(SAVED['A']['response']).reason=='ambiguous_parameter'
 
@@ -77,7 +78,10 @@ def test_corrected_wires_are_grounded_and_current_schema_achievable(registry,cas
         public['dialogue']['planning_context']=[dict(handle='ctx.0')]
         public['dialogue']['result_groups']=[dict(handle='g0',tool='run_scanpy',outputs=['r0'],canonical_output='r0')]
         public['dialogue']['outputs']=[dict(handle='r0',subjects=dict(candidates=[]))]
-    decision=corrected(case)
+    original=corrected(case)
+    public['dialogue']['current_task']=dict(task_id='task',operations=[
+        dict(step_id='method',tool_name=original['target'],status='pending')])
+    decision=dict(kind='set_arguments',task_id='task',step_id='method',arguments=original['arguments'])
     # D's existing use_rep is a reviewed choice; adding function scope preserves it.
     schema=decision_schema(public,utterance=SAVED[case]['utterance'])
     if case=='D':
@@ -87,7 +91,7 @@ def test_corrected_wires_are_grounded_and_current_schema_achievable(registry,cas
         assert 'offered_function' not in schema['$defs']
     assert accepts(schema,json.loads(raw(decision)))
     parsed=parse_decision(raw(decision),utterance=SAVED[case]['utterance'])
-    assert parsed.target==decision['target']
+    assert parsed.target==original['target'] and parsed.step_id=='method'
     assert all(a.native_function==a.value for a in parsed.arguments if a.argument=='function_name')
     if case=='D':
         assert {a.argument:a.literal for a in parsed.arguments}==dict(function_name='构建邻居图',use_rep='X_pca')
@@ -96,14 +100,16 @@ def test_corrected_wires_are_grounded_and_current_schema_achievable(registry,cas
 def test_complete_missing_role_contract_is_preserved(registry):
     value=json.loads(SAVED['B']['response'])['decision']
     value['required_roles'].insert(0,dict(tool='run_macs3',port='dataset'))
-    assert isinstance(parse_decision(raw(value),utterance=SAVED['B']['utterance']),RequestRoles)
+    with pytest.raises(IntentError):
+        parse_decision(raw(value),utterance=SAVED['B']['utterance'])
     assert not accepts(decision_schema(context(registry),utterance=SAVED['B']['utterance']),json.loads(raw(value)))
-    resources=dict(kind='request_resources',target='annotate_scATAC_cell_types',arguments=[])
-    assert parse_decision(raw(resources)).target=='annotate_scATAC_cell_types'
 
 
 def test_model_visible_schema_keeps_scope_and_literal_guidance(registry):
-    schema=decision_schema(context(registry),utterance=SAVED['C']['utterance'])
+    public=context(registry)
+    public['dialogue']['current_task']=dict(task_id='task',operations=[
+        dict(step_id='method',tool_name='run_scanpy',status='pending')])
+    schema=decision_schema(public,utterance=SAVED['C']['utterance'])
     forms=schema['$defs']['declaration']['anyOf']
     assert all('Verbatim substring' in f['properties']['literal']['description']
         for f in forms if 'literal' in f['properties'])
@@ -111,10 +117,10 @@ def test_model_visible_schema_keeps_scope_and_literal_guidance(registry):
         for f in forms if 'native_function' in f['properties'])
     roles=[f for f in schema['properties']['decision']['anyOf']
         if f['properties']['kind']['enum']==['request_roles']]
-    assert roles and all(f['properties']['required_roles']['maxItems']==0 for f in roles)
+    assert not roles and all(f['properties']['required_roles']['maxItems']==0 for f in roles)
     assert all(f['properties']['kind']['enum']!=['request_resources'] for f in schema['properties']['decision']['anyOf'])
     instructions=' '.join(_intent_instructions())
-    assert 'omit its declaration' in instructions and 'remaining kwargs omitted' in instructions
+    assert 'corresponding operation' in instructions and 'explicit defaults by omission' in instructions
 
 
 class WitnessModel(Model):
@@ -124,14 +130,38 @@ class WitnessModel(Model):
         value=json.loads(prompt)
         if 'turn_schema_version' in value:
             self.calls.append(value)
-            return raw(corrected(self.case))
+            self.files = value['dialogue'].get('current_turn_sources', [])
+            results = []
+            if self.case == 'D':
+                results = [value['dialogue']['result_groups'][0]['handle']]
+                self.candidate[0]['sources'][0]['source'] = dict(kind='context', handle=results[0])
+            return raw(dict(kind='execute_plan', target=self.tool, candidates=[self.tool],
+                            input_files=self.files, input_results=results))
         if 'semantic_prompt_version' in value:
             self.calls.append(value)
-            step = self.candidate[-1]
+            from copy import deepcopy
+            planned = deepcopy(self.candidate)
+            for op in planned:
+                for operand in op['sources']:
+                    source = operand['source']
+                    if source.get('input') == 'input_path' and self.files:
+                        source['input'] = self.files[0]
+                if self.case == 'C':
+                    if op['step_id'] == 'pca':
+                        params = dict(n_comps=3)
+                    else:
+                        params = dict(n_neighbors=3)
+                        op['sources'].append(dict(target='use_rep', source=dict(kind='value', value='X_pca')))
+                elif self.case == 'B':
+                    params = dict(method='subtract')
+                else:
+                    continue
+                op['sources'].append(dict(target='kwargs', source=dict(kind='json', json=json.dumps(params))))
+            step = planned[-1]
             port = 'table' if step['tool'] == 'run_macs3' else 'dataset'
             assert port in value['products'][step['tool']]['choices']
             product = dict(name='Result', step_id=step['step_id'], product=port, use=[])
-            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=self.candidate,
+            return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=planned,
                                                                    products=[product])))
         return super().complete(prompt=prompt,response_schema=response_schema)
 
@@ -140,7 +170,7 @@ def step(sid,function,parent=None):
     source=(dict(kind='input',input='input_path') if parent is None else
         dict(kind='step_port',step=parent,source_port='dataset'))
     return dict(step_id=sid,tool='run_scanpy',sources=[dict(target='dataset',source=source),
-        dict(target='function_name',source=dict(kind='input',input=function))],control_dependencies=[])
+        dict(target='function_name',source=dict(kind='registered_choice',choice=function))],control_dependencies=[])
 
 
 def test_corrected_multistep_witness_has_exact_scopes_and_symbolic_producer(tmp_path):
@@ -163,7 +193,7 @@ def test_corrected_multistep_witness_has_exact_scopes_and_symbolic_producer(tmp_
 def test_corrected_missing_file_witness_upload_answer_reuses_candidate(tmp_path):
     candidate=dict(step_id='method',tool='run_macs3',sources=[
         dict(target='dataset',source=dict(kind='input',input='input_path')),
-        dict(target='function_name',source=dict(kind='input',input='bdgcmp'))],control_dependencies=[])
+        dict(target='function_name',source=dict(kind='registered_choice',choice='bdgcmp'))],control_dependencies=[])
     model=WitnessModel('B',[candidate]);app,executor=setup(tmp_path,model)
     source=tmp_path/'treatment.bdg';source.write_text('chr1\t0\t10\t1\n')
     rec=app.resources.register('treatment',source,input_type='attachment',label='treatment',session_id='session',attribution='Technical fixture')
@@ -185,7 +215,7 @@ def test_corrected_missing_file_witness_upload_answer_reuses_candidate(tmp_path)
     assert args['control_path']==str(control) and args['kwargs']==dict(method='subtract')
     state=app._application.sessions.load('session')
     assert state.interactions[0]==original
-    assert len({i.preparation['candidate_id'] for i in state.interactions})==1
+    assert len({i.preparation['task_id'] for i in state.interactions})==1
     assert sum('turn_schema_version' in c for c in model.calls)==1
     assert sum('semantic_prompt_version' in c for c in model.calls)==1
 
@@ -215,26 +245,15 @@ def test_schema_ignoring_no_choice_provider_cannot_bypass_candidate_owner(tmp_pa
 def test_existing_field_choice_follows_candidate_and_exact_answer(tmp_path,monkeypatch):
     from test_preparation_source_contracts import app_fixture
     app,model,executor,source,refs=app_fixture(tmp_path,monkeypatch)
-    complete=model.complete
-    def intent(**kwargs):
-        if 'turn_schema_version' in json.loads(kwargs['prompt']):
-            model.calls.append(json.loads(kwargs['prompt']))
-            return raw(dict(kind='execute_plan',target='annotate_scATAC_cell_types',
-                roles=[dict(tool='annotate_scATAC_cell_types',port='source',source='source.0')],
-                arguments=[
-                    dict(tool='annotate_scATAC_cell_types',argument='species',literal='Human',evidence='这是 Human 的 GRCh38 单细胞 ATAC H5AD。'),
-                    dict(tool='annotate_scATAC_cell_types',argument='tissue',literal='不限组织',evidence='本次注释不限组织。')]))
-        return complete(**kwargs)
-    model.complete=intent
     first=app.submit_turn('session','task',SAVED['A']['utterance']+' 本次注释不限组织。',expected_generation=0,
         registered_input=app.resources.compose_group([source.resource_id],attachment_candidates=True),input_sets=refs)
-    fields=[c for c in first.clarification_choices if c.get('source_field')]
+    fields=[c for c in first.clarification_choices if c['argument']=='group_column']
     assert {c['value'] for c in fields}=={'cellranger_graphclust','other_groups'},first.to_dict()
     original=app._application.sessions.load('session').interactions[0]
-    assert original.preparation['candidate_id'] is not None
+    assert original.preparation['task_id'] is not None
     choice=next(c for c in fields if c['value']=='other_groups')
     result=app.submit_turn('session','field','',expected_generation=0,
-        clarification_choice=dict(question_turn_id='task',handle=choice['handle']))
+        clarification_choice=dict(question_turn_id='task',handle=choice['handle']),input_sets=refs)
     assert result.error.code=='TEST_SCIENCE_WITHHELD',result.to_dict()
     assert executor.plans[0].steps[0].arguments['group_column']=='other_groups'
     assert app._application.sessions.load('session').interactions[0]==original
@@ -269,12 +288,14 @@ def test_accepted_artifact_literal_uses_published_pca_without_upstream_replannin
         (OutputSelection('dataset','pca','matrix_path'),),expected_generation=0)
     assert state.generation==1
     first_revision=state.revisions
-    from agent.orchestration.prior_outputs import bind_output
-    published=bind_output(seed.run_store,seed.registry,'pca:run','pca','dataset')
+    from agent.orchestration.prior_outputs import binding_for_locator
+    locator = next(o for o in first_revision[0].outputs if o.source_port == 'dataset')
+    published = binding_for_locator(locator, seed.run_store, seed.registry)
+    assert published.object_id == locator.identity
     source_bytes=path.read_bytes()
     # Accepted output is selected through the current exact context, never input_path.
     candidate=model.candidate[0]
-    candidate['sources'][0]['source']=dict(kind='context',handle='ctx.0')
+    candidate['sources'].append(dict(target='use_rep', source=dict(kind='value', value='X_pca')))
     result=app.submit_turn('session','neighbors',SAVED['D']['utterance'],expected_generation=1)
     assert result.error.code=='TEST_SCIENCE_WITHHELD',result.to_dict()
     operation=executor.plans[0].steps[0]
@@ -290,19 +311,12 @@ def test_accepted_artifact_literal_uses_published_pca_without_upstream_replannin
 def test_zero_uploaded_files_acquires_candidate_then_exact_source_answers(tmp_path):
     # The operation is explicit even before either external input is uploaded.
     candidate=dict(step_id='method',tool='run_macs3',sources=[
-        dict(target='function_name',source=dict(kind='input',input='bdgcmp'))],control_dependencies=[])
-    class MissingBoth(WitnessModel):
-        def complete(self,*,prompt,response_schema):
-            value=json.loads(prompt)
-            if 'turn_schema_version' in value:
-                self.calls.append(value);decision=corrected('B');decision['roles']=[]
-                return raw(decision)
-            return super().complete(prompt=prompt,response_schema=response_schema)
-    model=MissingBoth('B',[candidate]);app,executor=setup(tmp_path,model)
+        dict(target='function_name',source=dict(kind='registered_choice',choice='bdgcmp'))],control_dependencies=[])
+    model=WitnessModel('B',[candidate]);app,executor=setup(tmp_path,model)
     first=app.submit_turn('session','task',SAVED['B']['utterance'],expected_generation=0)
     assert first.status=='clarification',first.to_dict()
     origin=app._application.sessions.load('session').interactions[0]
-    assert origin.preparation['candidate_id'] and not executor.plans
+    assert origin.preparation['task_id'] and not executor.plans
     assert any(c.get('action')=='upload_source' for c in first.clarification_choices)
     record_ids=[]
     for name in ('treatment','control'):
@@ -311,21 +325,8 @@ def test_zero_uploaded_files_acquires_candidate_then_exact_source_answers(tmp_pa
         record_ids.append(rec.resource_id)
     question=app.submit_turn('session','recheck','',expected_generation=0,resume_task_id=first.preparation_task_id,
         attachment_ids=record_ids)
-    from agent.application import preparation_state as records
-    from agent.application.dialogue_execution import captured_input_group
-    from agent.application.session_state import Interaction,SessionConflictError
-    from agent.schemas.orchestration import _serialize
-    captured=app._application.sessions.load('session')
-    ref=records.capture_intake(captured.interactions,0,None,{},None)
-    group=app.resources.compose_group(record_ids,attachment_candidates=True)
-    for change in ('order','identity'):
-        metadata=_serialize(group.attribution())
-        if change=='order':metadata['members'].reverse()
-        else:metadata['members'][0]['source_sha256']='f'*64
-        bad=Interaction('bad-'+change,'Use the provided sources.',None,0,dict(preparation=ref),submission=dict(
-            registered_input=metadata,execution_inputs={}))
-        with pytest.raises(SessionConflictError):captured_input_group(bad,captured.interactions)
-    assert app._application.sessions.load('session')==captured
+    # The handle includes the issued version and cannot be reconstructed from a file name.
+    assert len({c['handle'] for c in question.clarification_choices}) == len(question.clarification_choices)
     for turn,name in [('treatment','treatment'),('control','control')]:
         choices=[c for c in question.clarification_choices if c.get('source_input')]
         argument='input_path' if turn=='treatment' else 'control_path'
@@ -339,6 +340,6 @@ def test_zero_uploaded_files_acquires_candidate_then_exact_source_answers(tmp_pa
     assert executor.plans[0].steps[0].arguments['control_path']==str(tmp_path/'control.bdg')
     state=app._application.sessions.load('session')
     assert state.interactions[0]==origin
-    assert len({i.preparation['candidate_id'] for i in state.interactions})==1
+    assert len({i.preparation['task_id'] for i in state.interactions})==1
     assert sum('turn_schema_version' in c for c in model.calls)==1
     assert sum('semantic_prompt_version' in c for c in model.calls)==1

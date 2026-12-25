@@ -20,8 +20,7 @@ from typing import Literal, Mapping
 
 from agent.report.evidence import (
     ANALYSIS_EVIDENCE_ARTIFACT_TYPE, ANALYSIS_EVIDENCE_FILENAME,
-    ANALYSIS_EVIDENCE_SCHEMA_VERSION, RDI_REPRESENTATION_MEANINGS, _TOOL_PROJECTIONS,
-    _reject_duplicate_keys, _reject_constant, tool_projection,
+    ANALYSIS_EVIDENCE_SCHEMA_VERSION, RDI_REPRESENTATION_MEANINGS, _reject_duplicate_keys, _reject_constant, tool_projection,
 )
 from agent.orchestration.scientific_inputs import _unsafe_fact_field, _unsafe_fact_value
 from agent.schemas import PriorOutputRef, StepOutputRef
@@ -299,10 +298,10 @@ def _accepted_run(sessions, state, run_id):
 
 def _step_summary(sessions, run, step, planned, value):
     """Read one exact accepted step summary, including a named same-run source."""
-    projection = tool_projection(step.tool_name, step.result)
+    spec = sessions._application.registry.get(step.tool_name)
+    projection = tool_projection(step.tool_name, step.result, spec=spec)
     if projection is None:
         raise _Unsupported('unsupported_tool')
-    spec = sessions._application.registry.get(step.tool_name)
     if (frozenset(spec.result_contract.required_fields) != projection.contract_fields
             or spec.recovery_policy_version != projection.recovery_identity):
         raise _Unsupported('unsupported_result_contract')
@@ -400,141 +399,38 @@ def _explicit_user_parameter_facts(sessions, state, run, step, planned):
     if (admitted.get('kind') != 'execute' or admitted.get('operation') != 'plan'
             or admitted.get('request_id') != run.request_id):
         return ()
-    from .dialogue_execution import _argument_fields, _check_parameter_plan, _bind_arguments
-    from .turn_decisions import _scientific_arguments, ExplicitArgument
-    indices = {item.turn_id: n for n, item in enumerate(state.interactions)}
-    linked, current = [], interaction
-    while current is not None:
-        linked.append(current)
-        record = current.admitted or {}
-        continuation = record.get('parameter_continuation', record.get('continuation'))
-        canonical = current.preparation
-        if canonical is not None:
-            parent_id = canonical['previous']
-        elif continuation is not None:
-            parent_id = continuation.get('binding_turn_id', continuation.get('origin_turn_id'))
-        else:
-            parent_id = None
-        if parent_id is None:
-            break
-        parent = _one([i for i in state.interactions if i.turn_id == parent_id])
-        if (indices[parent.turn_id] >= indices[current.turn_id]
-                or (canonical is None and (parent.base_generation != interaction.base_generation
-                    or parent.base_revision_id != interaction.base_revision_id))
-                or (canonical is not None and (parent.preparation is None
-                    or parent.preparation['task_id'] != canonical['task_id']))):
-            raise _Unavailable('session_parameter_binding_mismatch')
-        current = parent
-    linked.reverse()
+    names = {}
     structured = False
-    scope_origins = []
-    try:
-        functions = []
-        for current in linked:
-            record = current.admitted or {}
-            arguments = ([] if record.get('argument') is None else [record['argument']])
-            arguments += list(record.get('arguments', ()))
-            arguments = _scientific_arguments(_serialize(arguments))
-            fields = _argument_fields(sessions._application.registry, current, declarations=arguments)
-            from .preparation_state import argument_origin
-            source = argument_origin(state.interactions, current)
-            while (source.admitted or {}).get('scope_selection') is not None:
-                source = _one([i for i in state.interactions if i.turn_id == source.admitted['scope_selection']])
-                if source not in scope_origins:
-                    scope_origins.append(source)
-            if not fields and source is not current:
-                fields = _argument_fields(sessions._application.registry, source, declarations=arguments)
-            # Validate each original declaration without rebinding siblings into
-            # one flat input map. The shared binder owns their distinct scopes.
-            for declaration in arguments:
-                _bind_arguments(sessions._application.registry, source.utterance, {},
-                    (declaration,), field_choices=fields)
-                structured = structured or isinstance(declaration, ExplicitArgument)
-                if declaration.argument == 'function_name':
-                    functions.append(_serialize(vars(declaration)))
-        from .structured_parameters import (bound_records, matches, effective_value,
-                                            parameter_projection, project_species_parameter)
-        registry = sessions._application.registry
-        from .pt_preparation import PT_TRAIN, TOOL
-        from agent.tools.analysis.cell_representation import PT_DECLARATIONS
-        rows = bound_records(admitted, state.interactions, registry, interaction=interaction,
-                             current_utterance=interaction.utterance)
-        projected, answers = parameter_projection(admitted, state.interactions, registry,
-                                                  interaction=interaction, rows=rows)
-        # Attribute literal settings only. A derived positive list is a scientific result.
-        if any(s.tool_name == PT_TRAIN for s in run.plan.steps):
-            projected = [r for r in projected if not (
-                r['tool'] == PT_TRAIN and r['argument'] in PT_DECLARATIONS
-                or r['tool'] == TOOL and not any(s.tool_name == TOOL and r.get('step_id') in (None, s.step_id)
-                                                  for s in run.plan.steps))]
-        consumers = _check_parameter_plan(registry, run.plan, admitted, state.interactions,
-                                          interaction=interaction, rows=projected, prepared=answers)
-        resolved = step.resolved_arguments
-        # The terminal worker invocation starts with the entry operation.
-        # Its own native parameters live in the explicitly identified successor.
-        successors = resolved.get('continuous_operations', ())
-        if successors and successors[-1].get('step_id') == step.step_id:
-            from agent.tools.analysis.native_matrix import HANDOFF_ARGUMENTS
-            resolved = {**{key: value for key, value in resolved.items() if key not in HANDOFF_ARGUMENTS},
-                        **successors[-1]}
-        prepared = {row['argument']: row['value']
-                    for row in answers
-                    if row['step_id'] == step.step_id and row['tool'] == step.tool_name
-                    and row['native_function'] == planned.arguments.get('function_name')}
-        names = {}
-        for row in rows + functions:
-            name = row['argument']
-            if (row['tool'] != step.tool_name or (step.step_id, name) not in consumers
-                    or step.step_id not in {candidate.step_id for candidate in matches(run.plan, row, registry, admitted)}):
-                continue
-            expected = row['value'] if name == 'function_name' else effective_value(row, rows, admitted['inputs'], registry)
-            declared = row['value']
-            if name in prepared:
-                if name != 'kwargs':
-                    # The scoped answer owns the final value, including removal.
-                    continue
-                declared = {k: v for k, v in declared.items() if k not in prepared[name]}
-            planned_value = planned.arguments.get(name)
-            resolved_value = resolved.get(name)
-            if step.tool_name == 'annotate_scATAC_cell_types' and name in ('species', 'tissue'):
-                # The shared plan check above qualifies the canonical projection.
-                # Keep the quoted value exact and require the plan and execution
-                # to agree on the selected annotation scope.
-                if _bytes(expected) != _bytes(declared) or _bytes(resolved_value) != _bytes(planned_value):
-                    raise ValueError('Declaration differs from exact accepted execution.')
-            elif name == 'kwargs':
-                for value in (expected, planned_value, resolved_value):
-                    if not isinstance(value, Mapping) or any(k not in value or _bytes(value[k]) != _bytes(v)
-                                                           for k, v in declared.items()):
-                        raise ValueError('Declaration differs from exact accepted execution.')
-            else:
-                projected = project_species_parameter(registry, step.tool_name, name, declared, planned_value)
-                if (_bytes(expected) != _bytes(declared) or _bytes(projected) != _bytes(planned_value)
-                        or _bytes(planned_value) != _bytes(resolved_value)):
-                    raise ValueError('Declaration differs from exact accepted execution.')
-            names[name] = 'explicit_user_instruction'
-        for name, expected in prepared.items():
-            for arguments in (planned.arguments, resolved):
-                value = arguments.get(name)
-                if name == 'kwargs' and isinstance(value, Mapping):
-                    value = {k: value[k] for k in expected if k in value}
-                if _bytes(value) != _bytes(expected):
-                    raise ValueError('Preparation answer differs from exact accepted execution.')
-            if expected is not None:
-                names[name] = 'explicit_user_instruction'
-        if prepared:
-            from .preparation_state import active_answers
-            structured = structured or any(
-                answer['step_id'] == step.step_id and answer['kind'] in ('scalar', 'resource')
-                and answer['provenance'] == 'exact_submission'
-                for answer, _ in active_answers(state.interactions, interaction.preparation))
-    except (ValueError, TypeError, KeyError) as exc:
-        raise _Unavailable('session_parameter_binding_mismatch') from exc
+    linked = [interaction]
+    # Check only the execution's recorded declarations. No later task mutation
+    # or historical answer can establish authority for this invocation.
+    for row in admitted.get('explicit_settings', admitted.get('arguments', ())):
+        if row.get('step_id') != step.step_id or row.get('tool') != step.tool_name or 'value' not in row:
+            continue
+        name, value = row['argument'], row.get('effective_value', row['value'])
+        def matches(arguments):
+            actual = arguments.get(name)
+            if name == 'kwargs' and isinstance(actual, Mapping):
+                return all(k in actual and _bytes(actual[k]) == _bytes(v) for k,v in value.items())
+            return name in arguments and _bytes(actual) == _bytes(value)
+        actual = step.resolved_arguments
+        if 'continuous_operations' in actual:
+            actual = _one([op for op in actual['continuous_operations'] if op['step_id'] == step.step_id])
+        if row.get('source'):
+            pins = admitted.get('file_inputs', {}).get(step.step_id, {})
+            if not any('source.' + pin['resource_id'] == row['source']
+                       and planned.arguments.get(key) == pin['source_path'] == actual.get(key)
+                       for key, items in pins.items() for pin in items):
+                raise _Unavailable('session_parameter_binding_mismatch')
+        if not matches(planned.arguments) or not matches(actual):
+            raise _Unavailable('session_parameter_binding_mismatch')
+        names[name] = 'explicit_user_instruction'
+        structured |= row.get('origin') == 'structured'
     if not names:
         return ()
     # Presentation/status completion does not change an admitted declaration.
     # Pin only the immutable received text, admitted binding and captured scope.
-    captured = linked + [i for i in scope_origins if i not in linked]
+    captured = linked
     records = {'interactions': [dict(turn_id=i.turn_id, utterance=i.utterance,
         base_revision_id=i.base_revision_id, base_generation=i.base_generation,
         admitted=_serialize(i.admitted), **({} if i.preparation is None else dict(preparation=_serialize(i.preparation))),
@@ -734,8 +630,9 @@ def completion_views(sessions, state, targets, current, historical_counts):
         traverse = key not in traversed and (target is None or run_id == current)
         if traverse:
             traversed.add(key)
-            for ref in dict.fromkeys(r for r in planned.arguments.values()
-                                    if isinstance(r, (StepOutputRef, PriorOutputRef))):
+            from agent.schemas.orchestration import argument_items
+            for ref in dict.fromkeys(r for _, _, r in argument_items(planned.arguments)
+                                     if isinstance(r, (StepOutputRef, PriorOutputRef))):
                 if isinstance(ref, PriorOutputRef):
                     pending.append((ref.binding.run_id, ref.binding.step_id,
                                     ref.binding.accepted_step_sha256, ref))

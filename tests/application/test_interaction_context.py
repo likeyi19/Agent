@@ -13,7 +13,7 @@ from test_dialogue_evidence import app, accepted, forbid_work
 from test_scientific_dialogue import Model, annotation, ask, question
 
 
-def cooutputs(app, monkeypatch, *, names=('zeta', 'alpha'), tool='inspect_scATAC', **kwargs):
+def cooutputs(app, monkeypatch, *, names=('zeta', 'alpha'), aliases=False, tool='inspect_scATAC', **kwargs):
     """Select two existing members of one fixture step through normal completion."""
     from agent.application import OutputSelection
     original = AnalysisSessions.start_turn
@@ -21,7 +21,7 @@ def cooutputs(app, monkeypatch, *, names=('zeta', 'alpha'), tool='inspect_scATAC
         step = outputs[0].step_id
         keys = ('n_cells', 'input_path') if tool == 'inspect_scATAC' else ('n_cells', 'n_branches')
         return original(self, session_id, turn_id, request,
-            tuple(OutputSelection(name, step, key) for name, key in zip(names, keys)), **options)
+            tuple(OutputSelection(name, step, key) for name, key in zip(names, keys[:1]*2 if aliases else keys)), **options)
     with monkeypatch.context() as patch:
         patch.setattr(AnalysisSessions, 'start_turn', select)
         return accepted(app, tool, **kwargs)
@@ -99,16 +99,16 @@ def test_partial_grouped_sources_remain_partial_without_readiness_claim(app):
 
 
 @pytest.mark.parametrize('names', [('zeta', 'alpha'), ('alpha', 'zeta')])
-def test_same_step_cooutputs_share_exact_group_with_order_independent_canonical(app, monkeypatch, names):
+def test_same_step_cooutputs_retain_distinct_object_references(app, monkeypatch, names):
     rid, _, _ = cooutputs(app, monkeypatch, names=names)
     app = forbid_work(app, monkeypatch)
     def decide(prompt):
         dialogue = prompt['dialogue']
-        group, = dialogue['result_groups']
-        outputs = {o['handle']: o for o in dialogue['outputs']}
-        assert len(group['outputs']) == 2
-        assert outputs[group['canonical_output']]['output_name'] == 'alpha'
-        assert dialogue['result_referents']['@current_result']['status'] == 'available'
+        products = {row['name']: row for row in dialogue['result_groups']}
+        assert set(products) == set(names)
+        assert len({row['handle'] for row in products.values()}) == 2
+        assert dialogue['result_referents']['@current_result']['status'] == 'ambiguous'
+        group = products['alpha']
         return question(group['handle'])
     result = ask(app, 'group', 'Explain this result.', Model(decide, ['n_cells']))
     assert result.status == 'answered'
@@ -118,7 +118,7 @@ def test_same_step_cooutputs_share_exact_group_with_order_independent_canonical(
 
 
 def test_group_alias_evidence_mismatch_fails_closed(app, monkeypatch):
-    cooutputs(app, monkeypatch)
+    cooutputs(app, monkeypatch, aliases=True)
     app = forbid_work(app, monkeypatch)
     original = AnalysisSessions.evidence
     def changed(self, session_id, revision_id, output_name, **kwargs):
@@ -189,7 +189,7 @@ def test_modern_canonical_alias_retains_focus_and_other_subject(app, monkeypatch
     values = dict(n_branches=2, branches_omitted=0, branch_summary=[
         dict(branch_id='3', n_cells=8, label='CD8 T', status='assigned'),
         dict(branch_id='7', n_cells=5, label='B cell', status='assigned')])
-    cooutputs(app, monkeypatch, tool='annotate_scATAC_cell_types', overrides=values)
+    cooutputs(app, monkeypatch, aliases=True, tool='annotate_scATAC_cell_types', overrides=values)
     app = forbid_work(app, monkeypatch)
     assert ask(app, 'legacy', 'Explain zeta for cluster 3.', Model(question('r0', '3'), ['label'])).status == 'answered'
     for turn, subject, expected in [('focus', '@focus', '3'), ('other', '@other', '7')]:
@@ -329,7 +329,9 @@ def test_active_analysis_focus_after_conversation_navigation_and_selection(app, 
     def read(turn, expected, *, selected=()):
         def decide(prompt):
             dialogue = prompt['dialogue']
-            choice, = dialogue['result_referents']['@active_analysis']['targets']
+            choices = dialogue['result_referents']['@active_analysis']['targets']
+            assert choices
+            choice = choices[0]
             group, = (g for g in dialogue['result_groups'] if g['handle'] == choice['group'])
             assert group['handle'] == choice['group'] and 'evidence_status' not in group
             if selected:
@@ -338,7 +340,7 @@ def test_active_analysis_focus_after_conversation_navigation_and_selection(app, 
                 return question(chosen)
             else:
                 assert not dialogue.get('selected_input_results')
-            return question('@active_analysis')
+            return question(group['handle'])
         out = ask(guarded, turn, 'Explain this result.', Model(decide, ['n_cells']),
                   submission={'selected_results': selected} if selected else None)
         assert out.status == 'answered', out
@@ -350,7 +352,7 @@ def test_active_analysis_focus_after_conversation_navigation_and_selection(app, 
     assert guarded.sessions.load('session').turns == original.turns
     second, _, _ = accepted(app, 'inspect_scATAC', name='next')
     read('read3', second)
-    output, = original.revisions[0].outputs
+    output = original.revisions[0].outputs[0]
     read('historical', first, selected=[dict(revision_id=first, output_name=output.name,
                                                accepted_step_sha256=output.accepted_step_sha256)])
     app.sessions.switch('session', 'return', first, expected_generation=2)
@@ -380,8 +382,10 @@ def test_active_analysis_does_not_substitute_for_damaged_evidence(app, monkeypat
     path.write_bytes(path.read_bytes() + b' ')
     guarded = forbid_work(app, monkeypatch)
     def unavailable(prompt):
-        assert prompt['dialogue']['result_referents']['@active_analysis']['status'] == 'available'
-    out, _ = role_answer(guarded, 'read', '@active_analysis', callback=unavailable)
+        ref = prompt['dialogue']['result_referents']['@active_analysis']
+        assert ref['status'] == 'ambiguous' and len(ref['targets']) > 1
+        return question(ref['targets'][0]['group'])
+    out = ask(guarded, 'read', 'Explain this output.', Model(unavailable, ['n_cells']))
     assert out.status in ('failed','unavailable')
     assert len(guarded.sessions.load('session').turns) == 1
 
@@ -395,7 +399,9 @@ def test_active_analysis_is_read_only_at_scientific_preparation(app, monkeypatch
 
     def decide(prompt):
         dialogue = prompt['dialogue']
-        target, = dialogue['result_referents']['@active_analysis']['targets']
+        targets = dialogue['result_referents']['@active_analysis']['targets']
+        assert len(targets) > 1
+        target = targets[0]
         group, = [g for g in dialogue['result_groups'] if g['handle'] == target['group']]
         assert target['group'] == group['handle'] and group['tool'] == 'map_query_data'
         assert not dialogue.get('selected_input_results')
@@ -404,11 +410,11 @@ def test_active_analysis_is_read_only_at_scientific_preparation(app, monkeypatch
     class ReachedPreparation(Exception):
         pass
 
-    def check_inputs(sessions, interaction, admitted):
+    def check_inputs(sessions, state, interaction, admitted, task, **kwargs):
         assert admitted['inputs'] == {}
         assert not admitted.get('input_results') and not admitted.get('references')
         raise ReachedPreparation
 
-    monkeypatch.setattr(turns, '_prepare_research', check_inputs)
+    monkeypatch.setattr(turns, '_research', check_inputs)
     with pytest.raises(ReachedPreparation):
         ask(guarded, 'new-objective', 'Inspect a new dataset.', Model(decide))

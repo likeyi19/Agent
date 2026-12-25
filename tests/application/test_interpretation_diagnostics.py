@@ -280,7 +280,7 @@ def test_planning_schema_rejection_is_localized_without_scientific_reservation(t
         def complete(self, *, prompt, response_schema):
             self.calls.append(json.loads(prompt))
             if 'turn_schema_version' in self.calls[-1]:
-                decision = execute([], target='train_pt_model', roles=[])
+                decision = execute([], target='train_pt_model')
                 return json.dumps(dict(turn_schema_version=1, language='zh-CN', decision=decision))
             assert 'semantic_prompt_version' in self.calls[-1]
             raise PlanningModelError(SECRET, code='PROVIDER_SCHEMA_INVALID')

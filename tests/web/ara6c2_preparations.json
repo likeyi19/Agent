@@ -1,0 +1,283 @@
+{
+  "947f187506f7629c81c81879a2cb2256455038e4ac770091d897fa0a8b945e3b.json": {
+    "format": "agent.analysis-session.v2",
+    "record": {
+      "active_revision_id": null,
+      "generation": 0,
+      "interactions": [
+        {
+          "admitted": {
+            "preparation_result": {
+              "blocked_checks": [],
+              "diagnostics": [],
+              "question_version": "1ff36a85ef5e1d1a3a03d4322fe63608cc447a7450635e12d5f5ab6318a433c2",
+              "requirements": [
+                {
+                  "argument": "tissue",
+                  "candidate_id": "",
+                  "choices": [],
+                  "dependencies": [],
+                  "kind": "resource",
+                  "member": null,
+                  "messages": [
+                    "Original scoped instruction."
+                  ],
+                  "native_function": null,
+                  "offers": [
+                    {
+                      "handle": "tissue:ALL",
+                      "label": "Original archived ALL caption",
+                      "value": "ALL"
+                    }
+                  ],
+                  "port": "tissue",
+                  "requirement_id": "6c2d7c2d1d7efca0bbdcc584dc97d91cb988a69cabed0195f6cef88dd742b33a",
+                  "source_dependencies": [],
+                  "source_steps": [],
+                  "step_id": "@task",
+                  "tool_name": "annotate_scATAC_cell_types"
+                }
+              ],
+              "status": "NEEDS_INPUT",
+              "version": 2
+            }
+          },
+          "base_generation": 0,
+          "base_revision_id": null,
+          "preparation": {
+            "answers": [],
+            "candidate_id": null,
+            "candidate_origin": null,
+            "previous": null,
+            "task": {
+              "base_generation": 0,
+              "base_revision_id": null,
+              "context": {},
+              "objective": "original",
+              "sources": {},
+              "submission_turn_id": "origin"
+            },
+            "task_id": "4c4977322677dc3923ca553b88690d349ce971214d0366c387ad38171b647a57",
+            "task_origin": "origin",
+            "version": 2
+          },
+          "presentation": {
+            "clarification": {
+              "choices": [
+                "operand"
+              ],
+              "reason": "missing_resources",
+              "value_required": true
+            },
+            "error": null,
+            "guidance": null,
+            "kind": "clarify",
+            "language": "zh",
+            "scientific": null,
+            "status": "clarification",
+            "text": "原文 A&B",
+            "version": 2
+          },
+          "snapshot": {
+            "bases": {},
+            "relations": {}
+          },
+          "status": "clarification",
+          "turn_id": "origin",
+          "utterance": "original"
+        }
+      ],
+      "schema_version": 2,
+      "session_id": "single",
+      "turns": []
+    },
+    "sha256": "1ad7c1c1993330ced316f1118d18847b87ca7e5bf6cd5515dcb1c8de65c94508"
+  },
+  "2e1cfa82b035c26cbbbdae632cea070514eb8b773f616aaeaf668e2f0be8f10d.json": {
+    "format": "agent.analysis-session.v2",
+    "record": {
+      "active_revision_id": null,
+      "generation": 0,
+      "interactions": [
+        {
+          "admitted": {
+            "preparation_result": {
+              "blocked_checks": [],
+              "diagnostics": [],
+              "question_version": "a43b2aef5df8aac60fd10f2d14f65845e3aac39154538139685cc65c89181fee",
+              "requirements": [
+                {
+                  "argument": "tissue",
+                  "candidate_id": "",
+                  "choices": [],
+                  "dependencies": [],
+                  "kind": "resource",
+                  "member": null,
+                  "messages": [
+                    "Original scoped instruction."
+                  ],
+                  "native_function": null,
+                  "offers": [
+                    {
+                      "handle": "tissue:ALL",
+                      "label": "Original archived ALL caption",
+                      "value": "ALL"
+                    }
+                  ],
+                  "port": "tissue",
+                  "requirement_id": "6c2d7c2d1d7efca0bbdcc584dc97d91cb988a69cabed0195f6cef88dd742b33a",
+                  "source_dependencies": [],
+                  "source_steps": [],
+                  "step_id": "@task",
+                  "tool_name": "annotate_scATAC_cell_types"
+                }
+              ],
+              "status": "NEEDS_INPUT",
+              "version": 2
+            }
+          },
+          "base_generation": 0,
+          "base_revision_id": null,
+          "preparation": {
+            "answers": [],
+            "candidate_id": null,
+            "candidate_origin": null,
+            "previous": null,
+            "task": {
+              "base_generation": 0,
+              "base_revision_id": null,
+              "context": {},
+              "objective": "original",
+              "sources": {},
+              "submission_turn_id": "origin"
+            },
+            "task_id": "5cf5076fda0063fd4fcc237e412449423a8f6f013ec30586d4c6ea73ceae6a68",
+            "task_origin": "origin",
+            "version": 2
+          },
+          "presentation": {
+            "clarification": {
+              "choices": [],
+              "reason": "missing_resources",
+              "value_required": true
+            },
+            "error": null,
+            "guidance": null,
+            "kind": "clarify",
+            "language": "en",
+            "scientific": null,
+            "status": "clarification",
+            "text": "",
+            "version": 2
+          },
+          "snapshot": {
+            "bases": {},
+            "relations": {}
+          },
+          "status": "clarification",
+          "turn_id": "origin",
+          "utterance": "original"
+        }
+      ],
+      "schema_version": 2,
+      "session_id": "empty",
+      "turns": []
+    },
+    "sha256": "25935015ab316c23d00e44633678fea41a1f850fe965edc1a9b19d710fb44332"
+  },
+  "ee0df97cece494b174c6844cfd00255723152d5555215073611b8ad673c4e749.json": {
+    "format": "agent.analysis-session.v2",
+    "record": {
+      "active_revision_id": null,
+      "generation": 0,
+      "interactions": [
+        {
+          "admitted": {
+            "preparation_result": {
+              "blocked_checks": [],
+              "diagnostics": [],
+              "question_version": "a492b19a9a55495e362384e2b0403b3f24844718c36ee4c3e99a759f9c35094b",
+              "requirements": [
+                {
+                  "argument": "tissue",
+                  "candidate_id": "",
+                  "choices": [],
+                  "dependencies": [],
+                  "kind": "resource",
+                  "member": null,
+                  "messages": [
+                    "Original scoped instruction."
+                  ],
+                  "native_function": null,
+                  "offers": [
+                    {
+                      "handle": "tissue:ALL",
+                      "label": "Original archived ALL caption",
+                      "value": "ALL"
+                    }
+                  ],
+                  "port": "tissue",
+                  "requirement_id": "6c2d7c2d1d7efca0bbdcc584dc97d91cb988a69cabed0195f6cef88dd742b33a",
+                  "source_dependencies": [],
+                  "source_steps": [],
+                  "step_id": "@task",
+                  "tool_name": "annotate_scATAC_cell_types"
+                }
+              ],
+              "status": "NEEDS_INPUT",
+              "version": 2
+            }
+          },
+          "base_generation": 0,
+          "base_revision_id": null,
+          "preparation": {
+            "answers": [],
+            "candidate_id": null,
+            "candidate_origin": null,
+            "previous": null,
+            "task": {
+              "base_generation": 0,
+              "base_revision_id": null,
+              "context": {},
+              "objective": "original",
+              "sources": {},
+              "submission_turn_id": "origin"
+            },
+            "task_id": "2397f0426bb7af75f08b6e99f5e7f588dcbf1315acd41b1fd9e6cb48375e417e",
+            "task_origin": "origin",
+            "version": 2
+          },
+          "presentation": {
+            "clarification": {
+              "choices": [
+                "a",
+                "b"
+              ],
+              "reason": "missing_resources",
+              "value_required": true
+            },
+            "error": null,
+            "guidance": null,
+            "kind": "clarify",
+            "language": "en",
+            "scientific": null,
+            "status": "clarification",
+            "text": "Historical scientific explanation.",
+            "version": 2
+          },
+          "snapshot": {
+            "bases": {},
+            "relations": {}
+          },
+          "status": "clarification",
+          "turn_id": "origin",
+          "utterance": "original"
+        }
+      ],
+      "schema_version": 2,
+      "session_id": "compound",
+      "turns": []
+    },
+    "sha256": "c0c89a9a8cba299fecf7d47efc03007d6cc92dbed30016a2236028aa79a3167d"
+  }
+}

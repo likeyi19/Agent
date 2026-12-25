@@ -77,7 +77,7 @@ def tool_spec():
     description = 'Test Gene Ontology enrichment for independent, named or accepted gene sets with GOATOOLS classic, using species-specific annotations and optional experimental backgrounds.'
     return ToolSpec(name=go.TOOL, function=go.enrich_gene_ontology, required_arguments=required, optional_arguments=options,
         scientific_contract=lambda _: ScientificContract(resolve_output=go_inputs.planned_output),
-        preparation_owner=go_inputs.prepare, application_inputs=frozenset(
+        preparation_owner=go_inputs.prepare, plot_parameters=go.PLOT_PARAMETERS, application_inputs=frozenset(
             ('ontology_resource', 'annotation_resources', 'mapping_resources', 'study_sha256', 'background_sha256',
              'gene_table_schema', *go.PLOT_SOURCE)),
         source_input_types={port: ('attachment',) for port in ('study', 'background_file')},

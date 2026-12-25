@@ -34,7 +34,8 @@ def tool_spec():
     return ToolSpec(additional_products={'cells': 'cells_path'},
         source_encodings={'dataset':('h5ad',)}, source_input_types={'dataset':('h5ad','external_fragments')}, scientific_delivery=delivery_spec(owner,'scientific_peaks',figures=(('distributions.png','peak_distributions'),)),
         name=owner.TOOL,function=owner.call_scATAC_peaks,required_arguments=required,optional_arguments=optional,
-        scientific_contract=owner.scientific_contract,
+        scientific_contract=owner.scientific_contract, result_parameters=owner.parameter_fields,
+        edit_arguments=owner.edit_arguments,
         preparation_owner=owner.prepare_operation, application_inputs=frozenset({'use_grch38_genome_size', 'genome_size_recommendation'}),
         result_contract=ResultContract('ScATACPeaksResult',owner.RESULT_FIELDS,planning_fields={k:_planning_result(
             'Exact experimental peak publication, native BED regions and ordered source cells. Empty calls contain no peaks.',bindable=True,artifact=A.SCATAC_PEAKS)

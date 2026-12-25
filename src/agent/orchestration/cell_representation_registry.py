@@ -473,6 +473,9 @@ def tool_specs():
         uploads = {*attachments, 'vocabulary', 'labels'}
         specs.append(ToolSpec(name=name,function=getattr(owner,name),required_arguments=required,optional_arguments=optional,
             preparation_owner=partial(owner.prepare_operation, tool=name),
+            result_parameters=owner.supervised_fields if name == owner.PT_TRAIN else None,
+            confirm_parameters=owner.training_parameters if training else None,
+            confirmed_default=owner.unchanged_training_default if training else None,
             application_inputs=frozenset((
                 *((*owner.PT_DECLARATIONS,'training_genes') if name == owner.PT_TRAIN else ()),
                 *(('target_genes','query_population','control_label') if name == owner.PT_PREDICT else ()),
@@ -735,7 +738,7 @@ def evaluation_spec():
                            scientific_parameter=True, conversational_json_object=True),
         incompatible_pairs=arg((dict,), 'Researcher-supplied incompatibility evidence for this hierarchical evaluation; maps exact prediction labels to exact reference labels.',
                                scientific_parameter=True, conversational_json_object=True),
-        label_stages=arg((str,list,tuple), 'Ordered exact observation fields for label correspondence. Use an unqualified field on the primary H5AD, reference.field on the selected reference H5AD, or source.N:field on a captured H5AD.',
+        label_stages=arg((str,list,tuple), 'Ordered exact observation fields for label correspondence. Use an unqualified field on the primary H5AD, reference.field on the selected reference H5AD, or the exact source handle followed by :field on a captured H5AD.',
                          scientific_parameter=True, conversational_exact_string=True),
         stage_sources=arg((Mapping,), 'Exact file identities for selected captured stages.'),
         umap_slot=arg((str,), 'Exact existing UMAP coordinate slot. Defaults to X_umap.',

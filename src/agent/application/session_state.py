@@ -80,11 +80,30 @@ class OutputLocator:
     step_id: str
     output_key: str
     accepted_step_sha256: str
+    object_id: str | None = None
+    source_port: str | None = None
+
+    @property
+    def identity(self):
+        if self.object_id:
+            return self.object_id
+        # Older results were identified per step, except individual collection members.
+        key = [self.run_id, self.step_id]
+        if self.output_key.startswith('dataset_') and self.output_key.endswith('_path'):
+            key.append(self.output_key)
+        return 'g' + digest(key)
 
     def __post_init__(self):
         for value in (self.name, self.run_id, self.step_id, self.output_key):
             text(value)
         sha(self.accepted_step_sha256)
+        if self.object_id is not None:
+            text(self.object_id)
+            if len(self.object_id) != 33 or self.object_id[0] != 'g' or any(
+                    c not in '0123456789abcdef' for c in self.object_id[1:]):
+                raise SessionError('Invalid published object identity.')
+        if self.source_port is not None:
+            text(self.source_port)
 
 
 @dataclass(frozen=True)
@@ -141,8 +160,8 @@ class SessionTurn:
                     or (self.status != 'activated' and self.revision_id is not None)):
                 raise SessionError('Invalid navigation-only turn.')
         else:
-            if self.request_sha256 is None or not self.selections:
-                raise SessionError('Scientific turn requires a request anchor and explicit selections.')
+            if self.request_sha256 is None or (self.status == 'started' and not self.selections):
+                raise SessionError('Scientific turn requires a request anchor and initial selections.')
             if self.status == 'clarification':
                 raise SessionError('Clarification cannot be associated with scientific execution.')
             if self.status == 'started':
@@ -187,12 +206,7 @@ class Interaction:
     failed_attempts: tuple = ()
 
     def restart_provider_attempt(self):
-        # Acquisition may have failed before a first candidate was bound.
-        # Archive that partial answer ledger and use it to complete acquisition.
         changes = dict(status='interpreting', admitted=None, prerequisite=None, presentation=None)
-        if self.preparation and (self.preparation['candidate_id'] is None or
-                self.preparation.get('amendment', {}).get('replan') and 'candidate' not in self.preparation):
-            changes['preparation'] = None
         return self.archive_failure(**changes)
 
     def archive_failure(self, **changes):
@@ -234,6 +248,17 @@ class Interaction:
         if self.submission is not None:
             frozen = freeze_json_mapping(self.submission, 'interaction.submission')
             object.__setattr__(self, 'submission', frozen)
+            files = (self.admitted or {}).get('file_inputs', {})
+            if files:
+                members = {m['resource_id']: m for m in (frozen.get('registered_input') or {}).get('members', ())}
+                for ports in files.values():
+                    for pins in ports.values():
+                        for pin in pins:
+                            member = members.get(pin['resource_id'])
+                            if member and (pin['record_sha256'] != member['record_sha256'] or
+                                    pin['source_path'] == member['source_path']
+                                    and pin['source_sha256'] != member['source_sha256']):
+                                raise SessionError('Submitted file differs from its execution record.')
         if self.prerequisite is not None:
             frozen = freeze_json_mapping(self.prerequisite, 'interaction.prerequisite')
             parameters = (set(frozen) - {'native_failure','preparation_question'} == {'origin_turn_id', 'field', 'resource_context_sha256',
@@ -248,12 +273,6 @@ class Interaction:
             sha(frozen['resource_context_sha256'])
             text(frozen['binding_turn_id'])
             text(frozen['tool'])
-            if roles:
-                from .turn_decisions import _role_requirements
-                try:
-                    _role_requirements(_serialize(frozen['required_roles']))
-                except (ValueError, TypeError) as exc:
-                    raise SessionError('Invalid missing scientific roles.') from exc
             if parameters:
                 if 'preparation_question' in frozen and 'native_failure' not in frozen:
                     raise SessionError('A post-native canonical question requires its failed-Run anchor.')
@@ -316,6 +335,14 @@ class AnalysisSession:
     turns: tuple[SessionTurn, ...] = ()
     interactions: tuple[Interaction, ...] = ()
 
+    objects: object = None
+    tasks: object = None
+    active_task_id: str | None = None
+
+    @property
+    def current_task(self):
+        return self.tasks.get(self.active_task_id)
+
     @property
     def results(self):
         """Runs with independently verified products, in reservation order."""
@@ -331,6 +358,21 @@ class AnalysisSession:
         if type(self.schema_version) is not int or self.schema_version != 2:
             raise SessionError('Unsupported session schema.')
         natural(self.generation)
+        object.__setattr__(self, 'objects', freeze_json_mapping(self.objects or {}, 'scientific object facts'))
+        object.__setattr__(self, 'tasks', freeze_json_mapping(self.tasks or {}, 'scientific tasks'))
+        if self.active_task_id is not None and self.current_task is None:
+            raise SessionError('Unknown current task.')
+        for key, task in self.tasks.items():
+            if key != task['task_id']:
+                raise SessionError('Invalid task identity.')
+            natural(task['version'])
+            ids = [op['step_id'] for op in task['operations']]
+            if len(ids) != len(set(ids)):
+                raise SessionError('Duplicate operation identity.')
+            from .scientific_task import dependencies
+            for op in task['operations']:
+                if not op.get('status') or (not dependencies(op).issubset(ids) and op.get('status') != 'failed'):
+                    raise SessionError('Invalid task operation or dependency.')
         _unique(self.turns, SessionTurn, 'turn_id')
         _unique(self.interactions, Interaction, 'turn_id')
         requests = [t.request_id for t in self.turns if t.request_id is not None]
@@ -340,7 +382,15 @@ class AnalysisSession:
         producers = {turn.run_id: turn.outputs for turn in results.values()}
         if self.active_revision_id is not None and self.active_revision_id not in results:
             raise SessionError('Unknown conversation reference.')
+        origins, identities = {}, {}
         for turn in self.turns:
+            for locator in turn.outputs:
+                if locator.object_id is None:
+                    continue
+                origin = (locator.run_id, locator.step_id, locator.output_key)
+                if (origins.setdefault(locator.object_id, origin) != origin or
+                        identities.setdefault(origin, locator.object_id) != locator.object_id):
+                    raise SessionError('Conflicting published object identities.')
             if turn.base_generation > self.generation or (
                     turn.base_revision_id is not None and turn.base_revision_id not in results):
                 raise SessionError('Unknown submission context.')
@@ -377,10 +427,6 @@ class AnalysisSession:
             if 'dialogue' in captured:
                 from .scientific_dialogue import validate_capture
                 validate_capture(self, interaction, self.interactions[:interaction_index])
-            from .preparation_state import validate_record
-            validate_record(self.session_id, interaction, self.interactions[:interaction_index])
-            from .dialogue_execution import validate_prerequisite
-            validate_prerequisite(interaction, self.interactions[:interaction_index])
             failure = (interaction.prerequisite or {}).get('native_failure')
             if failure is not None:
                 origin_id = interaction.prerequisite['origin_turn_id']
@@ -400,12 +446,17 @@ class AnalysisSession:
         value = {f.name: tuple(asdict(v) for v in getattr(self, f.name))
                  if f.name == 'turns' else getattr(self, f.name)
                  for f in fields(self) if f.name != 'interactions'}
+        value['objects'] = _serialize(self.objects)
+        value['tasks'] = _serialize(self.tasks)
         if self.interactions:
             value['interactions'] = tuple({f.name: _serialize(getattr(i, f.name)) for f in fields(i)
                 if (f.name != 'failed_attempts' or i.failed_attempts)
                 and (f.name not in {'guidance_candidates', 'submission', 'presentation', 'prerequisite', 'preparation', 'language', 'language_source', 'cluster_review'}
                      or getattr(i, f.name) is not None)} for i in self.interactions)
         for turn in value['turns']:
+            for locator in turn['outputs']:
+                if locator['object_id'] is None:
+                    del locator['object_id'], locator['source_port']
             for selection in turn['selections']:
                 if selection['use'] is None:
                     del selection['use']
@@ -420,12 +471,19 @@ class AnalysisSession:
     @classmethod
     def from_dict(cls, value):
         def decode(model, data, children=None):
+            if model is OutputLocator and type(data) is dict:
+                data = dict(data)
+                data.setdefault('object_id', None)
+                data.setdefault('source_port', None)
             if model is OutputSelection and type(data) is dict:
                 data = dict(data)
                 data.setdefault('use', None)
             if model is cls and type(data) is dict:
                 data = dict(data)
                 data.setdefault('interactions', [])
+                data.setdefault('objects', {})
+                data.setdefault('tasks', {})
+                data.setdefault('active_task_id', None)
             if model is Interaction and type(data) is dict:
                 data = dict(data)
                 data.setdefault('failed_attempts', [])

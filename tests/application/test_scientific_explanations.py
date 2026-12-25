@@ -5,7 +5,7 @@ import pytest
 
 from agent.application import scientific_dialogue as sd
 from test_dialogue_evidence import app, accepted, forbid_work
-from test_scientific_dialogue import question, ask
+from test_scientific_dialogue import question, ask, choose_result
 
 
 def paragraph(text, citations=(), comparisons=(), kind='finding'):
@@ -22,7 +22,7 @@ class Model:
         p = json.loads(prompt)
         self.calls.append(p)
         if 'turn_schema_version' in p:
-            return json.dumps(dict(turn_schema_version=1, decision=self.choice))
+            return json.dumps(dict(turn_schema_version=1, decision=choose_result(self.choice,p)))
         if self.callback:
             self.callback()
         return json.dumps(self.author(p['evidence']))

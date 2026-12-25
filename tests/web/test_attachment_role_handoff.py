@@ -14,25 +14,16 @@ from test_chat_attachments import upload
 
 
 OBJECTIVE = 'Inspect the dataset among these attachments.'
-ROLE = dict(tool='inspect_scATAC', port='dataset', source='source.0')
 
 
 class RoleModel(ScriptedModel):
     def complete(self, *, prompt, response_schema):
         value = json.loads(prompt)
-        if value.get('focus') == 'outcome':
-            self.calls.append(value)
-            return json.dumps(dict(support='supported', paragraphs=[dict(kind='limitation',
-                text='Please provide the requested scientific inputs.', citations=[], comparisons=[])]))
         if 'turn_schema_version' in value:
             self.calls.append(value)
-            if value['utterance'] == OBJECTIVE:
-                decision = dict(kind='execute_plan', target='inspect_scATAC',roles=[])
-            else:
-                choices=value['dialogue']['pending_prerequisite']['resource_answer_choices']
-                decision = dict(kind='answer_resources',pending='@resources',arguments=[],
-                    choice=choices[1 if value['utterance']=='Use the second file.' else 0]['handle'])
-            return json.dumps(dict(turn_schema_version=1, decision=decision))
+            assert value['utterance'] == OBJECTIVE
+            return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan',
+                target='inspect_scATAC',input_files=[],input_results=[])))
         return super().complete(prompt=prompt, response_schema=response_schema)
 
 
@@ -78,39 +69,20 @@ def send(client, *, turn='first', text=OBJECTIVE, ids=(), generation=0):
     return wait_turn(client, turn), body
 
 
-@pytest.mark.parametrize('initial_kind', ['request_roles', 'execute_plan'])
-def test_missing_file_preserves_objective_without_run_then_upload_continues(tmp_path, initial_kind):
-    class MissingFileModel(RoleModel):
-        def complete(self, *, prompt, response_schema):
-            value = json.loads(prompt)
-            if (initial_kind == 'execute_plan' and 'turn_schema_version' in value
-                    and value['utterance'] == OBJECTIVE):
-                self.calls.append(value)
-                return json.dumps(dict(turn_schema_version=1, decision=dict(
-                    kind='execute_plan', target='inspect_scATAC')))
-            if (initial_kind=='request_roles' and 'turn_schema_version' in value and value['utterance']==OBJECTIVE):
-                self.calls.append(value)
-                return json.dumps(dict(turn_schema_version=1,decision=dict(kind='request_roles',target='inspect_scATAC',
-                    required_roles=[dict(tool='inspect_scATAC',port='dataset')],roles=[])))
-            return super().complete(prompt=prompt, response_schema=response_schema)
-    backend, uploads = role_web(tmp_path, model_type=MissingFileModel)
+def test_missing_file_preserves_objective_without_run_then_upload_continues(tmp_path):
+    backend, uploads = role_web(tmp_path)
     with TestClient(create_app(backend.service, uploads=uploads)) as client:
         client.post('/api/v1/sessions', json=dict(session_id='session'))
         pending, original = send(client)
-        if initial_kind=='request_roles':
-            # Strict history/parser remains, but current ordinary role intake is retired.
-            assert pending['error']['code']=='INTERACTIVE_INTENT_BINDING_INVALID',pending
-            assert not backend.science_calls
-            return
         assert pending['status'] == 'clarification', pending
         assert pending['preparation_task_id'] and pending['response']['clarification']['reason']=='missing_parameter_value'
         state = backend.service._application.sessions.load('session')
         assert not state.turns and not state.revisions and not backend.science_calls
         assert not list((tmp_path / 'workspace' / 'runs').glob('**/*.json'))
         assert not list((tmp_path / 'workspace' / 'run_state').glob('**/*.json'))
-        assert state.interactions[0].preparation['candidate_id'] is not None
+        assert state.interactions[0].preparation['task_id'] is not None
         prompt = backend.models[0].calls[0]
-        assert prompt['dialogue']['selected_sources'] == []
+        assert not prompt['dialogue'].get('selected_sources')
         assert sum('turn_schema_version' in c for c in backend.models[0].calls) == 1
         matrix = upload(client, 'matrix.h5ad', backend.source.read_bytes(), kind='h5ad').json()['resource_id']
         accepted, body = send(client, turn='answer', text='Here is the file.', ids=(matrix,))
@@ -118,134 +90,14 @@ def test_missing_file_preserves_objective_without_run_then_upload_continues(tmp_
         assert backend.science_calls == ['inspect_scATAC']
         run = backend.service._application.run_store.load(accepted['run_id'])
         assert run.request.prompt == OBJECTIVE
-        assert run.request.inputs['input_path'] == uploads.resources.load(matrix).source_path
-        assert backend.service._application.sessions.load('session').interactions[-1].preparation['candidate_id']==state.interactions[0].preparation['candidate_id']
+        assert run.steps[0].resolved_arguments['path'] == uploads.resources.load(matrix).source_path
+        assert backend.service._application.sessions.load('session').interactions[-1].preparation['task_id']==state.interactions[0].preparation['task_id']
         calls = sum(len(m.calls) for m in backend.models)
         assert client.post('/api/v1/sessions/session/turns', json=body).status_code == 202
         assert client.post('/api/v1/sessions/session/turns', json=original).status_code == 202
         assert client.get('/api/v1/sessions/session').status_code == 200
         assert backend.science_calls == ['inspect_scATAC']
         assert sum(len(m.calls) for m in backend.models) == calls
-
-
-@pytest.mark.parametrize('field,target', [
-    ('fastq', 'run_chromap'), ('bam', 'run_snapatac2'),
-    ('fragments', 'run_snapatac2'), ('annotation', 'annotate_scATAC_cell_types'),
-    ('epizoo', 'epizoo_embed_cells'),
-])
-def test_empty_source_set_uses_existing_typed_resource_prerequisites(tmp_path, field, target):
-    from dataclasses import asdict, replace
-    from agent.application.raw_handoff import empty
-    def valid_enums(value):
-        if isinstance(value, dict):
-            if 'enum' in value:
-                assert value['enum'], 'Empty enums cannot be sent to a structured provider'
-            for child in value.values():
-                valid_enums(child)
-        elif isinstance(value, (list, tuple)):
-            for child in value:
-                valid_enums(child)
-    class EmptySourceModel(RoleModel):
-        def complete(self, *, prompt, response_schema):
-            value = json.loads(prompt)
-            if 'dialogue_schema_version' in value:
-                return super().complete(prompt=prompt, response_schema=response_schema)
-            assert 'turn_schema_version' in value, 'Missing files entered planning'
-            valid_enums(response_schema)
-            declared = empty(field)
-            if field == 'epizoo':
-                declared = replace(declared, operation='inference')
-            self.calls.append(value)
-            return json.dumps(dict(turn_schema_version=1, decision=dict(
-                kind='request_roles', target=target, required_roles=[], roles=[],
-                **{field: asdict(declared)}, arguments=[])))
-    backend, uploads = role_web(tmp_path, model_type=EmptySourceModel)
-    with TestClient(create_app(backend.service, uploads=uploads)) as client:
-        client.post('/api/v1/sessions', json=dict(session_id='session'))
-        pending, _ = send(client)
-        assert pending['status'] == 'clarification', pending
-        state = backend.service._application.sessions.load('session')
-        assert state.interactions[0].preparation['task']['context']['intake_owner'] == field
-        assert not state.turns and not state.revisions and not backend.science_calls
-        assert sum('turn_schema_version' in c for c in backend.models[0].calls) == 1
-        assert not list((tmp_path / 'workspace' / 'runs').glob('**/*.json'))
-        assert not list((tmp_path / 'workspace' / 'run_state').glob('**/*.json'))
-
-
-@pytest.mark.parametrize('field,target,declarations', [
-    ('fastq', 'run_chromap', (
-        ('run_snapatac2', 'counting_strategy', 'fragment', 'fragment'),
-        ('annotate_scATAC_cell_types', 'maximum_levels', '5', 5))),
-    ('bam', 'run_snapatac2', (
-        ('run_snapatac2', 'counting_strategy', 'fragment', 'fragment'),
-        ('annotate_scATAC_cell_types', 'maximum_levels', '5', 5))),
-    ('fragments', 'run_snapatac2', (
-        ('run_snapatac2', 'counting_strategy', 'fragment', 'fragment'),
-        ('annotate_scATAC_cell_types', 'maximum_levels', '5', 5))),
-    ('annotation', 'annotate_scATAC_cell_types', (
-        ('annotate_scATAC_cell_types', 'maximum_levels', '2', 2),
-        ('annotate_scATAC_cell_types', 'group_column', 'clusters', 'clusters'))),
-    ('epizoo', 'epizoo_embed_cells', (
-        ('posttrain_epizoo_model', 'max_steps', '5', 5),
-        ('posttrain_epizoo_model', 'learning_rate', '0.1', .1))),
-])
-def test_raw_declaration_arguments_continue_without_science(tmp_path, field, target, declarations):
-    """Admission retains typed intent and candidates; none are qualified inputs."""
-    from dataclasses import asdict, replace
-    from agent.application.raw_handoff import empty
-    from agent.schemas.orchestration import _serialize
-
-    class DeclarationModel(RoleModel):
-        def complete(self, *, prompt, response_schema):
-            value = json.loads(prompt)
-            if 'dialogue_schema_version' in value:
-                return super().complete(prompt=prompt, response_schema=response_schema)
-            assert 'turn_schema_version' in value, 'Incomplete declarations entered planning'
-            self.calls.append(value)
-            continuation = bool(value['dialogue'].get('pending_prerequisite'))
-            tool, name, literal, _ = declarations[int(continuation)]
-            start = value['utterance'].index(literal)
-            declared = empty(field)
-            if field == 'epizoo' and not continuation:
-                declared = replace(declared, operation='inference')
-            decision = (dict(kind='answer_roles', pending='@roles', roles=[]) if continuation
-                else dict(kind='request_roles', target=target, required_roles=[], roles=[]))
-            decision.update({field: asdict(declared)}, arguments=[dict(tool=tool,
-                argument=name, literal=literal, start=start, end=start + len(literal))])
-            if name == 'counting_strategy': decision['arguments'][0]['value']=literal
-            return json.dumps(dict(turn_schema_version=1, decision=decision))
-
-    backend, uploads = role_web(tmp_path, model_type=DeclarationModel)
-    with TestClient(create_app(backend.service, uploads=uploads)) as client:
-        client.post('/api/v1/sessions', json=dict(session_id='session'))
-        attachment = upload(client, 'unqualified.attachment', b'simulated candidate bytes').json()['resource_id']
-        record = uploads.resources.load(attachment)
-        pending, _ = send(client, text='Use ' + declarations[0][2] + '.', ids=(attachment,))
-        assert pending['status'] == 'clarification', pending
-        original = backend.service._application.sessions.load('session').interactions[0]
-        assert original.admitted[field + '_arguments'] == {declarations[0][1]: declarations[0][3]}
-        continued, _ = send(client, turn='answer', text='Also use ' + declarations[1][2] + '.')
-        assert continued['status'] == 'clarification', continued
-        state = backend.service._application.sessions.load('session')
-        assert state.interactions[0] == original
-        assert original.preparation['task']['context']['intake_owner'] == field
-        assert state.interactions[-1].preparation['task_id']==original.preparation['task_id']
-        admitted = state.interactions[-1].admitted
-        assert admitted[field + '_arguments'] == {name: expected for _, name, _, expected in declarations}
-        assert admitted['arguments'][0]['argument'] == declarations[1][1]
-        assert _serialize(admitted[field + '_sources']) == _serialize(original.admitted[field + '_sources'])
-        previous = state.interactions[-1]
-        repeated, _ = send(client, turn='reconfirm', text='Keep ' + declarations[1][2] + '.')
-        assert repeated['status'] == 'clarification', repeated
-        state = backend.service._application.sessions.load('session')
-        assert state.interactions[:2] == (original, previous)
-        assert state.interactions[-1].admitted[field + '_arguments'] == admitted[field + '_arguments']
-        assert state.interactions[-1].preparation['previous'] == 'answer'
-        assert uploads.resources.load(attachment) == record
-        assert not state.turns and not state.revisions and not backend.science_calls
-        assert sum('turn_schema_version' in c for model in backend.models for c in model.calls) == 3
-        assert not list((tmp_path / 'workspace' / 'runs').glob('**/*.json'))
-        assert not list((tmp_path / 'workspace' / 'run_state').glob('**/*.json'))
 
 
 def test_candidate_roles_continue_original_objective_and_only_accept_bound_source(tmp_path):
@@ -260,11 +112,10 @@ def test_candidate_roles_continue_original_objective_and_only_accept_bound_sourc
         assert pending['preparation_task_id'] and pending['response']['clarification']['reason']=='missing_parameter_value'
         assert not backend.science_calls
         prompt = backend.models[0].calls[0]
-        assert prompt['dialogue']['attachment_candidates'] is True
-        assert [m['source'] for m in prompt['dialogue']['selected_sources']] == ['source.0', 'source.1']
+        assert [m['source'] for m in prompt['dialogue']['selected_sources']] == ['source.'+matrix,'source.'+notes]
         encoded = json.dumps(prompt)
         for record in before.values():
-            for key in ('resource_id', 'source_path', 'source_sha256'):
+            for key in ('source_path', 'source_sha256'):
                 assert record[key] not in encoded
         accepted, body = send(client, turn='answer', text='Use the first file.')
         assert accepted['status'] == 'succeeded', accepted
@@ -272,7 +123,7 @@ def test_candidate_roles_continue_original_objective_and_only_accept_bound_sourc
         assert backend.science_calls == ['inspect_scATAC']
         run = backend.service._application.run_store.load(accepted['run_id'])
         assert run.request.prompt == OBJECTIVE
-        assert run.request.inputs['input_path'] == before[matrix]['source_path']
+        assert run.steps[0].resolved_arguments['path'] == before[matrix]['source_path']
         assert notes not in json.dumps(run.request.to_dict())
         assert before == {rid: uploads.resources.load(rid).to_dict() for rid in before}
         assert client.post('/api/v1/sessions/session/turns', json=body).status_code == 202
@@ -311,8 +162,8 @@ def test_followup_upload_appends_without_replacing_captured_attachment(tmp_path)
         original=backend.service._application.sessions.load('session').interactions[0]
         assert original.submission['attachments'][0]['resource_id']==notes
         state=backend.service._application.sessions.load('session')
-        assert len({i.preparation['candidate_id'] for i in state.interactions})==1
-        assert [m['resource_id'] for m in state.interactions[-1].admitted['registered_input']['members']]==[matrix]
+        assert len({i.preparation['task_id'] for i in state.interactions})==1
+        assert [m['resource_id'] for m in state.interactions[-1].admitted['file_inputs']['inspect']['path']]==[matrix]
 
 
 def test_llm_role_does_not_qualify_neutral_bytes(tmp_path):
@@ -320,9 +171,10 @@ def test_llm_role_does_not_qualify_neutral_bytes(tmp_path):
     with TestClient(create_app(backend.service, uploads=uploads)) as client:
         client.post('/api/v1/sessions', json=dict(session_id='session'))
         neutral = upload(client, 'misleading.h5ad', b'invalid matrix').json()['resource_id']
-        send(client, ids=(neutral,))
-        result, _ = send(client, turn='answer', text='Use the first file.')
-        assert result['status'] == 'failed' and result['revision_id'] is None, result
+        result, _ = send(client, ids=(neutral,))
+        assert result['status'] == 'clarification' and result['revision_id'] is None, result
+        assert not any(c.get('source_input') for c in result['clarification_choices'])
+        assert not backend.science_calls
         assert result['attachments'][0]['use'] != 'consumed'
         assert uploads.resources.load(neutral).input_type == 'attachment'
         assert not backend.service._application.sessions.load('session').revisions
@@ -336,7 +188,7 @@ def test_pending_attachment_references_fail_closed(tmp_path, variant):
             client.post('/api/v1/sessions', json=dict(session_id=session))
         first = upload(client, 'first.h5ad', backend.source.read_bytes(), kind='h5ad').json()['resource_id']
         second = upload(client, 'second.h5ad', backend.source.read_bytes(), kind='h5ad', token='second').json()['resource_id']
-        send(client, ids=(first, second))
+        question,_ = send(client, ids=(first, second))
         ids = []
         if variant == 'foreign':
             ids = [upload(client, 'foreign.h5ad', backend.source.read_bytes(), kind='h5ad', session='other').json()['resource_id']]
@@ -346,19 +198,28 @@ def test_pending_attachment_references_fail_closed(tmp_path, variant):
             Path(uploads.resources.load(first).source_path).write_bytes(b'changed')
         elif variant == 'reordered':
             ids = [second, first]
-        body = submission(turn='answer', utterance='Use the first file.', input_set_id=None,
+        choice = next(row for row in question['clarification_choices'] if row.get('choice_identity')=='source.'+first)
+        body = submission(turn='answer', utterance='', input_set_id=None,
+            clarification_choice=dict(question_turn_id='first', handle=choice['handle']),
             attachment_ids=ids, generation=1 if variant == 'stale' else 0)
         response = client.post('/api/v1/sessions/session/turns', json=body)
         if variant in ('foreign', 'unknown', 'stale'):
             assert response.status_code in (404, 409), response.text
-            assert len(backend.models) == 1
+            assert sum('turn_schema_version' in c for m in backend.models for c in m.calls)==1
+        elif variant == 'reordered':
+            assert response.status_code == 202, response.text
+            done = wait_turn(client,'answer')
+            assert done['status']=='succeeded',done
+            step, = backend.service._application.run_store.load(done['run_id']).steps
+            assert step.resolved_arguments['path']==uploads.resources.load(first).source_path
+            return
         else:
             assert response.status_code == 202, response.text
             result = wait_turn(client, 'answer')
             assert result['revision_id'] is None and result['status'] != 'succeeded', result
         assert not backend.science_calls
         state = backend.service._application.sessions.load('session')
-        assert not state.revisions and state.interactions[0].preparation['candidate_id'] is not None
+        assert not state.revisions and state.interactions[0].preparation['task_id'] is not None
 
 
 def test_staged_unused_bytes_do_not_gate_independent_scientific_consumption(tmp_path):

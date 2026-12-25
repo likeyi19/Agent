@@ -194,10 +194,12 @@ def test_unmatched_pipeline_keeps_umap_and_defers_grouping_consumers(tmp_path, m
             analysis_path=StepOutputRef('umap', 'matrix_path'), reference_h5ad_path=str(source),
             label_key='reference', cluster_key='leiden', output_dir=f'{output}/evaluation'), depends_on=('umap',)),
     ))
+    from agent.application.scientific_task import bound_operation
     state = sessions.run('target', 'pipeline', request, (
         OutputSelection('layout', 'umap', 'matrix_path'),
         OutputSelection('evaluation', 'evaluation', 'report_path'),
-    ), expected_generation=0, prepared_plan=plan)
+    ), expected_generation=0, operations=[bound_operation(s.step_id, s.tool_name, s.arguments,
+        sessions._application.registry, s.depends_on) for s in plan.steps])
     revision = state.revisions[-1]
     run = app._application.run_store.load(revision.run_id)
     assert tuple(s.status.value for s in run.steps) == ('SUCCEEDED', 'SUCCEEDED', 'SUCCEEDED', 'SKIPPED')

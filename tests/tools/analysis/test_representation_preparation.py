@@ -19,7 +19,7 @@ def test_model_domain_leaves_unknown_input_organism_unresolved(tmp_path, monkeyp
     from agent.orchestration.scientific_inputs import OperationPreparationContext
 
     registry = build_default_tool_registry()
-    context = OperationPreparationContext(registry.get(owner.EMBED), 'embed', registry, {}, {}, {}, [], None, None, None)
+    context = OperationPreparationContext(registry.get(owner.EMBED), 'embed', registry, {}, {}, {}, [], None, None)
     entries = [dict(kind='representation_model', id=method + species,
                     resource=dict(method=method, species=species, assembly=assembly))
                for method, species, assembly in [('epiagent', 'human', 'hg38'),
@@ -41,7 +41,7 @@ def test_model_domain_leaves_unknown_input_organism_unresolved(tmp_path, monkeyp
     assert question_mode(dict(row, choices=())) == 'provide'
     qualified = OperationPreparationContext(registry.get(owner.EMBED), 'embed', registry, {},
                                             {'source_coordinates': {'species': 'human', 'assembly': 'hg38'}},
-                                            {}, [], None, None, None)
+                                            {}, [], None, None)
     prepared = owner.prepare_operation(dict(args, matrix_semantics='fragment_counts'), qualified)
     assert prepared['species'] == 'human' and prepared['assembly'] == 'hg38'
 
@@ -59,7 +59,7 @@ def test_representation_uses_source_assembly_independently_of_species(tmp_path, 
                  resource=dict(method=method, species=species, assembly=assembly))
     monkeypatch.setattr(owner, 'library', lambda: SimpleNamespace(entries=lambda: [entry], check=lambda e: e['resource']))
     registry = build_default_tool_registry()
-    context = OperationPreparationContext(registry.get(owner.TRAIN), 'train', registry, {}, {}, {}, [], None, None, None)
+    context = OperationPreparationContext(registry.get(owner.TRAIN), 'train', registry, {}, {}, {}, [], None, None)
     path = tmp_path / 'cells.h5ad'
     data = ad.AnnData(np.eye(3))
     data.uns['assembly'] = assembly

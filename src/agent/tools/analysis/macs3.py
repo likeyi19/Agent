@@ -423,3 +423,13 @@ def scientific_contract(arguments):
                               parameters={'required_ports': () if captured_recommendation(arguments) in RECOMMENDATIONS
                                           else ('effective_genome_size',)},
                               effects={'peak_population':'selected_fragment_dataset'})
+
+
+def parameter_fields(item, arguments, context):
+    for field in item['parameters']:
+        if field['argument'] == 'genome_size_basis':
+            field['editable'] = 'effective_genome_size' in arguments
+
+
+def edit_arguments(args, edits, recorded, previous, upstream_changed):
+    revise_size_settings(args, set(edits))

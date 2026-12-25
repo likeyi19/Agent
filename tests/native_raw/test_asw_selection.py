@@ -139,8 +139,10 @@ def run_count_fallback(root, function, *, check_edit=False):
     _, paths = owner._prepare_request(request)
     plan = AgentPlan('upstream', request.request_id, request.prompt, (PlanStep('upstream', 'run_episcanpy',
         dict(input_path=str(source), output_dir=str(paths.scientific/'upstream'), function_name='pp.log1p')),))
+    from agent.application.scientific_task import bound_operation
     before = owner.sessions.run('asw', 'upstream', request, (OutputSelection('input', 'upstream', 'matrix_path'),),
-        expected_generation=0, prepared_plan=plan)
+        expected_generation=0, operations=[bound_operation(s.step_id, s.tool_name, s.arguments,
+        owner.sessions._application.registry, s.depends_on) for s in plan.steps])
     assert before.turn('upstream').status == 'activated'
     upstream_run = owner.run_store.load(before.revisions[0].run_id).to_dict()
     upstream_files = {p: p.read_bytes() for p in paths.scientific.rglob('*') if p.is_file()}

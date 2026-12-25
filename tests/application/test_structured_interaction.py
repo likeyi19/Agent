@@ -27,6 +27,7 @@ class Model:
     def __init__(self, *, repeated=False, missing=(), declaration=None, context=None):
         self.context = context
         self.calls = []
+        self.files = []
         self.interpret = True
         self.repeated, self.missing, self.declaration = repeated, missing, declaration
 
@@ -35,20 +36,30 @@ class Model:
         self.calls.append(value)
         if 'turn_schema_version' in value:
             assert self.interpret, 'Unexpected Interpreter call on typed continuation'
-            decision = dict(kind='execute_plan', target='run_scanpy', missing_parameters=list(self.missing))
+            self.files = value['dialogue'].get('current_turn_sources', [])
+            decision = dict(kind='execute_plan', target='run_scanpy', candidates=['run_scanpy'],
+                            input_files=self.files, input_results=[])
             if self.context:
                 decision['context'] = self.context
-            if self.declaration:
-                decision['arguments'] = [self.declaration]
             return json.dumps(dict(turn_schema_version=1, decision=decision))
         assert 'clarification' not in value, 'Unexpected clarification rewrite'
         fn = lambda name: dict(target='function_name', source=dict(kind='registered_choice', choice=name))
         steps = [dict(step_id='scale', tool='run_scanpy', sources=[fn('pp.scale'),
             dict(target='dataset', source=dict(kind='input', input='input_path'))], control_dependencies=[])]
-        if dict(input='input_path') not in value['catalog']['tools']['run_scanpy']['inputs']['dataset'].get('supplied', ()):
+        if self.files:
+            steps[0]['sources'][1]['source']['input'] = self.files[0]
+        elif dict(input='input_path') not in value['catalog']['tools']['run_scanpy']['inputs']['dataset'].get('supplied', ()):
             steps[0]['sources']=[s for s in steps[0]['sources'] if s['target']!='dataset']
         steps.append(dict(step_id='again', tool='run_scanpy', sources=[fn('pp.scale' if self.repeated else 'pp.log1p'),
             dict(target='dataset', source=dict(kind='step_port', step='scale', source_port='dataset'))], control_dependencies=[]))
+        if self.declaration:
+            steps[0]['sources'].append(dict(target='kwargs',source=dict(kind='json', json=json.dumps(
+                {m['name']:json.loads(m['literal']) for m in self.declaration['members']}))))
+        for row in self.missing:
+            target = row['argument'] if isinstance(row, dict) else row
+            member = row.get('member') if isinstance(row, dict) else None
+            step = next(s for s in steps if s['step_id'] == (row.get('step_id','scale') if isinstance(row,dict) else 'scale'))
+            step['sources'].append(dict(target=target, source=dict(kind='review',member=member)))
         return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=steps,
             products=[dict(name='scaled', step_id=steps[0]['step_id'], product='dataset', use=[])])))
 
@@ -67,7 +78,7 @@ def setup(tmp_path, **options):
 
 
 def setting(argument, value, function='pp.scale'):
-    return dict(tool='run_scanpy', argument=argument, value=value, native_function=function)
+    return dict(step_id='scale' if function == 'pp.scale' else 'again',tool='run_scanpy', argument=argument, value=value, native_function=function)
 
 
 def choice(turn, *, argument=None, value=None):
@@ -136,23 +147,19 @@ def test_parameter_question_partial_values_skip_interpreter_and_rewrite(tmp_path
     assert all('clarification' not in call for call in model.calls)
 
 
-def test_repeated_operation_offers_actual_steps_and_reuses_captured_plan(tmp_path):
+def test_repeated_operation_uses_addressed_step(tmp_path):
     app, executor, model, inputs = setup(tmp_path, repeated=True)
-    first = app.submit_turn('session', 'task', 'Scale the two planned representations.', expected_generation=0,
-        execution_inputs=inputs, parameter_overrides=[setting('kwargs', {'max_value': 5})])
-    assert first.status == 'clarification', first.to_dict()
-    assert [r['value'] for r in first.clarification_choices] == ['scale', 'again']
-    assert not executor.plans
-    model.interpret = False
-    planned = len([c for c in model.calls if 'semantic_prompt_version' in c])
-    second = app.submit_turn('session', 'choose', '', expected_generation=0,
-        clarification_choice=dict(question_turn_id='task', handle=choice(first, value='again')['handle']))
-    assert second.error.code == 'TEST_SCIENCE_WITHHELD', second.to_dict()
+    planned = 1
+    result = app.submit_turn('session', 'task', 'Scale both representations.', expected_generation=0,
+        execution_inputs=inputs, parameter_overrides=[setting('kwargs', {'max_value': 5}) | dict(step_id='again')])
+    assert result.error.code == 'TEST_SCIENCE_WITHHELD', result.to_dict()
     scale, again = executor.plans[0].steps
     assert 'kwargs' not in scale.arguments
     assert _serialize(again.arguments['kwargs']) == {'max_value': 5}
     assert len([c for c in model.calls if 'semantic_prompt_version' in c]) == planned
-    assert app._application.sessions.load('session').interactions[-1].preparation['previous'] == 'task'
+    state=app._application.sessions.load('session')
+    assert state.interactions[-1].preparation['task_id']==state.current_task['task_id']
+    assert state.current_task['operations'][1]['settings']['kwargs']['value']=={'max_value':5}
 
 
 def test_catalog_uses_registry_names_without_filling_defaults():
@@ -170,17 +177,17 @@ def test_structured_selection_cannot_enter_through_language_parser():
 
 
 def test_finite_role_click_uses_exact_source_and_no_interpretation(tmp_path):
-    from test_pending_role_contract import candidate_transfer_harness
+    from test_multi_input_role_admission import transfer_binding_harness
     from test_multi_input_role_admission import LABEL
-    app,records,group,executor,calls,_=candidate_transfer_harness(tmp_path)
+    app,records,group,executor,calls,_=transfer_binding_harness(tmp_path,variant='choose')
     first=app.submit_turn('session','task','Transfer labels; let me select sources and label field.',expected_generation=0,registered_input=group)
     assert first.status=='clarification',first.to_dict()
     question=first
-    for name,port,identity in [('reference','reference_dataset','source.0'),('query','query_dataset','source.1')]:
+    for name,port,identity in [('reference','reference_dataset','source.'+records[0].resource_id),('query','query_dataset','source.'+records[1].resource_id)]:
         option=next(c for c in question.clarification_choices if c.get('port')==port and c.get('choice_identity')==identity)
         question=app.submit_turn('session',name,'',expected_generation=0,
             clarification_choice=dict(question_turn_id=question.turn_id,handle=option['handle']))
-    field=next(c for c in question.clarification_choices if c.get('source_field') and c['value']==LABEL)
+    field=next(c for c in question.clarification_choices if c.get('argument')=='reference_label_key' and c.get('value')==LABEL)
     done=app.submit_turn('session','field','',expected_generation=0,
         clarification_choice=dict(question_turn_id=question.turn_id,handle=field['handle']))
     assert done.error.code=='TEST_SCIENCE_WITHHELD',done.to_dict()
@@ -215,37 +222,27 @@ def test_candidate_click_bypasses_interpreter_but_keeps_planning(tmp_path):
 
 
 def test_same_function_source_scopes_keep_different_exact_values(tmp_path):
-    from agent.application.structured_parameters import bind_plan, check_plan, declarations
-    from agent.application.dialogue_execution import _bind_arguments
+    from agent.application.structured_parameters import declarations
     from agent.schemas import AgentPlan, PlanStep
     registry = build_default_tool_registry()
-    rows = [setting('kwargs', {'max_value': value}) | dict(port='dataset', source=f'source.{i}')
+    rows = [setting('kwargs', {'max_value': value}) | dict(step_id=f's{i}')
             for i, value in enumerate((4, 7))]
     declared = declarations(rows, registry)
-    inputs = _bind_arguments(registry, '', {}, declared)
     rows = [asdict(d) for d in declared]
     paths = [str(tmp_path / f'{i}.h5ad') for i in range(2)]
-    admitted = dict(roles=[dict(tool='run_scanpy', port='dataset', source=f'source.{i}') for i in range(2)],
-        registered_input=dict(members=[dict(source_path=path) for path in paths]))
-    plan = AgentPlan('p', 'r', 'Two explicitly scoped inputs.', tuple(
-        PlanStep(f's{i}', 'run_scanpy', dict(input_path=path, output_dir=str(tmp_path / str(i)), function_name='pp.scale'))
-        for i, path in enumerate(paths)))
-    bound = bind_plan(plan, rows, inputs, registry, admitted)
-    assert [_serialize(s.arguments['kwargs']) for s in bound.steps] == [{'max_value': 4}, {'max_value': 7}]
-    check_plan(bound, rows, inputs, registry, admitted)
+    from agent.application.scientific_task import bound_operation, set_value
+    operations = {f's{i}': bound_operation(f's{i}', 'run_scanpy',
+        dict(input_path=path, function_name='pp.scale'), registry) for i, path in enumerate(paths)}
+    for row in rows:
+        set_value(operations[row['step_id']], row['argument'], row['value'], 'edit')
+    assert [op['settings']['kwargs']['value'] for op in operations.values()] == [{'max_value': 4}, {'max_value': 7}]
 
 
-def test_two_ambiguous_parameters_resolve_in_the_same_saved_plan(tmp_path):
+def test_two_distinct_parameters_on_repeated_function(tmp_path):
     app, executor, model, inputs = setup(tmp_path, repeated=True)
-    first = app.submit_turn('session', 'task', 'Scale both representations.', expected_generation=0,
-        execution_inputs=inputs, parameter_overrides=[setting('kwargs', {'max_value': 5}), setting('count_slot', 'X')])
-    assert first.status == 'clarification', first.to_dict()
-    model.interpret = False
-    second = app.submit_turn('session', 'first-scope', '', expected_generation=0,
-        clarification_choice=dict(question_turn_id='task', handle=choice(first, argument='kwargs', value='scale')['handle']))
-    assert second.status == 'clarification', second.to_dict()
-    third = app.submit_turn('session', 'second-scope', '', expected_generation=0,
-        clarification_choice=dict(question_turn_id='first-scope', handle=choice(second, argument='count_slot', value='again')['handle']))
+    third = app.submit_turn('session', 'task', 'Scale both representations.', expected_generation=0,
+        execution_inputs=inputs, parameter_overrides=[setting('kwargs', {'max_value': 5}),
+                                                      setting('count_slot', 'X') | dict(step_id='again')])
     assert third.error.code == 'TEST_SCIENCE_WITHHELD', third.to_dict()
     scale, again = executor.plans[0].steps
     assert _serialize(scale.arguments['kwargs']) == {'max_value': 5} and 'kwargs' not in again.arguments
@@ -256,10 +253,13 @@ def test_two_ambiguous_parameters_resolve_in_the_same_saved_plan(tmp_path):
 
 
 def test_source_parameter_uses_file_identity_after_source_order_changes(tmp_path):
-    from test_observed_parameter_binding import transfer_case, TRANSFER, LABEL
-    app, records, group, executor, calls = transfer_case(tmp_path, reverse=True)
+    from test_multi_input_role_admission import transfer_binding_harness, LABEL, ROLES
+    roles = [ROLES[0] | dict(source='source.1'), ROLES[1] | dict(source='source.0')]
+    app, records, _, executor, _, companions = transfer_binding_harness(tmp_path, roles=roles)
+    group = app.resources.compose_group([r.resource_id for r in reversed(records)], companions)
+    TRANSFER = 'Transfer labels from the second selected dataset to the first.'
     result = app.submit_turn('session', 'field', TRANSFER, expected_generation=0, registered_input=group,
-        parameter_overrides=[dict(tool='transfer_cell_labels', argument='reference_label_key', value=LABEL,
+        parameter_overrides=[dict(step_id='transfer',tool='transfer_cell_labels', argument='reference_label_key', value=LABEL,
             port='reference_dataset', resource_id=records[0].resource_id)])
     assert result.error.code == 'TEST_SCIENCE_WITHHELD', result.to_dict()
     step, = executor.plans[0].steps
@@ -267,31 +267,27 @@ def test_source_parameter_uses_file_identity_after_source_order_changes(tmp_path
     assert step.arguments['reference_label_key'] == LABEL
     state = app._application.sessions.load('session')
     declaration = next(row for row in state.interactions[-1].admitted['arguments'] if row.get('origin') == 'structured')
-    assert declaration['source'] == 'source.1' and declaration['resource_id'] == records[0].resource_id
+    assert declaration['source'] == 'source.' + records[0].resource_id and declaration['resource_id'] == records[0].resource_id
     assert state.interactions[-1].submission['parameter_overrides'][0]['source'] is None
 
 
 def test_compiler_binds_settings_before_downstream_input_preparation(tmp_path):
     from agent.schemas import AgentRequest
-    from agent.orchestration.active_context import ActivePlanningContext, planning_context, input_preparation
+    from agent.orchestration.active_context import ActivePlanningContext, planning_context
     from agent.orchestration.semantic_compiler import (compile_semantic_plan,
         SemanticPlanCandidate, SemanticPlanStep, SemanticRegisteredChoiceSource as Choice,
         SemanticRequestInputSource as Input, SemanticStepOutputSource as Upstream)
     registry = build_default_tool_registry()
     inputs = dict(input_path=str(tmp_path/'counts.h5ad'), output_dir=str(tmp_path/'output'),
-        marker_reference_id='selected-unified-marker',
-        run_snapatac2__pp_add_tile_matrix__kwargs={'counting_strategy': 'fragment'})
-    rows = [dict(tool='run_snapatac2', argument='kwargs', native_function='pp.add_tile_matrix',
-                 input_name='run_snapatac2__pp_add_tile_matrix__kwargs', value={'counting_strategy': 'fragment'}),
-            dict(tool='annotate_scATAC_cell_types', argument='maximum_levels', input_name='maximum_levels', value=2)]
-    context = ActivePlanningContext('s', None, 0, (), task=dict(parameter_overrides=rows))
+        marker_reference_id='selected-unified-marker')
+    context = ActivePlanningContext('s', None, 0, ())
     candidate = SemanticPlanCandidate((
         SemanticPlanStep('tile', 'run_snapatac2', (Input('dataset', 'input_path'), Choice('function_name', 'pp.add_tile_matrix'),
-            Choice('counting_strategy', 'insertion'))),
+            ), settings={'kwargs':dict(value={'counting_strategy':'fragment'})}),
         SemanticPlanStep('groups', 'run_snapatac2', (Upstream('dataset','tile','dataset'),Choice('function_name','tl.leiden'))),
-        SemanticPlanStep('annotation', 'annotate_scATAC_cell_types', (Upstream('source', 'tile', 'dataset'),Upstream('groups','groups','dataset')))))
+        SemanticPlanStep('annotation', 'annotate_scATAC_cell_types', (Upstream('source', 'tile', 'dataset'),Upstream('groups','groups','dataset'), Input('marker_reference_id','marker_reference_id')),settings={'maximum_levels':dict(value=2)})))
     observed = []
-    def prepare(tool, arguments, selected):
+    def prepare(tool, arguments, selected, *, step_id):
         if tool.name != 'annotate_scATAC_cell_types':
             return arguments
         assert arguments['maximum_levels'] == 2
@@ -299,9 +295,9 @@ def test_compiler_binds_settings_before_downstream_input_preparation(tmp_path):
         assert 'counting_strategy' not in selected['tile'][1]
         observed.append(arguments['maximum_levels'])
         return arguments
-    with planning_context(context), input_preparation(prepare):
+    with planning_context(context):
         plan = compile_semantic_plan(AgentRequest('r', 'Build selected counts and annotate.', inputs), candidate,
-                                     registry)
+                                     registry, prepare_inputs=prepare)
     assert observed == [2]
     assert plan.steps[-1].arguments['maximum_levels'] == 2
 
@@ -396,14 +392,12 @@ def test_unresolved_structured_scope_cannot_compile_as_executable_science(tmp_pa
         SemanticPlanCompileError, SemanticPlanCandidate, SemanticPlanStep, SemanticRegisteredChoiceSource as Choice,
         SemanticRequestInputSource as Input)
     registry = build_default_tool_registry()
-    row = dict(tool='run_scanpy', argument='kwargs', native_function='pp.scale',
-        input_name='run_scanpy__pp_scale__kwargs', value={'max_value':4})
-    context = ActivePlanningContext('s', None, 0, (), task=dict(parameter_overrides=[row]))
+    context = ActivePlanningContext('s', None, 0, ())
     candidate = SemanticPlanCandidate(tuple(SemanticPlanStep(name,'run_scanpy',
         (Input('dataset','input_path'), Choice('function_name','pp.scale'))) for name in ('one','two')))
     request = AgentRequest('r','Scale inputs.',dict(input_path=str(tmp_path/'input.h5ad'), output_dir=str(tmp_path/'out'),
         run_scanpy__pp_scale__kwargs={'max_value':4}))
-    with planning_context(context), pytest.raises(SemanticPlanCompileError, match='unresolved required arguments'):
+    with planning_context(context), pytest.raises(SemanticPlanCompileError, match='no explicit compiler use'):
         compile_semantic_plan(request,candidate,registry)
 
 
@@ -417,8 +411,9 @@ def test_grounded_text_scalar_uses_canonical_requirement_and_original_candidate(
         value=json.loads(prompt)
         if 'turn_schema_version' in value:
             model.calls.append(value)
-            assert value['dialogue']['pending_prerequisite']['handle']=='@parameters'
-            return json.dumps(dict(turn_schema_version=1,decision=dict(kind='answer_parameters',pending='@parameters',
+            task = value['dialogue']['current_task']
+            return json.dumps(dict(turn_schema_version=1,decision=dict(kind='set_arguments',
+                task_id=task['task_id'],step_id=task['operations'][0]['step_id'],
                 arguments=[dict(tool='run_scanpy',native_function='pp.scale',argument='kwargs',
                     members=[dict(name='max_value',literal='5',evidence='5',kind='number')])])) )
         return original(prompt=prompt,response_schema=response_schema)
@@ -428,12 +423,12 @@ def test_grounded_text_scalar_uses_canonical_requirement_and_original_candidate(
     state=app._application.sessions.load('session')
     assert executor.plans[0].steps[0].arguments['kwargs']['max_value']==5
     assert sum('semantic_prompt_version' in c for c in model.calls)==1
-    assert state.interactions[-1].preparation['answers'][0]['provenance']=='interpreted_parameter'
+    assert state.current_task['operations'][0]['settings']['kwargs']['value']['max_value']==5
     assert all(i.prerequisite is None for i in state.interactions)
     from agent.application import ResearchAgentApplication
     assert ResearchAgentApplication(app._application.workspace_root).sessions.load('session')==state
     forged=_serialize(state.to_dict())
-    forged['interactions'][-1]['preparation']['answers'][0]['value']=6
+    forged['tasks'][state.active_task_id]['operations'] *= 2
     from agent.application.session_state import AnalysisSession
     with pytest.raises((SessionError,ValueError)):
         AnalysisSession.from_dict(forged)

@@ -126,8 +126,7 @@ def flow_stages(args):
     result = []
     for stage in stages:
         source, sep, field = stage.partition(':')
-        index = source.removeprefix('source.')
-        if sep and source.startswith('source.') and index.isascii() and index.isdecimal():
+        if sep and source.startswith('source.'):
             result.append((source, field))
             continue
         role, dot, name = stage.partition('.')
@@ -151,14 +150,13 @@ def prepare_stages(arguments, context):
     captured = {role for role, _ in stages if role not in FLOW_SOURCES}
     if captured:
         from agent.tools._file_identity import checked_file
-        group = context.admitted.get('source_group')
+        files = context.admitted['scientific_context'].files
         sources = {}
         for role in sorted(captured):
-            index = int(role.removeprefix('source.'))
-            if group is None or index >= len(group.members) or group.members[index]['input_type'] != 'h5ad':
+            source = files.get(role)
+            if not source or source['input_type'] != 'h5ad':
                 raise ScientificDiagnostic('METADATA_FIELD_UNAVAILABLE',
                     f'Select a captured H5AD for categorical stage source {role}.')
-            source = group.members[index]
             sources[role] = dict(path=source['source_path'], sha256=source['source_sha256'])
             checked_file(source['source_path'], source['source_sha256'])
         arguments = dict(arguments, stage_sources=sources)

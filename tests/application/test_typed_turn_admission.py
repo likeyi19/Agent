@@ -53,14 +53,14 @@ def stop_before_planning(app, monkeypatch):
     monkeypatch.setattr(semantic_compiler, 'compile_semantic_plan', forbidden)
     monkeypatch.setattr(PlanExecutor, 'preflight', forbidden)
 
-    def stop(sessions, interaction, admitted, **kwargs):
+    def stop(sessions, state, interaction, admitted, task, **kwargs):
         from agent.application.turns import _update
         reached.append((interaction, _serialize(admitted)))
         _update(sessions, interaction.turn_id, admitted=admitted, status='admitted')
-        return admitted, None, TurnOutcome('execute', 'admitted')
+        return TurnOutcome('execute', 'admitted')
 
     from agent.application import turns
-    monkeypatch.setattr(turns, '_prepare_research', stop)
+    monkeypatch.setattr(turns, '_research', stop)
     return app, reached, forbidden_calls
 
 
@@ -76,7 +76,7 @@ def test_same_typed_execute_is_admitted_without_reclassifying_language(app, monk
     assert (outcome.kind, outcome.status) == ('execute', 'admitted')
     assert len(model.calls) == 1 and model.calls[0]['utterance'] == utterance
     interaction, admitted = reached.pop()
-    assert admitted == dict(kind='execute', operation='plan', tool='inspect_scATAC', revision_id=None,
+    assert admitted == dict(kind='execute', operation='plan', tool='inspect_scATAC', revision_id=None, context='none',
         request_id='turn-' + digest(dict(session='session', turn='first')), inputs=inputs)
     assert interaction.base_revision_id is None and interaction.base_generation == 0
     assert interaction.snapshot['relations'] == {} and 'bases' not in interaction.snapshot

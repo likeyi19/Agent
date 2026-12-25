@@ -13,7 +13,7 @@ from test_interaction_context import cooutputs
 from test_scientific_dialogue import Model, annotation, ask, question
 
 
-@pytest.mark.parametrize('selection', ['group', 'first_alias', 'second_alias'])
+@pytest.mark.parametrize('selection', [0,1])
 @pytest.mark.parametrize('names', [('Z summary', 'A metadata'), ('A metadata', 'Z summary')])
 def test_historical_result_and_output_aliases_have_one_exact_source(app, monkeypatch, selection, names):
     old, _, _ = cooutputs(app, monkeypatch, names=names, overrides={'n_cells': 17})
@@ -22,15 +22,15 @@ def test_historical_result_and_output_aliases_have_one_exact_source(app, monkeyp
     before = guarded.sessions.load('session')
 
     def choose(prompt):
-        group = next(g for g in prompt['dialogue']['result_groups'] if g['handle'] == 'g0')
-        handle = group['handle'] if selection == 'group' else group['outputs'][1 if selection == 'second_alias' else 0]
-        return question(handle)
+        rows = prompt['dialogue']['result_groups']
+        assert rows[0]['handle'] != rows[1]['handle']
+        return question(rows[selection]['handle'])
 
     result = ask(guarded, 'historical', 'Describe the earlier assay result.', Model(choose, ['n_cells']))
     assert result.status == 'answered', result
     claim, = result.scientific.claims
     assert claim.value == 17 and claim.source['revision_id'] == old
-    assert claim.source['output_locator']['name'] == 'A metadata'
+    assert claim.source['output_locator']['name'] == names[selection]
     after = guarded.sessions.load('session')
     assert (after.revisions, after.turns, after.generation) == (before.revisions, before.turns, before.generation)
 
@@ -39,7 +39,9 @@ def test_historical_result_and_output_aliases_have_one_exact_source(app, monkeyp
 def test_exact_offered_independent_result_does_not_require_internal_names(app, monkeypatch, handle):
     accepted(app, 'inspect_scATAC', copies=2)
     guarded = forbid_work(app, monkeypatch)
-    result = ask(guarded, 'selected', 'Explain the second accepted measurement.', Model(question(handle), ['n_cells']))
+    result = ask(guarded, 'selected', 'Explain the second accepted measurement.', Model(lambda prompt: question(
+        prompt['dialogue']['result_groups'][1]['handle'] if handle.startswith('g')
+        else prompt['dialogue']['result_groups'][1]['handle']), ['n_cells']))
     assert result.status == 'answered', result
     assert result.scientific.claims[0].source['output_locator']['step_id'] == 'step1'
 
@@ -94,7 +96,7 @@ def test_invalid_reference_operands_reject_before_generation_without_science(app
     model = Model(choice)
     result = ask(guarded, failure, 'Describe the selected accepted observations.', model)
     assert result.status != 'answered' and result.scientific is None
-    assert len(model.calls) == 1
+    assert all('turn_schema_version' in call or call.get('focus')=='outcome' for call in model.calls)
     after = guarded.sessions.load('session')
     assert (after.revisions, after.turns, after.generation) == (before.revisions, before.turns, before.generation)
 
@@ -102,11 +104,15 @@ def test_invalid_reference_operands_reject_before_generation_without_science(app
 def test_answer_and_delivery_resolve_captured_output_aliases_identically(app, monkeypatch):
     cooutputs(app, monkeypatch)
     guarded = forbid_work(app, monkeypatch)
-    result = ask(guarded, 'read', 'Explain the saved observation.', Model(question('r0'), ['n_cells']))
+    result = ask(guarded, 'read', 'Explain the saved observation.', Model(lambda p: question(p['dialogue']['result_groups'][0]['handle']), ['n_cells']))
     assert result.status == 'answered'
     state = guarded.sessions.load('session')
     interaction = state.interactions[-1]
-    for handle in ('r0', 'r0_1', 'g0'):
+    from agent.application.turn_context import result_groups
+    groups = result_groups(interaction.snapshot, state)
+    assert len({g['handle'] for g in groups})==2
+    group = groups[0]
+    for handle in [group['handle'], *(m['handle'] for m in group['members'])]:
         output = result_reading._captured_output(guarded.sessions, state, interaction, handle)
         assert output['name'] == interaction.admitted['target']['output_name']
         assert output['accepted_step_sha256'] == interaction.admitted['target']['accepted_step_sha256']

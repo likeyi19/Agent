@@ -5,71 +5,12 @@ import json
 
 import pytest
 
-from agent.application.raw_handoff import FastqDeclaration, FastqMember, declaration, merge
-from agent.application.native_raw_handoff import requirements
 from agent.application.turn_decisions import IntentError, parse_decision
 from agent.application.local_resources import LocalResourceAdmission, ResourceAdmissionError
 from agent.application.input_sets import ScientificInputSet
 from agent.application.session_state import digest
 
 LAYOUT = 'tenx-atac-r1-r2-r3.v1'
-
-
-def test_long_namespace_is_preserved():
-    name = 'n' * 513
-    assert FastqDeclaration(namespace=name).namespace == name
-
-
-def members(*roles):
-    return tuple(FastqMember(f'source.{i}', role, '001', '001') for i, role in enumerate(roles))
-
-
-@pytest.mark.parametrize('change', [dict(layout='unresolved'), dict(layout='unsupported-role-set'),
-    dict(barcode_policy='already_corrected'), dict(assay='SCATAC'), dict(resource='/tmp/context.json'),
-    dict(namespace='a/b'),
-    dict(members=members('R1','R1'))])
-def test_closed_declarations(change):
-    with pytest.raises(ValueError):
-        FastqDeclaration(**change)
-
-
-@pytest.mark.parametrize('field,value', [('layout', 'tenx-atac-r1-i2-r2.v1'), ('namespace', 'other'),
-    ('species', 'mouse')])
-def test_captured_declarations_cannot_be_replaced(field, value):
-    original = FastqDeclaration(layout=LAYOUT, namespace='sample', species='human', resource='resource.reference')
-    with pytest.raises(ValueError, match='cannot be replaced'):
-        merge(original, FastqDeclaration(**{field: value}))
-
-
-def test_no_member_reassignment_or_duplicate_slot():
-    original = FastqDeclaration(members=members('R1', 'R2'))
-    for added in (FastqMember('source.0','R3','001','001'), FastqMember('source.2','R2','001','001')):
-        with pytest.raises(ValueError):
-            merge(original, FastqDeclaration(members=(added,)))
-
-
-def test_owner_layout_completeness_and_forged_handle():
-    binding = SimpleNamespace(members=({}, {}, {}))
-    base = FastqDeclaration(layout=LAYOUT, namespace='sample', members=members('R1','R2'))
-    missing, _ = requirements(binding, base, (), {})
-    assert any('R3 (genomic-read-2)' in item for item in missing)
-    missing, _ = requirements(binding, replace(base, layout=None), (), {})
-    assert not any('R3' in item for item in missing)
-    with pytest.raises(ResourceAdmissionError):
-        requirements(binding, replace(base, members=members('R1','I2')), (), {})
-    with pytest.raises(ValueError, match='outside captured'):
-        requirements(binding, replace(base, members=(FastqMember('source.15','R3','001','001'),)), (), {})
-
-
-def test_wire_remains_closed_and_non_executable():
-    value = dict(kind='request_roles', target='run_chromap', required_roles=[], roles=[],
-        arguments=[], fastq=asdict(FastqDeclaration()))
-    wire = lambda decision: json.dumps(dict(turn_schema_version=1, decision=decision))
-    assert parse_decision(wire(value)).fastq == FastqDeclaration()
-    for change in (dict(target='run_snapatac2'), dict(fastq=value['fastq'] | {'shell': 'run'}),
-                   dict(required_roles=[dict(tool='run_chromap',port='intake')])):
-        with pytest.raises(IntentError):
-            parse_decision(wire(value | change))
 
 
 def test_legacy_inputset_choice_and_catalog_identity_unchanged():
@@ -81,20 +22,6 @@ def test_legacy_inputset_choice_and_catalog_identity_unchanged():
     assert catalog((choice,)) == [old]
 
 
-def test_fastq_variant_does_not_admit_unrelated_epizoo_declarations():
-    from agent.application.turn_decisions import RequestRoles, ScalarChoiceArgument
-    from agent.application.dialogue_execution import _bind_arguments, _check_parameter_plan
-    from agent.orchestration import build_default_tool_registry
-    from agent.schemas import AgentPlan, PlanStep
-    declaration=ScalarChoiceArgument('epizoo_embed_cells','species','human',0,5,'human')
-    decision=RequestRoles('run_chromap', (), fastq=FastqDeclaration(),arguments=(declaration,))
-    assert decision.fastq==FastqDeclaration() and decision.arguments==(declaration,)
-    registry=build_default_tool_registry()
-    values=_bind_arguments(registry,'human',{},decision.arguments)
-    admitted=dict(inputs=values,arguments=[asdict(declaration)])
-    with pytest.raises(IntentError):
-        _check_parameter_plan(registry,AgentPlan('plan','request','Wrong downstream species.',(
-            PlanStep('embed','epizoo_embed_cells',dict(species='mouse')),)),admitted,())
 
 
 
@@ -102,13 +29,12 @@ def source_binding_fixture(tmp_path):
     owner = LocalResourceAdmission(tmp_path/'workspace', approved_source_roots=(tmp_path,))
     path = tmp_path/'source.attachment'
     path.write_bytes(b'@read\nACGT\n+\nIIII\n')
-    source = owner.register('source', path, input_type='attachment', label='opaque',
-        attribution='simulated', session_id='session')
-    declared = dict(library_id='library', fastq_layout=LAYOUT, role='R1', lane='001', chunk='001')
+    declared = dict(library_id='library', fastq_layout=LAYOUT, role='R1', lane='001', chunk='001',compression='plain')
     def bind(**changes):
-        return owner.bind_raw_source('bound', source, input_type='fastq', declaration=declared | changes, session_id='session')
+        return owner.register('source',path,input_type='fastq',label='opaque',attribution='simulated',
+                              fastq_member=declared | changes, session_id='session')
+    source = bind()
     return owner, path, source, bind
-
 
 def test_roles_bind_original_bytes_without_source_materialization(tmp_path):
     owner, path, source, bind = source_binding_fixture(tmp_path)
@@ -116,8 +42,8 @@ def test_roles_bind_original_bytes_without_source_materialization(tmp_path):
     bound = bind()
     assert bound.source_path == source.source_path == str(path)
     assert bound.source_sha256 == source.source_sha256 and bound.session_id == source.session_id
-    assert source.resource_id in bound.attribution and source.record_sha256 in bound.attribution
-    assert owner.load(source.resource_id) == source and source.input_type == 'attachment'
+    assert source == bound and owner.session_records('session') == (source,)
+    assert owner.load(source.resource_id).fastq_member == bound.fastq_member
     assert bind() == bound and path.stat().st_ino == inode and path.stat().st_blocks == blocks
     assert path.read_bytes() == original
     assert not list(owner._workspace.root.rglob('*.fastq*'))
@@ -137,8 +63,8 @@ def test_original_binding_rejects_substitution(tmp_path, case):
         other = tmp_path/'other';other.write_bytes(path.read_bytes())
         source = replace(source, source_path=str(other))
     with pytest.raises(ResourceAdmissionError):
-        owner.bind_raw_source('bad',source,input_type='fastq', declaration=declared,
-            session_id='other' if case == 'foreign' else 'session')
+        group = owner.compose_group([source.resource_id],session_id='other' if case=='foreign' else 'session')
+        owner.validate_members([dict(group.members[0],source_path=source.source_path)])
     assert not owner._path(owner.registration_id('bad')).exists()
 
 
@@ -146,6 +72,11 @@ def test_failed_metadata_publication_leaves_original_intact_and_can_retry(tmp_pa
     import os
     owner,path,source,bind = source_binding_fixture(tmp_path)
     data=path.read_bytes();link=os.link
+    other = tmp_path / 'other'
+    other.write_bytes(data)
+    def bind():
+        return owner.register('bound',other,input_type='fastq',label='opaque',attribution='simulated',
+                    fastq_member=dict(source.fastq_member,role='R2'),session_id='session')
     def interrupted(*args,**kwargs):
         raise OSError('simulated publication interruption')
     monkeypatch.setattr(os,'link',interrupted)
@@ -155,7 +86,7 @@ def test_failed_metadata_publication_leaves_original_intact_and_can_retry(tmp_pa
     assert not owner._path(owner.registration_id('bound')).exists()
     assert not list(owner._workspace.root.rglob('*.tmp'))
     monkeypatch.setattr(os,'link',link)
-    assert bind().source_path==str(path)
+    assert bind().source_path==str(other) and path.read_bytes()==data
 
 
 @pytest.mark.parametrize('layout,roles', [(LAYOUT, ('R1','R2','R3')),
@@ -172,12 +103,12 @@ def test_original_sources_reach_owner_with_exact_bytes_for_both_layouts(tmp_path
         plain = b'@read\nACGTACGTACGTACGT\n+\nIIIIIIIIIIIIIIII\n'
         data = gzip.compress(plain, mtime=0) if compressed else plain
         path = tmp_path/(role+'.attachment'); path.write_bytes(data)
-        source = owner.register(role, path, input_type='attachment', label='opaque', attribution='simulated', session_id='session')
-        record = owner.bind_raw_source('typed-'+role, source, input_type='fastq',
-            declaration=dict(library_id='library', fastq_layout=layout, role=role, lane='001', chunk='001'), session_id='session')
+        record = owner.register(role, path, input_type='fastq', label='opaque', attribution='simulated', session_id='session',
+            fastq_member=dict(library_id='library',fastq_layout=layout,role=role,lane='001',chunk='001',
+                              compression='gzip' if compressed else 'plain'))
         assert record.fastq_member['role'] == role and record.fastq_member['fastq_layout'] == layout
         assert record.source_path == str(path) and path.read_bytes() == data
-        assert owner.load(source.resource_id) == source
+        assert owner.load(record.resource_id) == record
         records.append(record)
     collection=owner.register_fastq_collection('declared',[r.resource_id for r in records],label='Library',attribution='Synthetic')
     binding=owner.compose_native(collection.resource_id,{})

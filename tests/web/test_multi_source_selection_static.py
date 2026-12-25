@@ -39,7 +39,7 @@ def test_multi_source_retry_freezes_captured_selection_and_singles_keep_the_old_
     assert not any(term in submitted for term in ('source_sha256', 'record_sha256', 'body.roles', 'tool_name'))
     # Reading an existing clarification reason does not assign scientific roles.
     assert 'clarification.reason' in submitted
-    assert '"missing_input_roles"' in submitted
+    assert '"missing_input_roles"' not in submitted
     assert '"missing_fastq_declarations"' in submitted
 
 

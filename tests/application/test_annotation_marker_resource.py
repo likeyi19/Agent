@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.application.annotation_preparation import preparer
+from agent.application.annotation_preparation import prepare_operation
 from agent.application.reference_supplementation import ReferenceSupplementError
 from agent.application.shared_resources import ScientificResourceLibrary
 from agent.orchestration.scientific_inputs import ScientificInputRequired
@@ -71,8 +71,12 @@ def test_managed_install_places_marker_and_hgnc_in_their_scientific_categories(t
     marker.qualify(library.check(entry))
 
 
+def prepare(tool, arguments, answers):
+    return prepare_operation(arguments, SimpleNamespace(tool=tool, sessions=None, selected={}, receipts=[],
+        step_id='labels', answers=answers, admitted={}, coordinate_context=lambda *a, **kw: {}))
+
+
 def test_resolve_and_prepare_scope(library, monkeypatch):
-    prepare = preparer(None, None, {})
     tool = SimpleNamespace(name=publication.TOOL)
     with pytest.raises(ValueError, match='No managed unified marker reference'):
         prepare(tool, {}, {})
@@ -99,21 +103,21 @@ def test_resolve_and_prepare_scope(library, monkeypatch):
     from agent.schemas import StepOutputRef
     arguments = dict(species='human', group_column='groups', activity_path=StepOutputRef('activity', 'matrix_path'))
     with pytest.raises(ScientificInputRequired) as pending:
-        prepare(tool, dict(arguments, tissue='ALL'), {})
+        prepare(tool, arguments, {})
     tissue, = pending.value.requirements
     assert tissue.argument == 'tissue'
     assert {o['value'] for o in tissue.offers} == {'UBERON:0000178', 'UBERON:0001264', 'ALL'}
     assert tissue.applicability['marker_reference_id'] == second['id']
     selected = next(offer for offer in tissue.offers if offer['value'] == 'UBERON:0001264')
     monkeypatch.setenv('AGENT_UNIFIED_MARKER_REFERENCE_ID', first['id'])
-    continued = preparer(None, None, {}, requirement_bindings={'tissue': selected})(tool, arguments, {})
+    continued = prepare(tool, arguments, {'tissue': selected})
     assert continued['marker_reference_id'] == second['id']
     assert continued['tissue'] == 'UBERON:0001264'
     monkeypatch.setenv('AGENT_UNIFIED_MARKER_REFERENCE_ID', second['id'])
-    explicit = preparer(None, None, {'inputs': {'tissue': 'pancreas'}})
-    assert explicit(tool, arguments, {})['tissue'] == 'UBERON:0001264'
+    arguments['tissue'] = 'pancreas'
+    assert prepare(tool, arguments, {})['tissue'] == 'UBERON:0001264'
     with pytest.raises(ScientificInputRequired) as pending:
-        explicit(tool, dict(arguments, marker_reference_id=first['id']), {})
+        prepare(tool, dict(arguments, marker_reference_id=first['id']), {})
     assert {o['value'] for o in pending.value.options} == {'UBERON:0000178', 'ALL'}
     with pytest.raises(ScientificInputRequired) as pending:
         prepare(tool, {'marker_reference_id': first['id'], 'tissue': "I'm not sure"}, {})
@@ -136,7 +140,7 @@ def test_incompatible_schema_and_changed_bytes(library):
     with pytest.raises(ReferenceSupplementError):
         library.check(entry)
     with pytest.raises(ValueError, match='Scientific resource bytes changed'):
-        preparer(None, None, {})(SimpleNamespace(name=publication.TOOL), {}, {})
+        prepare(SimpleNamespace(name=publication.TOOL), {}, {})
 
 
 def test_publication_pins_bound_release_after_default_switch(library, monkeypatch):
@@ -190,7 +194,9 @@ def test_standalone_hgnc_identity_and_ambiguity(library, tmp_path):
     entry = register('first', first)
     ref = hgnc_resource(library)
     assert ref == library.check(entry)['approved_hgnc']
-    assert not library.choices()
+    from agent.application.shared_resources import resource_evidence
+    assert not resource_evidence(entries=library.entries())
+    assert entry['id'] in {row['id'] for row in library.overview()}
     assert Path(ref['path']).is_relative_to(tmp_path / 'references/gene-annotations/hgnc')
     vocab = vocabulary(ref['path'])
     resolved, unmatched = identities(['A', 'HGNC:1', 'ENSG1', 'old-A', 'shared', 'unknown'], vocab, allow_unmatched=True)

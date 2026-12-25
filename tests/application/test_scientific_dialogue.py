@@ -19,6 +19,26 @@ def question(output='r0', subject=None, comparison=None, focus='question'):
                 comparison=comparison, focus=focus)
 
 
+def choose_result(decision, request):
+    """Select the actual handles offered to this scripted researcher."""
+    dialogue = request['dialogue']
+    groups = dialogue.get('result_groups', ())
+    outputs = list({(g.get('version'),g['step_id']):g for g in reversed(groups)}.values())[::-1]
+    def select(value):
+        if isinstance(value, list):
+            return [select(item) for item in value]
+        if isinstance(value, dict):
+            item = {key:select(v) for key,v in value.items()}
+            key = item.get('output')
+            if isinstance(key, str) and key[:1] in ('g','r') and key[1:].isdigit():
+                rows = groups if key[0]=='g' else outputs
+                if int(key[1:]) < len(rows):
+                    item['output'] = rows[int(key[1:])]['handle']
+            return item
+        return value
+    return select(decision)
+
+
 class Model:
     def __init__(self, decision, fields=(), *, support='supported', response=None, started=None, release=None):
         self.decision, self.fields, self.support, self.response = decision, fields, support, response
@@ -29,7 +49,7 @@ class Model:
         self.calls.append(value)
         if 'turn_schema_version' in value:
             choice = self.decision(value) if callable(self.decision) else self.decision
-            return json.dumps(dict(turn_schema_version=1, decision=choice))
+            return json.dumps(dict(turn_schema_version=1, decision=choose_result(choice, value)))
         assert value['dialogue_schema_version'] == 4
         if self.started: self.started.set()
         if self.release: assert self.release.wait(10)
@@ -211,6 +231,26 @@ from agent.orchestration.runtime import AgentRuntime
 from agent.tools.data.authority_context import VerificationContext
 def forbidden(*a, **kw): raise AssertionError('science')
 AgentRuntime.run = AgentRuntime.resume = VerificationContext.verify = forbidden
+def choose_result(decision, request):
+    """Select the actual handles offered to this scripted researcher."""
+    dialogue = request['dialogue']
+    groups = dialogue.get('result_groups', ())
+    outputs = list({(g.get('version'),g['step_id']):g for g in reversed(groups)}.values())[::-1]
+    def select(value):
+        if isinstance(value, list):
+            return [select(item) for item in value]
+        if isinstance(value, dict):
+            item = {key:select(v) for key,v in value.items()}
+            key = item.get('output')
+            if isinstance(key, str) and key[:1] in ('g','r') and key[1:].isdigit():
+                rows = groups if key[0]=='g' else outputs
+                if int(key[1:]) < len(rows):
+                    item['output'] = rows[int(key[1:])]['handle']
+            return item
+        return value
+    return select(decision)
+
+
 class Model:
  def complete(self, *, prompt, response_schema):
   p=json.loads(prompt)
@@ -247,7 +287,7 @@ def test_new_science_routes_to_existing_planner_and_executor(app, tmp_path):
             if 'semantic_prompt_version' in value:
                 self.calls.append(value)
                 assert 'n_cells' in value['products']['inspect_scATAC']['choices']
-                step = dict(step_id='inspect', tool='inspect_scATAC', sources=[], control_dependencies=[])
+                step = dict(step_id='inspect', tool='inspect_scATAC', sources=[dict(target='dataset', source=dict(kind='input', input='input_path'))], control_dependencies=[])
                 product = dict(name='inspection', step_id=step['step_id'], product='n_cells', use=[])
                 return json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step],
                     products=[product])))
@@ -444,7 +484,7 @@ def test_dialogue_capture_preserves_m15_three_base_output_bound(app, monkeypatch
     model=Model(dict(kind='navigate',relation='parent'))
     result=ask(forbid_work(app,monkeypatch),'nav','Go back to the parent version',model)
     assert result.status=='activated',result
-    assert len(model.calls[0]['dialogue']['outputs'])==96
+    assert len({r['handle'] for r in model.calls[0]['dialogue']['result_groups']})==96
     assert app.sessions.load('session').active_revision_id==first
 
 

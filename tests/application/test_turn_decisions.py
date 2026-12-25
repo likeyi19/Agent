@@ -62,8 +62,10 @@ def test_explicit_resolution_uses_shared_typed_arguments(kind):
         value['target'] = 'run_scanpy'
         expected = Execute('run_scanpy', arguments=(declaration,))
     else:
-        value.update(pending='@parameters')
-        expected = ParameterAnswer('@parameters', (declaration,))
+        with pytest.raises(IntentError):
+            parse_decision(decision_wire(dict(value,pending='@parameters')))
+        value.update(kind='set_arguments',task_id='analysis',step_id='leiden')
+        expected = Execute('run_scanpy', (declaration,),task_id='analysis',step_id='leiden')
     assert parse_decision(decision_wire(value)) == expected
 
 

@@ -1,4 +1,4 @@
-"""Previous uploads remain candidates; language selection alone assigns roles."""
+"""Previous uploads remain candidates; the operation chooses its files."""
 import json
 from pathlib import Path
 
@@ -57,8 +57,8 @@ def test_inspection_then_explicit_reuse_without_reupload_and_exact_retry(chat, r
     current = state.interactions[-1]
     assert current.submission['execution_inputs'] == {}
     assert 'registered_input' not in current.submission and 'attachments' not in current.submission
-    assert current.admitted['registered_input']['members'][0]['resource_id'] == rid
-    assert current.admitted['roles'][0]['source'] == 'source.0'
+    assert current.admitted['file_inputs']['inspect']['path'][0]['resource_id'] == rid
+    assert state.current_task['operations'][0]['sources'][0]['input_name'] == 'source.' + rid
     run = backend.service._application.run_store.load(second['run_id'])
     assert run.steps[0].resolved_arguments['path'] == uploads.resources.load(rid).source_path
     assert backend.science_calls == ['inspect_scATAC', 'inspect_scATAC']
@@ -101,7 +101,7 @@ def test_multiple_sources_require_exact_model_selection_and_explicit_inputs_win(
     assert result['status'] == 'succeeded', result
     state = backend.service._application.sessions.load('session')
     assert {s['label'] for s in reuse_model[-1]['dialogue']['session_files']} == {'first.h5ad', 'second.h5ad'}
-    assert [m['resource_id'] for m in state.interactions[-1].admitted['registered_input']['members']] == ids[1:]
+    assert [m['resource_id'] for m in state.interactions[-1].admitted['file_inputs']['inspect']['path']] == ids[1:]
     run = backend.service._application.run_store.load(result['run_id'])
     assert run.steps[0].resolved_arguments['path'] == uploads.resources.load(ids[1]).source_path
     # Another Session receives none of these private candidates.
@@ -199,7 +199,7 @@ def test_all_sixteen_offered_candidate_positions_are_selectable(chat, reuse_mode
     assert result['status'] == 'succeeded', result
     current = backend.service._application.sessions.load('session').interactions[-1]
     assert len(reuse_model[-1]['dialogue']['session_files']) == 16
-    assert current.admitted['registered_input']['members'][0]['resource_id'] == rid
+    assert current.admitted['file_inputs']['inspect']['path'][0]['resource_id'] == rid
     run = backend.service._application.run_store.load(result['run_id'])
     assert run.steps[0].resolved_arguments['path'] == uploads.resources.load(rid).source_path
 
@@ -212,7 +212,7 @@ def test_new_attachment_keeps_historical_source_and_retry_offer(chat, reuse_mode
     result, body = send(client, 'reuse', 'Reuse the second file and inspect it.', 1, attachment_ids=[note])
     assert result['status'] == 'succeeded', result
     prompt = reuse_model[-1]['dialogue']
-    assert prompt['current_turn_sources'] == ['source.0']
+    assert prompt['current_turn_sources'] == ['source.' + note]
     assert [s['label'] for s in prompt['selected_sources']] == ['reference.tsv']
     assert [s['label'] for s in prompt['session_files']] == ['matrix.h5ad']
     state = backend.service._application.sessions.load('session')

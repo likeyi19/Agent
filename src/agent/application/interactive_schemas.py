@@ -266,8 +266,6 @@ class PresentedResponse(_JsonModel):
                                freeze_json_mapping({'rows': rows}, 'coloring choices')['rows'])
         if self.preparation_labels is not None:
             labels = self.preparation_labels
-            if self.kind != 'clarify':
-                raise ValueError('Preparation labels require a clarification.')
             items = labels['items'] if set(labels) == {'items'} else (labels,)
             if 'items' in labels and (len(items) < 2 or len({i['requirement_id'] for i in items}) != len(items)):
                 raise ValueError('Preparation groups require distinct questions.')
@@ -578,6 +576,8 @@ class SessionView(_JsonModel):
     revisions: tuple[RevisionView, ...] = ()
     turns: tuple[TurnView, ...] = ()
     history_truncated: bool = False
+    resource_choices: tuple | None = dataclass_field(default=None, metadata={'omit_none': True}, kw_only=True)
+    current_task: object = dataclass_field(default=None, metadata={'omit_none': True},kw_only=True)
     active_preparation_turn_id: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     conversation_title: str | None = dataclass_field(default=None, metadata={'omit_none': True})
     language: str | None = dataclass_field(default=None, metadata={'omit_none': True})

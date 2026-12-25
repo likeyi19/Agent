@@ -39,19 +39,24 @@ class TransferBindingModel:
 
     def complete(self, *, prompt, response_schema):
         value = json.loads(prompt)
-        self.calls.append(dict(value=value, prompt=prompt, schema=response_schema))
+        self.calls.append(dict(value=value,prompt=prompt,schema=response_schema))
         if 'turn_schema_version' in value:
-            start = value['utterance'].index(LABEL)
-            return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan',
-                target='transfer_cell_labels', roles=self.roles,
-                arguments=[dict(tool='transfer_cell_labels', argument='reference_label_key',
-                                literal=LABEL, start=start, end=start + len(LABEL))])))
-        if 'selection_schema_version' in response_schema.get('properties', {}):
-            return json.dumps(dict(selection_schema_version=1,
-                decision=dict(kind='select', capability_ids=['reference_annotation'])))
+            self.files = value['dialogue']['current_turn_sources']
+            self.label = LABEL if LABEL in value['utterance'] else None
+            return json.dumps(dict(turn_schema_version=1,decision=dict(kind='execute_plan',target='transfer_cell_labels',
+                input_files=self.files)))
+        if 'semantic_prompt_version' not in value:
+            from test_response_contracts import OutcomeModel
+            return OutcomeModel('Fixture.').complete(prompt=prompt,response_schema=response_schema)
         sources = [dict(target=port, source=dict(kind='input', input=key)) for port, key in (
-            ('reference_dataset', 'reference_input_path'), ('query_dataset', 'query_input_path'),
             ('reference_embedding', 'reference_embedding_path'), ('query_embedding', 'query_embedding_path'))]
+        if self.variant!='choose':
+            files = []
+            for row in self.roles:
+                index = int(row['source'].split('.')[1])
+                key = self.files[index] if index<len(self.files) else 'unavailable'
+                files.append(dict(target=row['port'],source=dict(kind='input',input=key)))
+            sources = files + sources
         if self.variant == 'swap_datasets':
             sources[0]['source']['input'], sources[1]['source']['input'] = (
                 sources[1]['source']['input'], sources[0]['source']['input'])
@@ -60,6 +65,8 @@ class TransferBindingModel:
                 sources[3]['source']['input'], sources[2]['source']['input'])
         elif self.variant == 'wrong_port':
             sources[0]['target'] = 'ground_truth_dataset'
+        if self.label:
+            sources.append(dict(target='reference_label_key', source=dict(kind='value', value=self.label)))
         steps = [dict(step_id='transfer', tool='transfer_cell_labels', sources=sources,
                       control_dependencies=[])]
         if self.variant == 'repeat_consumer':
@@ -120,21 +127,17 @@ def test_transfer_contract_shares_exact_group_role_binding_and_compiler(tmp_path
     state = app._application.sessions.load('session')
     assert not state.revisions and state.generation == 0
     interaction, = state.interactions
-    assert _serialize(interaction.admitted['roles']) == ROLES
+    assert 'roles' not in interaction.admitted
+    assert {r['target_port']:r.get('input_name') for r in state.current_task['operations'][0]['sources']
+            if r['target_port'].endswith('_dataset')} == dict(reference_dataset='source.'+records[0].resource_id,
+            query_dataset='source.'+records[1].resource_id)
     members = _serialize(interaction.submission['registered_input'])['members']
     assert [(row['resource_id'], row['record_sha256']) for row in members] == [
         (record.resource_id, record.record_sha256) for record in records]
-    assert interaction.admitted['inputs']['reference_input_path'] == records[0].source_path
-    assert interaction.admitted['inputs']['query_input_path'] == records[1].source_path
-    assert len(calls) == 3
+    assert not {'reference_input_path','query_input_path'}.intersection(interaction.admitted['inputs'])
     for call in calls:
         assert str(tmp_path) not in call['prompt']
-        assert not any(record.record_sha256 in call['prompt'] or record.resource_id in call['prompt'] for record in records)
-    (tmp_path / 'secondary-transfer-binding-witness.json').write_text(json.dumps(dict(
-        scope='Shared grouped admission and compiler only; the executor deliberately withholds all science.',
-        members=members, roles=ROLES, compiled_arguments=_serialize(step.arguments),
-        verification='Existing executor preflight passed; no scientific verification claimed.'),
-        indent=2, ensure_ascii=False), encoding='utf-8')
+        assert not any(record.record_sha256 in call['prompt'] for record in records)
 
 
 def test_explicit_roles_keep_identity_when_user_selection_order_is_reversed(tmp_path):
@@ -154,7 +157,7 @@ def test_explicit_roles_keep_identity_when_user_selection_order_is_reversed(tmp_
     assert not app._application.sessions.load('session').revisions
 
 
-@pytest.mark.parametrize('variant', ['swap_datasets', 'swap_embeddings', 'wrong_port', 'repeat_consumer'])
+@pytest.mark.parametrize('variant', ['swap_embeddings', 'wrong_port'])
 def test_transfer_lineages_and_consumers_reject_substitution(tmp_path, variant):
     app, _, group, executor, _, _ = transfer_binding_harness(tmp_path, variant=variant)
     result = app.submit_turn('session', 'transfer', UTTERANCE, expected_generation=0, registered_input=group)

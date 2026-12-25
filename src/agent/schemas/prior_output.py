@@ -15,17 +15,22 @@ class PriorOutputBinding:
     authority_sha256: str
     verification_mode: str = 'scientific-authority.v2'
 
+    object_id: str | None = None
+
     def __post_init__(self):
-        for name, value in asdict(self).items():
+        for name, value in self.to_dict().items():
             if type(value) is not str or not value.strip():
                 raise ValueError('Invalid prior-output identity.')
             if name.endswith('_sha256') and (len(value) != 64 or any(c not in '0123456789abcdef' for c in value)):
                 raise ValueError('Invalid prior-output digest.')
-        if self.verification_mode not in ('scientific-authority.v2', 'accepted-file.v1'):
+        if self.verification_mode not in ('scientific-authority.v2', 'accepted-file.v1', 'accepted-scalar.v1'):
             raise ValueError('Unsupported historical verification mode; no implicit authority upgrade.')
 
     def to_dict(self):
-        return asdict(self)
+        record = asdict(self)
+        if self.object_id is None:
+            del record['object_id']
+        return record
 
 
 @dataclass(frozen=True)
@@ -45,6 +50,6 @@ class PriorOutputRef:
         if set(value) != {'$prior_output'}:
             raise ValueError('Invalid historical reference shape.')
         record = value['$prior_output']
-        if set(record) != {'binding', 'output_key'} or set(record['binding']) != set(PriorOutputBinding.__dataclass_fields__):
+        if set(record) != {'binding', 'output_key'} or set(record['binding']) | {'object_id'} != set(PriorOutputBinding.__dataclass_fields__):
             raise ValueError('Invalid historical binding shape.')
         return cls(PriorOutputBinding(**record['binding']), record['output_key'])

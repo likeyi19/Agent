@@ -36,7 +36,7 @@ def test_native_equivalence(tmp_path, options):
         paths.pop()
     args = dict(input_paths=paths)
     registry = build_default_tool_registry()
-    context = OperationPreparationContext(registry.get(owner.TOOL), 'combine', registry, {}, {}, {}, [], None, None, {})
+    context = OperationPreparationContext(registry.get(owner.TOOL), 'combine', registry, {}, {}, {}, [], None, None)
     with pytest.raises(ScientificInputRequired) as exc:
         prepare_operation(args, context)
     assert exc.value.requirements[0].choices == ('inner', 'outer')
@@ -64,30 +64,32 @@ def test_order_and_source_label_collision(tmp_path):
     ids = [resources.register(f'sample-{i}', path, label=f'Sample {i}', attribution='synthetic').resource_id
            for i, path in enumerate(paths)]
     group = resources.compose_group(ids, attachment_candidates=True)
-    from agent.application.local_resources import group_choices
+    from agent.application.local_resources import group_sources
     from agent.application.dialogue_execution import scientific_capabilities
     from agent.orchestration import AgentRequest, parse_semantic_wire_v4, compile_semantic_plan
     registry = build_default_tool_registry()
-    choices = group_choices(group, registry)
-    public = dict(dialogue=dict(outputs=[], selected_sources=choices['sources'], input_roles=choices['roles'],
+    choices = group_sources(group)
+    public = dict(dialogue=dict(outputs=[], selected_sources=choices,
                                 tools=registry.planning_names, capabilities=scientific_capabilities(registry)))
     class Interpreter:
         def complete(self, *, prompt, response_schema):
-            assert 'source.37' in prompt
-            roles = [dict(tool=owner.TOOL, port='datasets', source=row['source']) for row in choices['sources']]
-            from test_interpretation_protocol import execute, accepts
-            reply = dict(turn_schema_version=1, decision=execute([], target=owner.TOOL, roles=roles))
+            assert choices[37]['source'] in prompt
+            from test_interpretation_protocol import accepts
+            reply = dict(turn_schema_version=1, decision=dict(kind='execute_plan', target=owner.TOOL,
+                candidates=[owner.TOOL],input_files=[r['source'] for r in choices],input_results=[]))
             assert accepts(response_schema, reply)
             return json.dumps(reply)
     decision = interpret(Interpreter(), '按所选顺序合并所有数据集。', public)
-    inputs = resources.bind_group(group, [vars(role) for role in decision.roles]).execution_inputs
-    req = AgentRequest('order', 'Combine all datasets', dict(inputs, output_dir=str(tmp_path/'out')))
-    sources = [dict(target='datasets', source=dict(kind='input', input=r.source)) for r in decision.roles]
+    req = AgentRequest('order', 'Combine all datasets', dict(output_dir=str(tmp_path/'out')))
+    sources = [dict(target='datasets', source=dict(kind='input', input=h)) for h in decision.input_files]
     step = dict(step_id='combine', tool=owner.TOOL, sources=sources, control_dependencies=[])
     raw = json.dumps(dict(schema_version=4, decision=dict(kind='plan', steps=[step])))
-    parsed = parse_semantic_wire_v4(raw, req, registry)
-    args = compile_semantic_plan(req, parsed, registry).steps[0].arguments
-    context = OperationPreparationContext(registry.get(owner.TOOL), 'combine', registry, {}, {}, {}, [], None, None, {})
+    from agent.orchestration.active_context import ActivePlanningContext,planning_context
+    with planning_context(ActivePlanningContext('session',None,0,(),task=dict(selected_sources=choices),
+            files=dict(zip(decision.input_files,group.members)))):
+        parsed = parse_semantic_wire_v4(raw, req, registry)
+        args = compile_semantic_plan(req, parsed, registry).steps[0].arguments
+    context = OperationPreparationContext(registry.get(owner.TOOL), 'combine', registry, {}, {}, {}, [], None, None)
     assert prepare_operation(args, context) == args
     assert list(args['input_paths']) == paths
     with pytest.raises(ScientificInputRequired) as exc:
@@ -109,33 +111,22 @@ class Planner:
     def complete(self, *, prompt, response_schema):
         public = json.loads(prompt)
         if 'turn_schema_version' in public:
-            decision = dict(kind='execute_plan', target=self.target, context='current')
+            self.files = public['dialogue'].get('current_turn_sources', [])
+            decision = dict(kind='execute_plan', target=self.target, context='current', input_files=self.files)
             if self.target == 'split_cells':
                 if not public.get('object_details'):
                     return json.dumps(dict(turn_schema_version=1, decision=dict(kind='inspect_capabilities',
-                        requests=[dict(object='source.0')])))
+                        requests=[dict(object=self.files[0])])))
                 assert 'dataset' in public['object_details'][0]['fields']
-                decision.update(context='new', roles=[dict(tool=self.target, port='dataset', source='source.0')],
-                    arguments=[
-                        dict(tool=self.target, argument='method', literal='按数据集来源拆分', value='groupwise',
-                             evidence='按数据集来源拆分'),
-                        dict(tool=self.target, argument='field', literal='数据集来源', value='dataset',
-                             source='source.0', mode='offered', evidence='按数据集来源拆分'),
-                        dict(tool=self.target, argument='n_subsets', native_function=None, literal='两个', value='2',
-                             evidence='拆分成两个独立的 H5AD 文件')])
+                decision.update(context='new', input_files=self.files)
             elif self.target == 'subset_cells':
                 decision['input_results'] = [group['handle'] for group in public['dialogue']['result_groups']
                                              if group['tool'] == owner.TOOL]
             elif self.reuse:
                 decision['input_results'] = [group['handle'] for group in public['dialogue']['result_groups']
                                              if group['tool'] in (owner.TOOL, 'subset_cells', 'split_cells')]
-                if self.mixed:
-                    decision['roles'] = [dict(tool=owner.TOOL, port='datasets', source='source.0')]
-                    if 'producer' in self.mixed:
-                        decision['roles'].append(dict(tool='inspect_scATAC', port='dataset', source='source.1'))
             elif self.target == owner.TOOL:
-                decision.update(context='new', roles=[dict(tool=owner.TOOL, port='datasets', source=f'source.{j}')
-                                                      for i, j in enumerate([2, 0, 1], 1)])
+                decision.update(context='new', input_files=[self.files[i] for i in (2,0,1)])
             return json.dumps(dict(turn_schema_version=1, decision=decision))
         if 'semantic_prompt_version' in public:
             sources = []
@@ -143,27 +134,30 @@ class Planner:
             if self.mixed:
                 if 'producer' in self.mixed:
                     steps.append(dict(step_id='check', tool='inspect_scATAC', control_dependencies=[],
-                        sources=[dict(target='dataset', source=dict(kind='input',input='input_path'))]))
+                        sources=[dict(target='dataset', source=dict(kind='input',input=self.files[-1]))]))
                 prior = next(item for item in public['active_outputs'] if item['producer_tool'] == owner.TOOL)
                 operands = dict(history=dict(kind='context', handle=prior['handle']),
-                                upload=dict(kind='input',input='source.0'),
+                                upload=dict(kind='input',input=self.files[0]),
                                 producer=dict(kind='step_port',step='check',source_port='dataset'))
                 sources = [dict(target='datasets', source=operands[k]) for k in self.mixed]
             elif self.target == 'split_cells':
-                sources = [dict(target='dataset', source=dict(kind='input', input='input_path'))]
+                sources = [dict(target='dataset', source=dict(kind='input', input=self.files[-1])),
+                           dict(target='method', source=dict(kind='value', value='groupwise')),
+                           dict(target='field', source=dict(kind='value', value='dataset')),
+                           dict(target='n_subsets', source=dict(kind='value', value=2))]
             elif self.reuse == 'split':
                 members = [item for item in public['active_outputs']
                            if item['producer_tool'] == 'split_cells' and item['source_port'].startswith('dataset_')]
                 sources = [dict(target='datasets', source=dict(kind='context', handle=item['handle']))
                            for i, item in enumerate(members, 1)]
             elif self.target == 'subset_cells':
-                sources = [dict(target='dataset', source=dict(kind='context', handle='ctx.0'))]
+                sources = [dict(target='dataset', source=dict(kind='context', handle=public['active_outputs'][0]['handle']))]
             elif self.reuse:
                 by_tool = {item['producer_tool']: item['handle'] for item in public['active_outputs']}
                 sources = [dict(target='datasets', source=dict(kind='context', handle=by_tool[name]))
                            for i, name in enumerate(['subset_cells', owner.TOOL], 1)]
             elif self.target == owner.TOOL:
-                sources = [dict(target='datasets', source=dict(kind='input', input=f'source.{i}'))
+                sources = [dict(target='datasets', source=dict(kind='input', input=self.files[i]))
                            for i in (2, 0, 1)]
             step = dict(step_id='cells', tool=self.target, sources=sources, control_dependencies=[])
             offered = public['products'][step['tool']]
@@ -206,8 +200,8 @@ def combine_registered(tmp_path, app):
     group = app.resources.compose_group(ids, attachment_candidates=True)
     result = app.submit_turn('session', 'combine', 'Combine samples 2, 0 and 1, label dataset.', expected_generation=0,
         attachment_ids=ids, registered_input=group,
-        parameter_overrides=[dict(tool=owner.TOOL, argument='label', value='dataset'),
-                             dict(tool=owner.TOOL, argument='index_unique', value='-')])
+        parameter_overrides=[dict(step_id='cells', tool=owner.TOOL, argument='label', value='dataset'),
+                             dict(step_id='cells', tool=owner.TOOL, argument='index_unique', value='-')])
     assert result.status == 'clarification', result.to_dict()
     outer = next(choice for choice in result.clarification_choices if choice.get('value') == 'outer')
     return app.submit_turn('session', 'choose', '', expected_generation=0,
@@ -269,7 +263,7 @@ def test_research_download_and_reuse(tmp_path, research):
     assert data.obs.dataset.tolist() == ['0', '1', '2']
     model.target = 'subset_cells'
     selected = app.submit_turn('session', 'subset', 'Keep s0.', expected_generation=1,
-        parameter_overrides=[dict(tool=model.target, argument='criteria', value={'field_1':'study', 'in_1_1':'s0'})])
+        parameter_overrides=[dict(step_id='cells', tool=model.target, argument='criteria', value={'field_1':'study', 'in_1_1':'s0'})])
     assert selected.status == 'succeeded', selected.to_dict()
     step, = app._application.run_store.load(selected.run_id).steps
     assert step.result['n_cells'] == 1 and step.result['n_original_cells'] == 3
@@ -303,7 +297,7 @@ def test_mixed_ordered_datasets(tmp_path, research, order):
         expected_generation=1, registered_input=app.resources.compose_group(ids, attachment_candidates=True),
         attachment_ids=ids, selected_results=[dict(revision_id=revision.revision_id,
             output_name=revision.outputs[0].name, accepted_step_sha256=revision.outputs[0].accepted_step_sha256)],
-        parameter_overrides=[dict(tool=owner.TOOL,argument='join',value='outer')])
+        parameter_overrides=[dict(step_id='cells', tool=owner.TOOL, argument='join',value='outer')])
     assert result.status == 'succeeded', result.to_dict()
     run = app._application.run_store.load(result.run_id)
     combined = run.steps[-1]
@@ -314,7 +308,7 @@ def test_mixed_ordered_datasets(tmp_path, research, order):
     state = sessions.load('session')
     groups = revision_results(sessions, state, state.results[-1])
     detail = next(g for g in groups if g['tool'] == owner.TOOL)
-    expected_parents = dict(history='g0', upload='Fresh 0')
+    expected_parents = dict(history=revision_results(sessions,state,revision)[0]['handle'], upload='Fresh 0')
     if 'producer' in order:
         inspected = next(g for g in groups if g['tool'] == 'inspect_scATAC')
         expected_parents['producer'] = inspected['handle']
@@ -419,11 +413,13 @@ def test_failed_continuous_unit_keeps_only_its_published_input(tmp_path, researc
     fail = Mock(side_effect=ValueError('Controlled failure inside the continuous Scanpy unit'))
 
     monkeypatch.setattr(_native_process, 'call', lambda operation, args, local: local())
-    monkeypatch.setattr(SCANPY, 'native', fail)
+    monkeypatch.setitem(vars(SCANPY), 'native', fail)
     plan = AgentPlan('p', 'chain', 'fixture', (concat, scanpy('pca', 'pp.pca', 'combine'),
                                               scanpy('graph', 'pp.neighbors', 'pca')))
+    from agent.application.scientific_task import bound_operation
     state = service.sessions.run('session', 'first', AgentRequest('chain', 'Combine and analyze', {}),
-        [OutputSelection('graph', 'graph', 'matrix_path')], expected_generation=0, prepared_plan=plan)
+        [OutputSelection('graph', 'graph', 'matrix_path')], expected_generation=0, operations=[bound_operation(s.step_id, s.tool_name, s.arguments,
+        service.sessions._application.registry, s.depends_on) for s in plan.steps])
     turn = state.turn('first')
     run = service.run_store.load(turn.run_id)
     assert turn.status == 'failed' and state.results == (turn,)
@@ -469,9 +465,11 @@ def test_collection_shares_membership_and_identity(tmp_path, research, monkeypat
     monkeypatch.setattr(_native_process, 'call', lambda operation, args, local: local())
     if not published:
         monkeypatch.setattr(service, '_publish_report', Mock(side_effect=OSError('report failure')))
+    from agent.application.scientific_task import bound_operation
     state = backend.sessions.run('session', 'first', AgentRequest('split', 'Split cells', {}),
         [OutputSelection('split', 'parts', 'manifest_path')], expected_generation=0,
-        prepared_plan=AgentPlan('p', 'split', 'fixture', (step,)))
+        operations=[bound_operation(s.step_id, s.tool_name, s.arguments,
+        backend.registry, s.depends_on) for s in (step,)])
     turn = state.turn('first')
     constructed = []
     member = ToolSpec.collection_member
@@ -525,8 +523,11 @@ def test_collection_shares_membership_and_identity(tmp_path, research, monkeypat
     assert len([i for i in items if i.filename.endswith('.h5ad')]) == size
     assert constructed == expected * 2  # Once per independent discovery.
     assert digest.call_count == 2
-    assert prior_outputs.bind_output(backend.run_store, backend.registry, turn.run_id,
-                                     'parts', expected[-1]) == bindings[-1]
+    from dataclasses import replace
+    assert [b.object_id for b in bindings] == [o.identity for o in turn.outputs]
+    assert len({b.object_id for b in bindings}) == size + 1
+    proof = prior_outputs.bind_output(backend.run_store, backend.registry, turn.run_id, 'parts', expected[-1])
+    assert replace(proof, object_id=turn.outputs[-1].identity) == bindings[-1]
     with pytest.raises(AuthorityError):
         prior_outputs.bind_output(backend.run_store, backend.registry, turn.run_id, 'parts', f'dataset_{size + 1}')
 
@@ -541,7 +542,7 @@ def test_keep_combined_result_alongside_a_subset(tmp_path, research, monkeypatch
     model.target = 'subset_cells'
     model.keep = original.name
     view = app.submit_turn('session', 'subset', 'Select study s0 and keep the combined population alongside it.',
-        expected_generation=1, parameter_overrides=[dict(tool=model.target, argument='criteria',
+        expected_generation=1, parameter_overrides=[dict(step_id='cells', tool=model.target, argument='criteria',
             value={'field_1':'study', 'in_1_1':'s0'})])
     assert view.status == 'succeeded', view.to_dict()
     first, second = app._application.sessions.load('session').results
@@ -561,18 +562,14 @@ class SelectedFiles(Planner):
         public = json.loads(prompt)
         if 'turn_schema_version' in public:
             decision = dict(kind='execute_plan', target=self.target, candidates=[self.target])
-            if self.case == 'subset':
-                decision.update(input_files=['source.1'], input_results=[])
-            if self.case == 'explicit':
-                from test_interpretation_protocol import execute
-                roles = [dict(tool=self.target, port='datasets', source=f'source.{i}') for i in (1, 0)]
-                decision = execute([], target=self.target, roles=roles)
+            self.files = public['dialogue'].get('current_turn_sources', [])
+            decision.update(input_files=self.files[1:] if self.case == 'subset' else self.files, input_results=[])
             reply = dict(turn_schema_version=1, language='en', decision=decision)
         elif 'semantic_prompt_version' in public:
             if self.target == owner.TOOL:
-                handles, port = ['source.1', 'source.0'], 'datasets'
+                handles, port = self.files[::-1], 'datasets'
             else:
-                handles = {'missing': [], 'single': ['input_path'], 'scalar': ['source.1'], 'subset': ['source.1']}[self.case]
+                handles = [] if self.case == 'missing' else self.files[-1:]
                 port = 'dataset'
             sources = [dict(target=port, source=dict(kind='input', input=h)) for h in handles]
             step = dict(step_id='cells', tool=self.target, sources=sources, control_dependencies=[])
@@ -634,15 +631,15 @@ def test_web_planning_binds_selected_files(tmp_path, monkeypatch, case):
     assert list(plans[0]['catalog']['tools']) == [model.target]
     if case in ('registered', 'uploaded', 'scalar'):
         assert [(s['source'], s['label']) for s in task['selected_sources']] == [
-            ('source.0', 'Sample 0.h5ad'), ('source.1', 'Sample 1.h5ad')]
+            ('source.' + ids[0], 'Sample 0.h5ad'), ('source.' + ids[1], 'Sample 1.h5ad')]
     if case == 'subset':
-        assert [s['source'] for s in task['selected_sources']] == ['source.1']
+        assert [s['source'] for s in task['selected_sources']] == ['source.' + ids[1]]
     if case == 'explicit':
-        assert [r['source'] for r in task['input_roles']] == ['source.1', 'source.0']
+        assert 'input_roles' not in task
     if case == 'missing':
         state = app._application.sessions.load('session')
         assert not state.turns
-        requirement, = state.interactions[0].admitted['preparation_result']['requirements']
+        requirement, = state.interactions[0].preparation['requirements']
         assert requirement['kind'] == 'external_input' and requirement['port'] == 'dataset'
         return
     args = app._application.run_store.load(result['run_id']).steps[0].resolved_arguments
@@ -681,23 +678,24 @@ def test_session_object_discovery_and_ordered_reuse(tmp_path, monkeypatch):
             if 'turn_schema_version' in public:
                 dialogue = public['dialogue']
                 assert owner.TOOL in dialogue['capabilities']
+                self.results = [r['handle'] for r in dialogue['result_groups']]
                 if self.ui:
-                    assert dialogue['selected_input_results'] == ['g2', 'g0', 'g1']
+                    assert dialogue['selected_input_results'] == [self.results[2], self.results[0], self.results[1]]
                     assert 'Sample 2' in public['utterance']
                     mixed = dialogue['result_groups'][2]
                     assert mixed['derived_from'][0]['label'] == 'Sample 2'
-                    assert mixed['derived_from'][1]['result'] == 'g0'
+                    assert mixed['derived_from'][1]['result'] == self.results[0]
                     if self.ui == 'question':
-                        decision = dict(kind='answer_scientific', target=dict(output='g1', subject=None),
-                            comparison=dict(output='g0', subject=None), focus='question',
+                        decision = dict(kind='answer_scientific', target=dict(output=self.results[1], subject=None),
+                            comparison=dict(output=self.results[0], subject=None), focus='question',
                             detail=None, export=None, visualization=None)
                     elif not public.get('object_details'):
-                        decision = dict(kind='inspect_capabilities', requests=[dict(object='g2')])
+                        decision = dict(kind='inspect_capabilities', requests=[dict(object=self.results[2])])
                     else:
                         detail, = public['object_details']
                         assert detail['derived_from'] == mixed['derived_from']
                         decision = dict(kind='execute_plan', target=owner.TOOL, candidates=[owner.TOOL],
-                                        input_files=[], input_results=['g1','g0'])
+                                        input_files=[], input_results=[self.results[1],self.results[0]])
                     reply = dict(turn_schema_version=1, language='en', decision=decision)
                     self.calls.append((public, json.dumps(reply)))
                     return json.dumps(reply)
@@ -724,7 +722,8 @@ def test_session_object_discovery_and_ordered_reuse(tmp_path, monkeypatch):
                 else:
                     assert not dialogue.get('source_fields')
                     assert not inspected
-                    files, results = ['source.1','source.0'], []
+                    self.files = dialogue['current_turn_sources']
+                    files, results = self.files[::-1], []
                 decision = dict(kind='execute_plan', target=owner.TOOL, candidates=[owner.TOOL],
                                 input_files=files, input_results=results)
                 reply = dict(turn_schema_version=1, language='en', decision=decision)
@@ -737,7 +736,7 @@ def test_session_object_discovery_and_ordered_reuse(tmp_path, monkeypatch):
             elif self.ui and 'semantic_prompt_version' in public:
                 assert not public['research_context']['task'].get('selected_sources')
                 results = public['research_context']['results']
-                assert [r['handle'] for r in results] == ['g1','g0']
+                assert [r['handle'] for r in results] == [self.results[1],self.results[0]]
                 assert len(public['active_outputs']) == 2
                 step = dict(step_id='merge', tool=owner.TOOL, control_dependencies=[], sources=[
                     dict(target='datasets', source=dict(kind='context',handle=row['reusable_inputs'][0]))
@@ -748,12 +747,12 @@ def test_session_object_discovery_and_ordered_reuse(tmp_path, monkeypatch):
                 assert len(inspected) == self.reads
                 research = public['research_context']
                 result, = research['results']
-                assert result['handle'] == 'g0' and result['reusable_inputs'] == ['ctx.0']
+                assert result['handle'] == self.results[0] and result['reusable_inputs'] == [self.results[0]]
                 selected, = research['task']['selected_sources']
                 assert selected['label'] == 'Sample 2'
                 step = dict(step_id='merge', tool=owner.TOOL, control_dependencies=[], sources=[
                     dict(target='datasets', source=dict(kind='input', input=selected['source'])),
-                    dict(target='datasets', source=dict(kind='context', handle='ctx.0'))])
+                    dict(target='datasets', source=dict(kind='context', handle=self.results[0]))])
                 reply = dict(schema_version=4, decision=dict(kind='plan', steps=[step],
                     products=[dict(name='merged', step_id='merge', product='dataset', use=[])]))
             else:

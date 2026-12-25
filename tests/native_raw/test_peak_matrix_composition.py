@@ -54,7 +54,7 @@ def test_genome_size_recommendation_is_source_scoped_and_yields_to_explicit_valu
     imported = dict(declarations, function_name='pp.import_fragments', chrom_sizes_path=str(source),
                     chrom_sizes_sha256=sha256(source.read_bytes()).hexdigest())
     selected = {'import': ('run_snapatac2', imported)}
-    context = OperationPreparationContext(tool, 'peaks', registry, selected, {}, {}, [], None, None, {})
+    context = OperationPreparationContext(tool, 'peaks', registry, selected, {}, {}, [], None, None)
     args = dict(input_path=StepOutputRef('import', 'matrix_path'))
     prepared = macs3.prepare_operation(args, context)
     assert prepared == dict(args, genome_size_recommendation=alias)
@@ -103,7 +103,7 @@ def test_different_h5ad_sources_share_supported_reference_recommendation(tmp_pat
 
     registry = build_default_tool_registry()
     tool = registry.get(macs3.TOOL)
-    context = OperationPreparationContext(tool, 'peaks', registry, {}, {}, {}, [], None, None, {})
+    context = OperationPreparationContext(tool, 'peaks', registry, {}, {}, {}, [], None, None)
     for cells in (2, 8):
         path = tmp_path / f'mouse-{cells}.h5ad'
         data = ad.AnnData(np.ones((cells, 2)))
@@ -181,17 +181,21 @@ def test_native_macs_to_peak_matrix_and_supplied_bed(native_runtime,tmp_path,mon
         output_dir=str(tmp_path/'supplied-matrix'),peaks_path=str(supplied),
         kwargs=dict(counting_strategy='fragment')),'supplied-matrix')
     from agent.application.shared_resources import ScientificResourceLibrary
-    from agent.application.native_raw_handoff import bind_plan,resource_evidence
+    from agent.application.native_raw_handoff import bind_operation
+    from agent.application.shared_resources import resource_evidence
     from agent.orchestration import AgentPlan,PlanStep
     library=ScientificResourceLibrary(tmp_path/'library')
-    library.install('regions',dict(species=species,assembly=assembly,coordinate_system='zero_based_half_open',
+    entry=library.install('regions',dict(species=species,assembly=assembly,coordinate_system='zero_based_half_open',
         file=dict(path=str(supplied),sha256=peaks['peaks_sha256'])),label='Installed reference regions',
         version='simulated',provenance='Explicit technical fixture',usage='test')
     candidate=AgentPlan('reference','reference','Count against existing reference regions',(
         PlanStep('matrix','run_snapatac2',dict(function_name='pp.make_peak_matrix',input_path=imported['matrix_path'],
             output_dir=str(tmp_path/'reference-matrix'),kwargs=dict(counting_strategy='fragment'))),))
-    bound=bind_plan(candidate,dict(catalog=resource_evidence(library.choices()),selected=None,custom={},species=species,assembly=assembly))
-    reference=SNAPATAC2.execute(_serialize(bound.steps[0].arguments),'reference-matrix')
+    step, = candidate.steps
+    bound=bind_operation(step.tool_name,step.arguments['function_name'],step.arguments,
+        dict(catalog=resource_evidence(entries=library.entries()),component_selections=dict(peaks=entry['id']),
+             species=species,assembly=assembly),step_id=step.step_id)
+    reference=SNAPATAC2.execute(_serialize(bound),'reference-matrix')
     a=ad.read_h5ad(called['matrix_path']);b=ad.read_h5ad(direct['matrix_path'])
     assert a.obs_names.equals(b.obs_names) and a.var_names.equals(b.var_names)
     assert (a.X!=b.X).nnz==0 and np.issubdtype(a.X.dtype,np.integer)

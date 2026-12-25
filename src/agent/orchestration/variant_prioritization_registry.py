@@ -60,7 +60,7 @@ def _tool_spec(owner):
                    'Prioritize evaluated mutation–cCRE matches from accepted EpiZoo scores and optionally annotate candidates.')
     return ToolSpec(name=owner.TOOL, function=owner.function, required_arguments=required,
         optional_arguments=options, preparation_owner=owner.prepare,
-        application_inputs=frozenset((*analysis.PLOT_SOURCE, 'populations', 'gene_annotation_id', 'resource_binding',
+        plot_parameters=analysis.PLOT_PARAMETERS, application_inputs=frozenset((*analysis.PLOT_SOURCE, 'populations', 'gene_annotation_id', 'resource_binding',
                                       *(['driver_census_id'] if owner.is_enrichment else []))),
         result_contract=ResultContract(owner.TOOL, owner.RESULT_FIELDS, planning_fields={
             'manifest_path': _planning_result('Exact downstream mutation analysis publication.',

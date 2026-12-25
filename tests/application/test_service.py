@@ -109,7 +109,7 @@ def _semantic_planning_response() -> str:
                     {
                         "step_id": "inspect",
                         "tool": "inspect_scATAC",
-                        "sources": [],
+                        "sources": [{"target": "dataset", "source": {"kind": "input", "input": "input_path"}}],
                         "control_dependencies": [],
                     }
                 ],
@@ -736,7 +736,7 @@ def test_interrupted_durable_run_resumes_without_replanning_completed_step(
                 "two-step-test-planner",
                 (
                     PlanStep("inspect-1", "inspect_scATAC", {"path": str(source)}),
-                    PlanStep("inspect-2", "inspect_scATAC", {"path": str(source)}),
+                    PlanStep("inspect-2", "inspect_scATAC", {"path": str(source)}, ("inspect-1",)),
                 ),
             )
 
@@ -754,7 +754,8 @@ def test_interrupted_durable_run_resumes_without_replanning_completed_step(
         first = steps[0]
         if wire_mode is PlanningWireMode.V4:
             first = dict(first, sources=[dict(target="dataset", source=dict(kind="input", input="input_path"))])
-        steps[:] = [dict(first, step_id="inspect-1"), dict(first, step_id="inspect-2")]
+        dependency = "depends_on" if wire_mode is PlanningWireMode.V3 else "control_dependencies"
+        steps[:] = [dict(first, step_id="inspect-1"), dict(first, step_id="inspect-2", **{dependency: ["inspect-1"]})]
         model = _ScriptedPlanningModel(json.dumps(payload))
         planner = LLMPlanner(model, wire_mode=wire_mode)
     application = ResearchAgentApplication(

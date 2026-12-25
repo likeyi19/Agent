@@ -49,15 +49,18 @@ class ObservedTransferModel(TransferBindingModel):
         value = json.loads(prompt)
         if 'turn_schema_version' in value:
             self.calls.append(dict(value=value, prompt=prompt, schema=response_schema))
+            self.files = value['dialogue']['current_turn_sources']
             if 'object_details' not in value:
                 return json.dumps(dict(turn_schema_version=1, decision=dict(kind='inspect_capabilities',
-                    requests=[dict(object=r['source']) for r in value['dialogue']['selected_sources']])))
-            reference = next(role['source'] for role in self.roles if role['port'] == 'reference_dataset')
-            argument = choice(value['utterance'], PHRASE, self.selected, source=reference)
+                    requests=[dict(object=h) for h in self.files])))
+            self.label = self.selected
             if self.bad_literal:
-                argument['literal'] = 'fabricated annotations'
+                return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan',
+                    target='transfer_cell_labels', input_files=self.files,
+                    arguments=[dict(tool='transfer_cell_labels', argument='reference_label_key',
+                                    literal='fabricated annotations',evidence=PHRASE)])))
             return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan',
-                target='transfer_cell_labels', roles=self.roles, arguments=[argument])))
+                target='transfer_cell_labels', input_files=self.files)))
         return super().complete(prompt=prompt, response_schema=response_schema)
 
 
@@ -106,19 +109,18 @@ def test_uploaded_source_column_is_semantically_selected_without_literal_name(tm
     state = app._application.sessions.load('session')
     assert not state.revisions and len(state.turns) == 1
     interaction, = state.interactions
-    assert interaction.admitted['arguments'][0]['literal'] == PHRASE
-    assert interaction.admitted['arguments'][0]['value'] == LABEL
-    offers = interaction.admitted['source_fields']
-    offer, = offers
-    assert offer['resource_id'] == records[0].resource_id
-    assert offer['source'] == f'source.{int(reverse)}'
+    op, = state.current_task['operations']
+    operands = {s['target_port']:s for s in op['sources']}
+    assert operands['reference_label_key']['value'] == LABEL
+    assert operands['reference_dataset']['input_name'] == 'source.' + records[0].resource_id
+    assert PHRASE in interaction.utterance
     assert not calls[0]['value']['dialogue'].get('source_fields')
     first = calls[1]['value']['object_details']
     assert first[int(reverse)]['fields'] == ['batch', LABEL]
     assert all({'source', 'fields', 'complete'} <= row.keys() and not {'source_path','resource_id','source_sha256'} & row.keys() for row in first)
     for call in calls:
         assert str(tmp_path) not in call['prompt']
-        assert all(record.resource_id not in call['prompt'] for record in records)
+        assert all(record.record_sha256 not in call['prompt'] for record in records)
     # The same visible name on query is not a source association or truth claim.
     assert all(LABEL in row['fields'] for row in first)
 
@@ -135,7 +137,10 @@ def test_normalization_cannot_substitute_another_file_field_or_unstated_phrase(t
     if failure == 'fabricated_literal':
         assert result.response.kind == 'clarify'
     else:
-        assert result.error is not None
+        assert result.status == 'clarification'
+        requirement, = app._application.sessions.load('session').interactions[-1].preparation['requirements']
+        assert requirement['argument'] == 'reference_label_key'
+        assert all(c.get('value') not in ('query_only', 'unoffered annotation') for c in result.clarification_choices or ())
     state = app._application.sessions.load('session')
     assert not state.turns and not state.revisions
 
@@ -155,7 +160,7 @@ def test_observed_argument_history_decodes_without_source_access_and_rejects_for
     import hashlib
     path = store.root / (hashlib.sha256(b'session').hexdigest() + '.json')
     envelope = json.loads(path.read_text())
-    envelope['record']['interactions'][0]['admitted']['source_fields'][0]['source_sha256'] = 'f' * 64
+    envelope['record']['interactions'][0]['submission']['registered_input']['members'][0]['source_sha256'] = 'f' * 64
     envelope['sha256'] = hashlib.sha256(canonical(envelope['record'])).hexdigest()
     path.write_text(json.dumps(envelope))
     with pytest.raises(SessionError):

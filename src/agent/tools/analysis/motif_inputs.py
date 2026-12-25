@@ -1,7 +1,7 @@
 """Exact sequence and interval binding for motif enrichment."""
 import csv
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import gzip
 from functools import lru_cache
 from itertools import chain
@@ -532,7 +532,7 @@ def genome_key(species, assembly, entries):
     return str(observed or taxon(species) or species).casefold() + ':' + str(assembly)
 
 
-def select_resource(args, entries, answers, field, kind, options, *, key=None, details=None, select_unique=True):
+def select_resource(args, entries, answers, field, kind, options, *, key=None, details=None):
     offer = answers.get(field, {})
     answer = offer.get('parameter_change', {}).get(field, offer.get('value'))
     if key is None:
@@ -552,8 +552,6 @@ def select_resource(args, entries, answers, field, kind, options, *, key=None, d
                 if name(current) == qualified:
                     matches.append(entry)
                     break
-    if current is None and len(options) == 1 and select_unique:
-        matches = options
     if len(matches) != 1:
         if not options and details is None:
             raise ScientificDiagnostic('MOTIF_COLLECTION_UNAVAILABLE',
@@ -607,17 +605,12 @@ def bind_resources(args, sources, entries, answers, context=None, *, observation
                 primary_species.add(str(species))
                 if species_id:
                     taxa.add(species_id)
-    # Bind uniquely qualified scopes before offering ambiguous scopes. The
-    # captured resource answer must carry the complete effective selection.
-    ordered = sorted(requested_genomes, key=lambda key: len(requested_genomes[key][2]) != 1)
-    for key in ordered:
-        species, assembly, options = requested_genomes[key]
+    for key, (species, assembly, options) in requested_genomes.items():
         genomes[key] = select_resource(args, entries, answers, 'genome_resources', 'genome', options,
             key=key, details=dict(species=str(species), assembly=assembly))
     panels = [entry for entry in entries if entry['kind'] == 'motif_collection' and
               (not taxa or taxa <= set(entry['resource']['applicable_taxonomy_ids']))]
-    collection = select_resource(args, entries, answers, 'motif_collection_id', 'motif_collection', panels,
-                                 select_unique=bool(primary_species) or context is None)
+    collection = select_resource(args, entries, answers, 'motif_collection_id', 'motif_collection', panels)
     return genomes, collection
 
 

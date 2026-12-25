@@ -14,19 +14,14 @@ class InspectionModel(RoleModel):
     def complete(self, *, prompt, response_schema):
         value = json.loads(prompt); self.calls.append(value)
         if 'turn_schema_version' in value:
-            roles = [dict(tool='inspect_scATAC_fragments', port='source', source='source.0')]
-            if self.indexed: roles.append(dict(tool='inspect_scATAC_fragments', port='source_index', source='source.1'))
-            if self.missing and not value['dialogue'].get('pending_prerequisite'):
-                decision = dict(kind='request_roles', target='inspect_scATAC_fragments', roles=[],
-                    required_roles=[dict(tool='inspect_scATAC_fragments', port='source')])
-            elif self.missing:
-                decision = dict(kind='answer_roles', pending='@roles', roles=roles)
-            else:
-                decision = dict(kind='execute_plan', target='inspect_scATAC_fragments', roles=roles)
+            self.files = value['dialogue'].get('current_turn_sources', [])
+            decision = dict(kind='execute_plan', target='inspect_scATAC_fragments', input_files=self.files)
             return json.dumps(dict(turn_schema_version=1, decision=decision))
         return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
                 products=[dict(name='inspection',step_id='inspect',product='n_records_observed',use=[])], steps=[
-            dict(step_id='inspect', tool='inspect_scATAC_fragments', sources=[], control_dependencies=[])])))
+            dict(step_id='inspect', tool='inspect_scATAC_fragments', sources=[
+                dict(target=port,source=dict(kind='input',input=handle))
+                for port,handle in zip(('source','source_index'),self.files)], control_dependencies=[])])))
 
 
 @pytest.mark.parametrize('indexed,missing', [(False, False), (True, False), (False, True)])

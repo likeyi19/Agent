@@ -11,7 +11,8 @@ def test_matrix_cooutputs_capture_one_exact_source(app, monkeypatch, reverse):
     state = app.sessions.load('session')
     revision = state.revisions[0]
     revision_id = revision.revision_id
-    source = revision.outputs[0]
+    # Archived cooutputs predate publication IDs and retained their original step grouping.
+    source = replace(revision.outputs[0], object_id=None, source_port=None)
     outputs = (source, replace(source, name='cells', output_key='n_cells'),
                replace(source, name='features', output_key='n_features'))
     if reverse:

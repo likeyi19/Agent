@@ -44,7 +44,7 @@ def test_accepted_science_waits_for_immutable_response_without_historical_error(
         approved_source_roots=(tmp_path,), registry=service._application.registry)
     record = service.resources.register('matrix', source, label='Tiny input', attribution='Simulated fixture',
         session_id='session')
-    binding = service.resources.resolve(record.resource_id, tool_name='inspect_scATAC')
+    binding = service.resources.compose_group([record.resource_id], attachment_candidates=True)
 
     def submit_request():
         return service.submit_turn('session', 'first', 'Inspect the supplied matrix.', expected_generation=0,

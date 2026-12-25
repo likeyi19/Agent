@@ -79,8 +79,11 @@ class ScriptedModel:
         data = json.loads(prompt)
         self.calls.append(data)
         if 'turn_schema_version' in data:
-            return json.dumps(dict(turn_schema_version=1,
-                decision=dict(kind='execute_plan', target=self.target)))
+            decision=dict(kind='execute_plan', target=self.target)
+            if self.target=='inspect_scATAC':
+                self.source, = data['dialogue']['current_turn_sources']
+                decision['input_files']=[self.source]
+            return json.dumps(dict(turn_schema_version=1,decision=decision))
         if 'selection_schema_version' in response_schema.get('properties', {}):
             capability = {ADOPT: 'exact_matrix_adoption', IMPORT_FRAGMENTS: 'raw_preprocessing',
                           'inspect_scATAC': 'processed_inspection'}[self.target]
@@ -104,7 +107,8 @@ class ScriptedModel:
                        for target, key in ports]
             step = dict(step_id='import', tool=IMPORT_FRAGMENTS, sources=sources, control_dependencies=[])
         else:
-            step = dict(step_id='inspect', tool='inspect_scATAC', sources=[], control_dependencies=[])
+            step = dict(step_id='inspect', tool='inspect_scATAC', sources=[
+                dict(target='dataset',source=dict(kind='input',input=self.source))], control_dependencies=[])
         if self.output_callback is not None:
             self.output_callback()
         results = {ADOPT: [('matrix','matrix'),('matrix_h5ad','dataset')],
@@ -309,6 +313,10 @@ def test_registered_inspection_is_separate_from_matrix_qualification(local_sourc
     run = service._application.run_store.load(view.run_id)
     step, = run.steps
     assert step.tool_name == 'inspect_scATAC' and step.result['n_cells'] == 3
+    saved = service._application.sessions.load('analysis').interactions[0].submission
+    assert 'candidate_input' not in saved and saved['execution_inputs'] == {}
+    member, = saved['registered_input']['members']
+    assert (member['resource_id'], member['record_sha256']) == (binding.resource_id, binding.record_sha256)
     assert step.verification.artifact_authority is None
     assert calls == {'production': 0, 'verification': 0} and len(models) == 1
 
@@ -341,7 +349,10 @@ def test_inspection_source_drift_cannot_activate_or_recover_revision(local_sourc
     assert view.status == 'failed' and view.revision_id is None, view
     assert view.error.code == 'LOCAL_RESOURCE_INTEGRITY_INVALID'
     run = service._application.run_store.load(view.run_id)
-    assert run.lifecycle_status.value == 'SUCCEEDED'
+    # A replacement inside invocation now fails the execution guard itself.
+    assert run.lifecycle_status.value == 'FAILED'
+    assert run.steps[0].error.code == 'LOCAL_RESOURCE_INTEGRITY_INVALID'
+    assert not run.steps[0].result
     state = service._application.sessions.load('analysis')
     assert state.generation == 0 and not state.revisions and state.turn('inspect').status == 'failed'
     assert service.recover_turn('analysis', 'inspect', complete_presentation=True) == view
@@ -402,6 +413,9 @@ def test_interrupted_inspection_cannot_accept_changed_source_on_recovery(local_s
     state = service._application.sessions.load('analysis')
     assert state.generation == 0 and not state.revisions
     assert state.turn('interrupted').status == 'failed'
+    operation, = state.current_task['operations']
+    assert operation['status']=='failed' and operation['failure']=='LOCAL_RESOURCE_INTEGRITY_INVALID'
+    assert not operation['results']
     assert service.recover_turn('analysis', 'interrupted', complete_presentation=True) == view
     assert service.submit_turn('analysis', 'interrupted', 'Inspect this registered matrix.',
         expected_generation=0, registered_input=binding) == view
@@ -704,7 +718,7 @@ def test_missing_or_unsupported_declarations_are_not_guessed(local_source, tmp_p
         assert view.status == 'failed' and view.revision_id is None, view
         state=service._application.sessions.load('analysis')
         assert not state.turns and not state.revisions
-        assert state.interactions[-1].admitted['preparation_result']['status']=='INVALID'
+        assert state.current_task['operations'][0]['failure'] == view.error.code
         assert not list(service._application.run_store.root.glob('*.json'))
         assert view.error.code != 'INTERACTIVE_APPLICATION_FAILED'
         assert service._application.sessions.load('analysis').generation == 0

@@ -360,7 +360,7 @@ def test_source_replacement_rejects_new_binding_but_not_metadata(uploads):
     record = receive(uploads)
     source = Path(record.source_path)
     source.write_bytes(b'changed source')
-    assert uploads.resolve(record.resource_id, verify_source=False).resource_id == record.resource_id
+    assert uploads.resolve(record.resource_id, verify_source=False).members[0]['resource_id'] == record.resource_id
     with pytest.raises(ResourceAdmissionError) as error:
         uploads.resolve(record.resource_id)
     assert error.value.code == 'LOCAL_RESOURCE_INTEGRITY_INVALID'

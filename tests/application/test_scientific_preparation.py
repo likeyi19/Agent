@@ -82,7 +82,7 @@ def test_downstream_required_parameters_resume_same_candidate(tmp_path, generati
     assert choice['argument'] == 'effective_genome_size'
     assert '科学执行尚未开始' in first.response.text
     state=app._application.sessions.load('session')
-    candidate_id=state.interactions[-1].preparation['candidate_id']
+    candidate_id=state.interactions[-1].preparation['task_id']
     assert not state.turns and not executor.plans
     first=app.submit_turn('session','answer','',expected_generation=0,
         clarification_choice=dict(question_turn_id=first.turn_id,handle=choice['handle']),
@@ -99,7 +99,7 @@ def test_downstream_required_parameters_resume_same_candidate(tmp_path, generati
     assert plan.steps[1].arguments['effective_genome_size']==100
     assert 'genome_size_basis' not in plan.steps[1].arguments
     state=app._application.sessions.load('session')
-    assert {i.preparation['candidate_id'] for i in state.interactions}=={candidate_id}
+    assert {i.preparation['task_id'] for i in state.interactions}=={candidate_id}
     assert sum('candidate' in i.preparation for i in state.interactions)==1
     assert sum('turn_schema_version' in c for c in calls)==1
     assert sum('semantic_prompt_version' in c for c in calls)==1
@@ -115,12 +115,12 @@ def test_http_exact_parameter_uses_canonical_question_after_reload(tmp_path):
     first = app.submit_turn('session','task','Scale these counts.',expected_generation=0,execution_inputs=inputs)
     assert first.status == 'clarification'
     before = app._application.sessions.load('session')
-    candidate_id = before.interactions[0].preparation['candidate_id']
+    candidate_id = before.interactions[0].preparation['task_id']
     model.interpret = False
     with TestClient(create_app(app)) as client:
         saved = client.get('/api/v1/sessions/session/turns/task').json()
         choice, = saved['clarification_choices']
-        assert choice['handle'].startswith('spp.') and choice['candidate_id'] == candidate_id
+        assert choice['handle'].startswith('spp.') and choice['task_id'] == candidate_id
         body = dict(turn_id='answer',utterance='',expected_generation=0,
             clarification_choice=dict(question_turn_id='task',handle=choice['handle']),
             parameter_overrides=[dict(setting('kwargs',{'max_value':4}),step_id=choice['step_id'])])
@@ -135,6 +135,6 @@ def test_http_exact_parameter_uses_canonical_question_after_reload(tmp_path):
     assert executor.plans[0].steps[0].arguments['input_path'] == inputs['input_path']
     state = app._application.sessions.load('session')
     assert state.interactions[0] == before.interactions[0]
-    assert {i.preparation['candidate_id'] for i in state.interactions} == {candidate_id}
+    assert {i.preparation['task_id'] for i in state.interactions} == {candidate_id}
     assert sum('semantic_prompt_version' in call for call in model.calls) == 1
     assert sum('turn_schema_version' in call for call in model.calls) == 1

@@ -102,7 +102,6 @@ def parameter_metadata(function, metadata):
 
 FILTER_DEFAULTS = dict(min_counts=1000, min_tsse=5.0, max_counts=None, max_tsse=None)
 FILTER_FIELDS = {'obs.n_fragment': ('min_counts', 'max_counts'), 'obs.tsse': ('min_tsse', 'max_tsse')}
-DEFAULT_PEAK_REGION_KEY = 'peaks'
 QC_POPULATIONS = ('uncalled_single_sample','study_selected','depth_prefiltered','multiple_samples')
 QC_FILTER_MINIMA = ('min_counts','min_tsse')
 
@@ -138,7 +137,7 @@ def qc_lineage(value, context):
         kwargs=arguments.get('kwargs',{})
         if function=='pp.import_fragments':
             minimum=kwargs.get('min_num_fragments')
-            if (minimum is None and arguments.get('qc_thresholds')=='native_defaults'
+            if (minimum is None and active_qc(arguments) != 'otsu'
                     or isinstance(minimum,(int,float)) and minimum>0):
                 return value.step_id,'depth_prefiltered'
             if kwargs.get('whitelist') is not None or arguments.get('whitelist_path') is not None:
@@ -164,14 +163,6 @@ def qc_decision(arguments, context):
         return {'method':'native_defaults','reason':'explicit_filter_minima'},qc_lineage(arguments.get('input_path'),context)[0]
     origin,history=qc_lineage(arguments.get('input_path'),context)
     declared=arguments.get('qc_population')
-    if declared is None and history is None:
-        source = arguments.get('input_path')
-        known = {peer['qc_population'] for _, peer in context.selected.values()
-                 if peer.get('function_name') == 'pp.filter_cells' and peer.get('qc_population')
-                 and (qc_lineage(peer.get('input_path'), context)[0] == origin if origin is not None
-                      else source is not None and peer.get('input_path') == source)}
-        if len(known) == 1:
-            declared = known.pop()
     if history and declared and history!=declared and declared!='uncalled_single_sample':
         raise ScientificDiagnostic('QC_POPULATION_CONFLICT','The declared QC population conflicts with its selected source lineage.')
     population=history or declared
@@ -182,32 +173,6 @@ def qc_decision(arguments, context):
             raise ScientificDiagnostic('OTSU_INAPPLICABLE','The requested Otsu fit requires one uncalled, unprefiltered sample.')
         return {'method':'native_defaults','population':population,'reason':'otsu_inapplicable'},origin
     return {'method':None,'reason':'population_history_unknown'},origin
-
-
-def coordinate_qc(arguments, context):
-    decision,origin=qc_decision(arguments,context)
-    values={context.step_id:{'qc_selection':decision}}
-    if (origin is not None and decision['method']=='otsu'
-            and context.selected[origin][1].get('qc_thresholds')!='native_defaults'):
-        values[origin]={'qc_selection':dict(decision,role='retain_fitting_population')}
-    elif origin is not None and context.selected[origin][1].get('qc_thresholds')=='otsu':
-        from agent.orchestration.scientific_inputs import ScientificDiagnostic
-        if decision['method'] is not None:
-            raise ScientificDiagnostic('OTSU_SELECTION_CONFLICT','The import requests Otsu but the selected filter does not fit that population; supply import retention explicitly instead.')
-    elif origin is not None and context.selected[origin][1].get('qc_selection',{}).get('method')=='otsu':
-        values[origin]={'qc_selection':{'method':'native_defaults','reason':'linked_fit_not_selected'}}
-    return values
-
-
-def require_linked_qc_fit(arguments, context):
-    if arguments.get('qc_thresholds')!='otsu':return {}
-    for _,candidate in context.selected.values():
-        if (candidate.get('function_name')=='pp.filter_cells'
-                and qc_lineage(candidate.get('input_path'),context)[0]==context.step_id):
-            return {}
-    from agent.orchestration.scientific_inputs import ScientificDiagnostic
-    raise ScientificDiagnostic('OTSU_LINKED_FILTER_REQUIRED',
-        'Otsu fits filter minima, not import retention alone. Set min_num_fragments explicitly for an import-only request.')
 
 
 def peak_region_key(arguments):
@@ -230,17 +195,6 @@ def checked_raw_operand(arguments):
     return selected
 
 
-def use_default_peak_regions(arguments, context):
-    if (arguments.get('function_name')!='pp.make_peak_matrix' or arguments.get('peaks_path') is not None
-            or peak_region_key(arguments) is not None):
-        return arguments
-    for region in scientific_contract(arguments).parameters['regions']['dataset_defaults']:
-        key = 'regions.' + region
-        if context.properties(arguments.get('input_path'), (key,)).get(key):
-            return dict(arguments, kwargs={**arguments.get('kwargs', {}), 'use_rep': region})
-    return arguments
-
-
 def scientific_contract(arguments):
     from agent.orchestration.scientific_inputs import ScientificContract
     from .snapatac_raw_worker import import_storage
@@ -259,7 +213,7 @@ def scientific_contract(arguments):
                 **{'obsm.'+slot: True, **dict.fromkeys(('obs.n_fragment', 'obs.frac_dup', 'obs.frac_mito'), 'numeric')},
                 **{'obs.tsse': False, 'var.selected': False})}, effects={'cell_axis': 'new'},
             selection={'otsu':{'role':'retain_fitting_population','parameter':'min_num_fragments',
-                               'applies_if':'linked_qualified_filter'}},resolve_selection=require_linked_qc_fit)
+                               'applies_if':'explicit_import_retention'}})
     needs={'format': 'h5ad'}; output={'format': 'h5ad'}; parameters={}; effects={}; selection={}
     if name in REQUIRED:
         parameters['resources']=REQUIRED[name]
@@ -272,7 +226,6 @@ def scientific_contract(arguments):
                 'alternatives': {'peaks': 'Exact supplied or upstream BED on this coordinate system',
                     'kwargs.use_rep:list': 'Ordered explicit region list',
                     'kwargs.use_rep:str': 'Usable region table at that key in dataset.uns'},
-                'dataset_defaults': (DEFAULT_PEAK_REGION_KEY,),
                 'feature_axis': 'Use the selected region definitions',
             }
             selected=checked_raw_operand(arguments)
@@ -306,8 +259,7 @@ def scientific_contract(arguments):
         if arguments.get('qc_selection',{}).get('reason')=='population_history_unknown':
             parameters['required_ports']=('qc_population',)
         selection={'otsu':{'role':'fit_omitted_minima','parameters':QC_FILTER_MINIMA,
-                           'applies_if':'uncalled_single_sample','unknown':'ask_qc_population',
-                           'inapplicable':'native_defaults_unless_explicit_otsu'}}
+                           'applies_if':'explicit_otsu_on_uncalled_single_sample','unknown':'ask_qc_population'}}
     elif name=='pp.call_cells':
         parameters['use_rep']={'required': True, 'string_axis': 'obs', 'alternative': 'aligned_vector'}
         selected=checked_raw_operand(arguments)
@@ -321,15 +273,14 @@ def scientific_contract(arguments):
     if name == 'pp.make_peak_matrix':
         inputs['peaks'] = {'format': 'bed'}
     return ScientificContract(inputs=inputs, parameters=parameters, outputs={'dataset':output},
-                              effects=effects, selection=selection,
-                              resolve_selection=coordinate_qc if name=='pp.filter_cells' else None)
+                              effects=effects, selection=selection)
 
 
 def prepare_operation(arguments, context):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement
     contract=scientific_contract(arguments)
     function=arguments.get('function_name');kwargs=arguments.get('kwargs',{})
-    if function=='pp.filter_cells' and 'qc_selection' in arguments:
+    if function=='pp.filter_cells' and arguments.get('qc_thresholds') == 'otsu':
         decision,_=qc_decision(arguments,context)
         if decision['method'] is None:
             raise ScientificInputRequired(ScientificInputRequirement('qc_population','qc_population','scalar',

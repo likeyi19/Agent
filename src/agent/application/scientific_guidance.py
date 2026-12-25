@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from agent.schemas.orchestration import _JsonModel, _serialize, freeze_json_mapping
 from agent.orchestration.semantic_prompt import capability_details
 from . import scientific_dialogue as dialogue
+from .turn_context import result_groups
 from .session_state import canonical, digest, SessionConflictError
 from .turn_decisions import IntentError, ScientificQuestion, _object, _shape
 
@@ -93,7 +94,7 @@ def validate_admitted(state, interaction, preceding):
     for t in targets:
         _shape(t, ('revision_id', 'output_name', 'accepted_step_sha256', 'subject'))
         if not any(all(t[k] == o[k] for k in ('revision_id','output_name','accepted_step_sha256'))
-                   for group in dialogue._result_groups(interaction.snapshot, state) for o in group['members']):
+                   for group in result_groups(interaction.snapshot, state) for o in group['members']):
             raise ValueError('Guidance target outside captured evidence.')
         if t['subject'] is not None and (type(t['subject']) is not str or not t['subject']):
             raise ValueError('Invalid guidance subject.')
@@ -207,15 +208,11 @@ def context(sessions, session_id, interaction):
                   selected_evidence_count=len(a['targets']))
     resources = getattr(sessions, '_reference_resources', None)
     if resources is not None and resources.library is not None:
-        public['sequence_models'] = resources.library.sequence_models()
-    if interaction.snapshot.get('prerequisite') is not None or interaction.snapshot.get('preparation') is not None:
-        from .dialogue_execution import prerequisite_public
-        state = sessions.load(session_id)
-        public['pending_prerequisite'] = dict(
-            request=prerequisite_public(interaction, state.interactions),
-            scope='Captured research objective, user declarations and unresolved owner '
-                  'requirements. These are not accepted scientific facts, input '
-                  'qualification, execution authorization or completed prerequisites.')
+        public['shared_resources'] = resources.library.overview(getattr(sessions, '_library_entries', None))
+    from .scientific_task import public_task
+    task = sessions.load(session_id).current_task
+    if task:
+        public['current_task'] = public_task(task)
     requested = set(a.get('capability_details', ()))
     pending = public.get('pending_prerequisite', {}).get('request') or {}
     requested.add(pending.get('tool'))

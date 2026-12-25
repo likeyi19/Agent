@@ -1,4 +1,4 @@
-"""Explicit resume uses fresh Session authority and never executes the task."""
+"""Explicit resume uses fresh Session authority and submits only ready operations."""
 from pathlib import Path
 import json
 import pytest
@@ -15,13 +15,13 @@ def test_explicit_resume_reissues_question_without_replanning_or_reservation(tmp
         tool='run_scanpy', native_function='pp.scale', argument='kwargs', member='max_value'),))
     owner=LocalResourceAdmission(app._application._workspace,approved_source_roots=(tmp_path,))
     source=owner.register('counts',inputs['input_path'],input_type='h5ad',session_id='session',label='Counts',attribution='Fixture')
-    binding=owner.compose_h5ad(source.resource_id)
+    binding=owner.compose_group([source.resource_id],attachment_candidates=True)
     first=app.submit_turn('session','task','缩放此数据',expected_generation=0,
         **(dict(execution_inputs=inputs) if direct else dict(registered_input=binding)))
     assert first.status=='clarification', first.to_dict()
     before=app._application.sessions.load('session')
     task=before.interactions[-1].preparation['task_id']
-    candidate=before.interactions[-1].preparation['candidate_id']
+    candidate=before.tasks[task]['operations']
     if advance:
         class Inspection:
             def plan(self, request, registry):
@@ -35,8 +35,8 @@ def test_explicit_resume_reissues_question_without_replanning_or_reservation(tmp
         other=app.submit_turn('session','another-task','Scale another dataset.',expected_generation=0)
         assert other.status=='clarification',other.to_dict()
         waiting=app._application.sessions.load('session').interactions[-1]
-        assert waiting.preparation['task_id'] != task and waiting.preparation['candidate_id'] is not None
-        assert any(r['port']=='dataset' and r['argument']=='input_path' for r in waiting.admitted['preparation_result']['requirements'])
+        assert waiting.preparation['task_id'] != task and waiting.preparation['task_id'] is not None
+        assert any(r['port']=='dataset' and r['argument']=='input_path' for r in waiting.preparation['requirements'])
     state=app._application.sessions.load('session')
     accepted=state.results,state.turns,state.generation
     runs={p:p.read_bytes() for p in (Path(app._application.workspace_root)/'run_state').glob('*.json')}
@@ -49,19 +49,20 @@ def test_explicit_resume_reissues_question_without_replanning_or_reservation(tmp
     assert 'preparation' not in saved.interactions[-1].snapshot
     assert 'prerequisite' not in saved.interactions[-1].snapshot
     assert saved.interactions[-1].preparation['task_id']==task
-    assert saved.interactions[-1].preparation['candidate_id']==candidate
+    operations = saved.tasks[task]['operations']
+    assert [o['sources'] for o in operations] == [o['sources'] for o in candidate]
     assert len(model.calls)==calls and not executor.plans
     assert (saved.results,saved.turns,saved.generation)==accepted
     assert all(p.read_bytes()==b for p,b in runs.items())
     assert saved.interactions[:len(before.interactions)]==before.interactions
     if change_source:
         assert result.status=='failed' and result.error.code=='PREPARATION_SOURCE_CHANGED',result.to_dict()
-        assert saved.interactions[-1].admitted['preparation_result']['status']=='INVALID'
+        assert operations[0]['failure'] == result.error.code
     else:
         assert result.status=='clarification', result.to_dict()
         assert result.clarification_choices[0]['handle']!=first.clarification_choices[0]['handle']
-        assert 'max_value' in result.response.text
-        assert saved.interactions[-1].admitted['preparation_result']['status']=='NEEDS_INPUT'
+        assert any(c.get('member') == 'max_value' for c in result.clarification_choices)
+        assert saved.interactions[-1].preparation['requirements'] and operations == candidate
         rejected=app.submit_turn('session','stale','',expected_generation=state.generation,
             clarification_choice=dict(question_turn_id='task',handle=first.clarification_choices[0]['handle']),
             parameter_overrides=[dict(tool='run_scanpy',native_function='pp.scale',argument='kwargs',
@@ -83,7 +84,7 @@ def test_direct_source_task_pin_revalidates_exact_bytes(tmp_path, change_source)
 def test_interrupted_answer_can_resume_once_without_reacquiring_candidate(tmp_path, monkeypatch, change_context):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
-    from agent.application import scientific_preparation
+    from agent.application import dialogue_execution
     from agent.application.interactive import InteractiveBoundaryError
     from test_structured_interaction import answer
 
@@ -92,14 +93,14 @@ def test_interrupted_answer_can_resume_once_without_reacquiring_candidate(tmp_pa
     first = app.submit_turn('session', 'task', 'Scale the dataset.', expected_generation=0, execution_inputs=inputs)
     calls = list(model.calls)
     entered, release = Event(), Event()
-    compile_analysis = scientific_preparation.compile_analysis
+    execute = dialogue_execution.execute
 
     def interrupt(*args, **kwargs):
         entered.set()
         assert release.wait(10)
-        raise RuntimeError('Interrupted at compilation')
+        raise RuntimeError('Interrupted before reservation')
 
-    monkeypatch.setattr(scientific_preparation, 'compile_analysis', interrupt)
+    monkeypatch.setattr(dialogue_execution, 'execute', interrupt)
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = pool.submit(answer, app, first, 'answer', 'kwargs', {'max_value': 5})
         try:
@@ -118,7 +119,7 @@ def test_interrupted_answer_can_resume_once_without_reacquiring_candidate(tmp_pa
 
     before = app._application.sessions.load('session')
     assert not before.turns and before.interactions[1].preparation['answers'][0]['value'] == 5
-    monkeypatch.setattr(scientific_preparation, 'compile_analysis', compile_analysis)
+    monkeypatch.setattr(dialogue_execution, 'execute', execute)
     if change_context:
         class Inspection:
             def plan(self, request, registry):
@@ -139,53 +140,38 @@ def test_interrupted_answer_can_resume_once_without_reacquiring_candidate(tmp_pa
     def resume(turn_id):
         return app.submit_turn('session', turn_id, '', expected_generation=0, resume_task_id=first.preparation_task_id)
     done = resume('resume')
-    assert done.error.code == 'TEST_SCIENCE_WITHHELD', done.to_dict()
     assert resume('resume') == done
+    assert done.error.code == 'TEST_SCIENCE_WITHHELD', done.to_dict()
     assert resume('another-resume').error.code == 'PREPARATION_RESUME_UNAVAILABLE'
     assert len(executor.plans) == 1
     assert executor.plans[0].steps[0].arguments['kwargs']['max_value'] == 5
     assert model.calls == calls
     after = app._application.sessions.load('session')
     assert after.interactions[:len(before.interactions)] == before.interactions
-    assert after.interactions[-2].preparation['candidate_id'] == before.interactions[0].preparation['candidate_id']
+    assert after.interactions[3].preparation['task_id'] == before.interactions[0].preparation['task_id']
     assert len(after.turns) == 1
 
 
 @pytest.mark.parametrize('changed', ['selected', 'unused'])
 def test_candidate_less_resume_checks_declared_file_but_not_unused_offers(tmp_path, monkeypatch, changed):
-    from agent.tools.analysis import annotation_input
-    monkeypatch.setattr(annotation_input, "observe", annotation_input._observe)
-    import anndata as ad
-    import numpy as np
-    from agent.application import InteractiveAgentApplication
-    from agent.application.raw_handoff import AnnotationDeclaration, declaration_dict
-    from agent.orchestration import PlanningModelProfile
-    from agent.providers import PlanningModelFactoryRegistry
-    calls=[]
-    class Model:
-        model_id='declared-source-resume'
-        def complete(self, *, prompt, response_schema):
-            value=json.loads(prompt);calls.append(value)
-            if value.get('focus')=='outcome':
-                from test_response_contracts import OutcomeModel
-                return OutcomeModel('Please supply the scientific declarations.').complete(prompt=prompt,response_schema=response_schema)
-            assert 'turn_schema_version' in value
-            return json.dumps(dict(turn_schema_version=1,decision=dict(kind='request_roles',
-                target='annotate_scATAC_cell_types',required_roles=[],roles=[],
-                annotation=declaration_dict(AnnotationDeclaration(source='source.0')))))
-    app=InteractiveAgentApplication(tmp_path/'workspace',approved_source_roots=(tmp_path,),
-        model_profiles=(PlanningModelProfile('offline','scripted',Model.model_id),),default_profile_id='offline',
-        planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted':lambda _:Model()}))
+    from test_direct_task import Script, service, operation, file_input, product, datasets
+    model = Script()
+    from agent.tools.analysis.cell_concatenation import TOOL
+    model.target = TOOL
+    app = service(tmp_path, model)
     app.create_session('session')
-    records={}
-    for name in ('selected','unused'):
-        path=tmp_path/(name+'.h5ad');ad.AnnData(np.eye(3)).write_h5ad(path)
-        records[name]=app.resources.register(name,path,input_type='h5ad',session_id='session',label=name,attribution='Fixture')
-    group=app.resources.compose_group([r.resource_id for r in records.values()],attachment_candidates=True)
-    first=app.submit_turn('session','task','Annotate the selected source.',expected_generation=0,registered_input=group)
-    assert first.status=='clarification',first.to_dict()
-    before=app._application.sessions.load('session')
-    assert before.interactions[-1].preparation['candidate_origin'] is None
+    records = {key: app.resources.register(key, path, input_type='h5ad', session_id='session',
+               label=key, attribution='fixture') for key, path in
+               zip(('selected', 'second', 'unused'), datasets(tmp_path, ['ab', 'bc', 'ac']))}
+    ids = [r.resource_id for r in records.values()]
+    model.select = lambda d: dict(input_files=model.files[:2])
+    model.proposal = lambda: dict(kind='plan', steps=[operation('merge', TOOL,
+        *(file_input(h, 'datasets') for h in model.files[:2]))], products=[product('merge')])
+    first = app.submit_turn('session', 'task', 'Combine the first two matrices.', expected_generation=0,
+        registered_input=app.resources.compose_group(ids, attachment_candidates=True), attachment_ids=ids)
+    assert first.status == 'clarification', first.to_dict()
+    before = app._application.sessions.load('session')
+    calls = len(model.calls)
     original_bytes=Path(records[changed].source_path).read_bytes()
     Path(records[changed].source_path).write_bytes(b'changed bytes')
     resumed=app.submit_turn('session','resume','',expected_generation=0,resume_task_id=first.preparation_task_id)
@@ -198,5 +184,5 @@ def test_candidate_less_resume_checks_declared_file_but_not_unused_offers(tmp_pa
         assert resumed.status=='clarification',resumed.to_dict()
     state=app._application.sessions.load('session')
     assert state.interactions[:len(before.interactions)]==before.interactions
-    assert not state.turns and not state.revisions and sum('turn_schema_version' in c for c in calls)==1 and not any('semantic_prompt_version' in c for c in calls)
+    assert not state.turns and not state.revisions and len(model.calls) == calls
     assert ResearchAgentApplication(app._application.workspace_root).sessions.load('session')==state

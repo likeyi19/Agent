@@ -48,7 +48,6 @@ from agent.schemas import (
     ErrorCategory,
     JsonValue,
     RunStatus,
-    StepOutputRef,
     VerificationCheck,
     VerificationResult,
 )
@@ -762,7 +761,10 @@ _TOOL_PROJECTIONS: Mapping[str, _ToolProjection] = {
 }
 
 
-def tool_projection(tool_name, result):
+def tool_projection(tool_name, result, *, spec=None):
+    if spec is not None and spec.scalar_calculation:
+        fields = tuple(spec.result_contract.required_fields)
+        return _ToolProjection(frozenset(fields), fields, spec.recovery_policy_version)
     projection = _TOOL_PROJECTIONS.get(tool_name)
     if tool_name == representation.RDI_TRAIN and 'analysis_path' not in result:
         manifest, model, _ = projection.artifacts
@@ -848,31 +850,6 @@ def _sha256_bytes(value: bytes) -> str:
 
 def _sha256_json(value: object) -> str:
     return _sha256_bytes(_canonical_json_bytes(value))
-
-
-def _resolved_arguments_match(
-    step: object,
-    resolved_arguments: Mapping[str, object],
-    verified_results: Mapping[str, Mapping[str, object]],
-) -> bool:
-    arguments = getattr(step, "arguments", None)
-    if not isinstance(arguments, Mapping) or set(arguments) != set(resolved_arguments):
-        return False
-    for name, planned in arguments.items():
-        from agent.schemas.prior_output import PriorOutputRef
-        if isinstance(planned, PriorOutputRef):
-            from agent.orchestration.prior_outputs import resolve
-            expected = resolve(planned)
-        elif isinstance(planned, StepOutputRef):
-            producer = verified_results.get(planned.step_id)
-            if producer is None or planned.output_key not in producer:
-                return False
-            expected = producer[planned.output_key]
-        else:
-            expected = planned
-        if _plain_json(resolved_arguments[name]) != _plain_json(expected):
-            return False
-    return True
 
 
 def _project_artifacts(
@@ -1029,8 +1006,6 @@ def _project_evidence(
     registry_identities: list[dict[str, JsonValue]] = []
     ordered = plan.stable_topological_steps()
     from agent.orchestration.executor import PlanExecutor, _TraceRecorder
-    if any(step.tool_name not in _TOOL_PROJECTIONS for step in ordered):
-        raise AnalysisEvidenceError("EVIDENCE_TOOL_UNSUPPORTED", "Unsupported evidence tool.")
     executor = PlanExecutor(registry)
     published = {s.step_id for s in run_result.steps
                  if 'continuous_operations' not in (s.resolved_arguments or {}) and 'execution_unit' not in (s.result or {})}
@@ -1039,7 +1014,6 @@ def _project_evidence(
         step_result = by_id[step.step_id]
         if step.step_id in deferred:
             continue
-        projection = _TOOL_PROJECTIONS[step.tool_name]
         try:
             spec = registry.get(step.tool_name)
         except Exception as exc:
@@ -1047,6 +1021,9 @@ def _project_evidence(
                 "EVIDENCE_TOOL_UNSUPPORTED",
                 "Analysis evidence requires every source tool in the supplied registry.",
             ) from exc
+        projection = tool_projection(step.tool_name, step_result.result, spec=spec)
+        if projection is None:
+            raise AnalysisEvidenceError("EVIDENCE_TOOL_UNSUPPORTED", "Unsupported evidence tool.")
         if (
             frozenset(spec.result_contract.required_fields)
             != projection.contract_fields
@@ -1064,10 +1041,8 @@ def _project_evidence(
             metadata = receipt[2]
         else:
             metadata = {}
-            arguments_match = (_resolved_arguments_match(step, step_result.resolved_arguments, verified_results)
-                if len(unit) == 1 else _plain_json(executor.resolve_unit(unit, verified_results, _TraceRecorder()))
-                    == _plain_json(step_result.resolved_arguments))
-            if not arguments_match:
+            expected = executor.resolve_unit(unit, verified_results, _TraceRecorder())
+            if _plain_json(expected) != _plain_json(step_result.resolved_arguments):
                 raise AnalysisEvidenceError(
                     "EVIDENCE_SOURCE_ARGUMENTS_INVALID",
                     "Source resolved arguments do not match verified plan bindings.",
@@ -1109,7 +1084,6 @@ def _project_evidence(
                     "Fresh source-step verification failed.",
                 )
 
-        projection = tool_projection(step.tool_name, step_result.result)
 
         for member in executor.unit_members(unit, step_result):
             if member != by_id[member.step_id]:
@@ -1286,6 +1260,7 @@ def _project_evidence(
                 "tool_name": step.tool_name,
                 "attempt_count": step_result.attempt_count,
                 "facts": facts,
+                **({'scalar_calculation':True} if spec.scalar_calculation else {}),
                 "verification": {
                     "freshly_verified": True,
                     "passed": True,

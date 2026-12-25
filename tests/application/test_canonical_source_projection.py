@@ -13,7 +13,6 @@ pytestmark = pytest.mark.usefixtures('isolated_binding_catalog')
 
 
 from agent.application.local_resources import LocalResourceAdmission
-from agent.application.raw_handoff import AnnotationDeclaration
 from agent.application.session_state import AnalysisSession
 from agent.schemas.orchestration import _serialize
 import test_offered_source_binding as offered
@@ -47,10 +46,10 @@ class ProjectionModel:
                     arguments=[offered.number(offered.OLD, '2')])
             else:
                 field = self.pending_field
-                declaration = AnnotationDeclaration(source='source.0')
+                declaration = dict(source='source.0')
                 decision = dict(kind='request_roles', required_roles=[], roles=[], arguments=[],
                     target='annotate_scATAC_cell_types',
-                    **{field: asdict(declaration)})
+                    **{field: declaration})
         elif self.continue_fixed:
             decision = dict(kind='answer_roles', pending='@roles', arguments=[],
                             roles=[dict(offered.PORT, source='source.0')])

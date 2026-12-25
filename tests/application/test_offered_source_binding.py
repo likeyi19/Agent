@@ -16,7 +16,6 @@ pytestmark = pytest.mark.usefixtures('isolated_binding_catalog')
 from scipy import sparse
 
 from agent.application import InteractiveAgentApplication
-from agent.application.raw_handoff import AnnotationDeclaration
 from agent.orchestration import build_default_tool_registry
 from agent.providers import PlanningModelFactoryRegistry
 from agent.schemas.orchestration import _serialize
@@ -55,14 +54,14 @@ class Model:
                 if self.raw_pending:
                     decision = dict(kind='request_roles', target='annotate_scATAC_cell_types',
                         required_roles=[], roles=[], arguments=[],
-                        annotation=asdict(AnnotationDeclaration(source='source.0')))
+                        annotation=dict(source='source.0'))
                 else:
                     decision = dict(kind='request_roles', target='mock_embed_cells',
                         required_roles=[PORT], roles=[], arguments=[number(text, '2')])
             elif self.raw_new:
                 decision = dict(kind='request_roles', target='annotate_scATAC_cell_types',
                     required_roles=[], roles=[], arguments=[],
-                    annotation=asdict(AnnotationDeclaration(source='source.1')))
+                    annotation=dict(source='source.1'))
             elif self.request_new:
                 decision = dict(kind='request_roles', target='mock_embed_cells',
                     required_roles=[PORT], roles=[], arguments=[number(text, '3')])

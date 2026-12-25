@@ -100,7 +100,7 @@ def test_variant_model_uses_qualified_assembly_equivalence():
             genome=dict(fasta=dict(sha256='same'), fai=dict(sha256=index))))
     resource = dict(method='epizoo', species='human', assembly='hg38', files={})
     entry = dict(kind='representation_model', id='m', resource=resource)
-    args = dict(assembly='GRCh38', weights_path='weights', seam_weights_path='seam', seam_weights_sha256='pin')
+    args = dict(assembly='GRCh38', model_resource_id=entry['id'], weights_path='weights', seam_weights_path='seam', seam_weights_sha256='pin')
     training = dict(species='human', assembly='GRCh38')
     def resolve(index):
         entries = [entry, genome('hg38', 'index'), genome('GRCh38', index)]

@@ -38,8 +38,6 @@ def catalog_choice(options, key, selections):
             if entry['id'] == chosen:
                 return entry['id']
         raise ValueError('The selected association resource is no longer applicable to its genomic scope.')
-    if len(options) == 1:
-        return options[0]['id']
     field = 'association_selections'
     raise ScientificInputRequired(ScientificInputRequirement(field, field, 'resource', member=key,
         offers=tuple(dict(handle=e['id'], label=f"{e['label']} · {e['version']} · {e['resource']['species']} "
@@ -80,7 +78,9 @@ def prepare_catalog(args, scope_groups, supplied_scopes):
         candidates = [entry for entry in matches if compatible[entry['id']]]
         if not candidates:
             raise ValueError('The requested indexed association resource or traits have no compatible selected genomic scope.')
-        identity = catalog_choice(candidates, 'requested association resource', selections)
+        requested = args.get('catalog_resource')
+        exact = [e['id'] for e in candidates if requested and requested in (e['id'], e['label'], e['version'])]
+        identity = exact[0] if len(exact) == 1 else catalog_choice(candidates, 'requested association resource', selections)
         chosen[identity] = args.get('catalog_traits')
         covered.update(compatible[identity])
     for key, value in selections.items():

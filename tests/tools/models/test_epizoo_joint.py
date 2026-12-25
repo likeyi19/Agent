@@ -168,7 +168,7 @@ def test_prepare_joint_population_keeps_measurements_and_roles_local(tmp_path):
     registry = build_default_tool_registry()
     parent = StepOutputRef('init', 'manifest_path')
     selected = {'init': (JOINT, dict(reference_species='human', species='Mus musculus', assembly='mm10'))}
-    context = OperationPreparationContext(registry.get(POSTTRAIN), 'train', registry, selected, {}, {}, [], None, None, {})
+    context = OperationPreparationContext(registry.get(POSTTRAIN), 'train', registry, selected, {}, {}, [], None, None)
 
     def dataset(name, species, assembly, measurement=None, value=1.0):
         data = ad.AnnData(np.full((1, 1), value), uns=dict(species=species, assembly=assembly))

@@ -296,7 +296,7 @@ def test_sequence_weights_need_the_fixed_embeddings(app, tmp_path, monkeypatch):
     def bind_model(**options):
         payload = dict(package='epizoo', function='function', inputs=dict(model=dict(weights, **options)),
                        parameters={}, outputs={}, call_id='sequence', expected_generation=0)
-        return owner.arguments(bind(app, 'native', payload)[1].steps[0].arguments)['inputs']['model']
+        return owner.arguments(bind(app, 'native', payload)[0].inputs)['inputs']['model']
     with pytest.raises(ValueError, match='group_embeddings'):
         bind_model()
     for source in (embeddings.tolist(), dict(resource_id=register('embeddings'))):
@@ -687,7 +687,7 @@ def test_installed_and_uploaded_backbones_and_exact_classifier(app, tmp_path, mo
         entry = dict(architecture='EpiAgent_supervised', **kwargs)
         payload = dict(package='epiagent', function='function', inputs=dict(model=entry),
                        parameters={}, outputs={}, call_id='classifier', expected_generation=0)
-        return owner.arguments(bind(app, 'native', payload)[1].steps[0].arguments)['inputs']['model']
+        return owner.arguments(bind(app, 'native', payload)[0].inputs)['inputs']['model']
 
     labels = ['B','A']
     installed = binding(adapter='model', model_resource_id=resource['id'], classes=labels)
@@ -739,7 +739,7 @@ def test_native_export_identifies_exact_model(app, tmp_path, monkeypatch, archit
         entry = dict(adapter='weights', resource_id=resource.resource_id, config=info, **settings)
         payload = dict(package=info['package'], function='function', inputs=dict(model=entry),
                        parameters={}, outputs={}, call_id='restore', expected_generation=0)
-        return owner.arguments(bind(app, 'native', payload)[1].steps[0].arguments)['inputs']['model']
+        return owner.arguments(bind(app, 'native', payload)[0].inputs)['inputs']['model']
 
     restored = worker.construct(binding(), tmp_path)
     assert type(restored) is type(model)

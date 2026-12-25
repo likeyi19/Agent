@@ -287,8 +287,6 @@ def _resource(args, entries, answers, field, kind, *, key=None, details=None, ap
     else:
         bindings = dict(answer or {}, **args.get(field, {}))
         current = bindings.get(key)
-    if current is None and len(options) == 1:
-        current = options[0]['id']
     if current not in {row['id'] for row in options}:
         requirement = dict(port=field, argument=field, kind='resource')
         if options:

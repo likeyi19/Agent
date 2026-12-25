@@ -28,19 +28,14 @@ def test_mixed_source_field_and_numeric_provenance_reuse_captured_scope_without_
     member = dict(resource_id='local-' + 'a'*64, record_sha256='b'*64,
         source_sha256='c'*64, source_path='/accepted/reference.h5ad', input_type='h5ad', label='Reference')
     unbound = RegisteredInputGroup((member,), {}, attachment_candidates=True)
-    roles = [dict(tool='evaluate_cell_clustering', port='ground_truth_dataset', source='source.0')]
-    values = dict(run_scanpy__tl_leiden__kwargs={'resolution':.6}, label_key=field, reference_h5ad_path=member['source_path'])
-    arguments = [dict(tool='run_scanpy',native_function='tl.leiden',argument='kwargs',literal='0.6',start=15,end=18,
-        members=[dict(name='resolution',kind='number',literal='0.6',start=15,end=18)]),
-        dict(tool='evaluate_cell_clustering',argument='label_key',source='source.0',mode=mode,
-             value=field,literal=literal,start=start,end=start+len(literal))]
-    arguments[0]['start'] = text.index('0.6'); arguments[0]['end'] = arguments[0]['start'] + 3
-    snapshot = dict(dialogue=dict(source_view=dict(execution_inputs={},registered_input=unbound.attribution()),
-        source_fields=[dict(source='source.0',resource_id=member['resource_id'],source_sha256=member['source_sha256'],
-                            fields=[field] if mode == 'offered' else [],complete=mode == 'offered')]))
-    admitted = dict(kind='execute',operation='plan',request_id='science',inputs=values,roles=roles,
-        registered_input=RegisteredInputGroup((member,),values,roles=roles,attachment_candidates=True).attribution(),
-        arguments=arguments)
+    handle = 'source.' + member['resource_id']
+    snapshot = {}
+    values = dict(reference_h5ad_path=member['source_path'])
+    settings = [dict(step_id='cluster',tool='run_scanpy',argument='kwargs',value={'resolution':.6}),
+                dict(step_id='evaluate',tool='evaluate_cell_clustering',argument='label_key',
+                     source=handle, value=field, origin=mode)]
+    admitted = dict(kind='execute',operation='plan',request_id='science', inputs=values,
+        file_inputs=dict(evaluate=dict(reference_h5ad_path=[member])), explicit_settings=settings)
     interaction = Interaction('turn',text,None,0,snapshot,status='admitted',admitted=admitted)
     planned = (PlanStep('cluster','run_scanpy',dict(function_name='tl.leiden',kwargs={'resolution':.6})),
                PlanStep('evaluate','evaluate_cell_clustering',dict(label_key=field,reference_h5ad_path=member['source_path'])))
@@ -65,9 +60,9 @@ def test_mixed_source_field_and_numeric_provenance_reuse_captured_scope_without_
         changed = dict(admitted)
         bad_target, bad_step = target, step
         if mutation == 'source':
-            changed['arguments'] = [arguments[0],dict(arguments[1],source='source.1')]
+            changed['explicit_settings'] = [settings[0],dict(settings[1],source='source.1')]
         elif mutation == 'admitted':
-            changed['inputs'] = dict(values,label_key='different')
+            changed['explicit_settings'] = [settings[0],dict(settings[1],value='different')]
         elif mutation == 'planned':
             bad_target = PlanStep('evaluate','evaluate_cell_clustering',dict(label_key='different'))
         else:
@@ -281,7 +276,7 @@ def test_native_numeric_attribution_rejects_type_or_value_substitution(app,monke
     declaration=dict(tool='run_scanpy',native_function='tl.leiden',argument='kwargs',literal='1.0',start=start,end=start+3,
         members=[dict(name='resolution',kind='number',literal='1.0',start=start,end=start+3)])
     admitted=dict(kind='execute',operation='plan',request_id='science',
-        inputs={'run_scanpy__tl_leiden__kwargs':{'resolution':1.0}},arguments=[declaration])
+        explicit_settings=[dict(declaration,step_id='cluster',value={'resolution':1.0})])
     interaction=Interaction('turn',text,None,0,{},status='admitted',admitted=admitted)
     planned=PlanStep('cluster','run_scanpy',dict(function_name='tl.leiden',kwargs={'resolution':1.0}))
     run=N(run_id='science:run',request_id='science',plan=N(steps=(planned,)))
@@ -307,7 +302,6 @@ def test_native_numeric_attribution_rejects_type_or_value_substitution(app,monke
 def test_repeated_native_parameter_evidence_uses_each_step_value(app,monkeypatch,changed):
     from types import SimpleNamespace
     from agent.application.session_state import Interaction
-    from agent.application.dialogue_execution import _bind_arguments
     from agent.application.turn_decisions import _scientific_arguments
     from agent.application.dialogue_evidence import _explicit_user_parameter_facts, _Unavailable
     import h5py
@@ -318,8 +312,7 @@ def test_repeated_native_parameter_evidence_uses_each_step_value(app,monkeypatch
         rows.append(dict(tool='run_scanpy',native_function='tl.leiden',argument='kwargs',step_id=sid,
             literal=value,start=start,end=start+3,
             members=[dict(name='resolution',kind='number',literal=value,start=start,end=start+3)]))
-    values=_bind_arguments(app.registry,text,{},_scientific_arguments(rows))
-    admitted=dict(kind='execute',operation='plan',request_id='science',inputs=values,arguments=rows)
+    admitted=dict(kind='execute',operation='plan',request_id='science',explicit_settings=[dict(row,value={'resolution':float(row['literal'])}) for row in rows])
     interaction=Interaction('turn',text,None,0,{},status='admitted',admitted=admitted)
     planned=tuple(PlanStep(sid,'run_scanpy',dict(function_name='tl.leiden',kwargs={'resolution':value}))
                   for sid,value in [('left',.7),('right',1.0)])

@@ -42,6 +42,7 @@ _GROUPS_ATTRIBUTION = 'Browser-supplied cell grouping TSV; scientific derivation
 _ATTRIBUTION = 'Browser-supplied H5AD; scientific provenance unverified.'
 _FRAGMENTS_ATTRIBUTION = 'Browser-supplied external fragments; scientific provenance unverified.'
 _BAM_ATTRIBUTION = 'Browser-supplied BAM; scientific provenance unverified.'
+_READ_ATTRIBUTION = 'Browser-supplied FASTQ; read role and scientific provenance unverified.'
 _FASTQ_ATTRIBUTION = 'Browser-supplied FASTQ member with explicit read attribution; scientific provenance unverified.'
 _FASTQ_COLLECTION_ATTRIBUTION = 'Browser-completed explicit FASTQ library; scientific qualification unverified.'
 _STATUS = {
@@ -181,7 +182,10 @@ class H5ADUploadAdmission:
         elif record.input_type == 'bam':
             valid = record.attribution == _BAM_ATTRIBUTION and _BAM_NAME.fullmatch(path.name)
         elif record.input_type == 'fastq':
-            valid = (record.attribution == _FASTQ_ATTRIBUTION and record.fastq_member is not None
+            valid = (record.attribution in (_FASTQ_ATTRIBUTION, _READ_ATTRIBUTION)
+                     and re.fullmatch(r'[0-9a-f]{64}\.fastq', path.name)
+                     if record.session_id is not None else
+                     record.attribution == _FASTQ_ATTRIBUTION and record.fastq_member is not None
                      and path.name == self._fastq_name(record.fastq_member))
         else:
             valid = False
@@ -208,7 +212,8 @@ class H5ADUploadAdmission:
         self._check_directories()
         choices = []
         for record in self.resources.session_records(session_id):
-            if record.attribution not in (_ATTACHMENT_ATTRIBUTION, _ATTRIBUTION):
+            if record.attribution not in (_ATTACHMENT_ATTRIBUTION, _ATTRIBUTION, _GROUPS_ATTRIBUTION,
+                                          _FRAGMENTS_ATTRIBUTION, _BAM_ATTRIBUTION, _FASTA_ATTRIBUTION, _FASTQ_ATTRIBUTION, _READ_ATTRIBUTION):
                 continue
             self._owned(record)
             if not available_only:
@@ -228,7 +233,7 @@ class H5ADUploadAdmission:
             self._check_directories()
             return tuple(record.public()
                          for record in self._uploaded_records(listing='choices')
-                         if record.input_type in ('h5ad', 'groups', 'external_fragments', 'bam', 'fastq')
+                         if record.input_type in ('h5ad', 'groups', 'external_fragments', 'bam', 'fastq', 'fasta')
                          and getattr(record, 'session_id', None) is None)
         except (ResourceAdmissionError, UploadError):
             raise
@@ -265,19 +270,11 @@ class H5ADUploadAdmission:
     def resolve(self, resource_id, *, scientific_inputs=None,
                 resource_choice=None, verify_source=True):
         record = self._owned(self.resources.load(resource_id))
-        # The facade owns new-consumption versus completed-retry lifetime checks.
-        # Metadata-only transport resolution must not reopen a historical source.
-        if isinstance(record, LocalResourceCollectionRecord) or record.input_type in ('external_fragments','bam'):
-            return self.resources.compose_native(resource_id, scientific_inputs or {}, resource_choice=resource_choice,
-                verify_source=verify_source)
-        if record.input_type == 'fastq':
-            raise ResourceAdmissionError('FASTQ_COLLECTION_REQUIRED')
-        if scientific_inputs is not None:
-            return self.resources.compose_h5ad(resource_id, scientific_inputs,
-                resource_choice=resource_choice,
-                verify_source=verify_source)
-        return self.resources.resolve(resource_id, tool_name='inspect_scATAC',
-            resource_choice=resource_choice, verify_source=verify_source)
+        selection = self.resources.compose_group([record.resource_id], scientific_inputs,
+            resource_choice=resource_choice, attachment_candidates=True)
+        if verify_source:
+            self.resources.validate_members(selection.members)
+        return selection
 
     async def receive(self, upload_id, filename, chunks, *, expected_size=None,
                       input_type='h5ad', index_filename=None, source_size=None, fastq_member=None, session_id=None):
@@ -292,10 +289,9 @@ class H5ADUploadAdmission:
                 or any(not c.isprintable() for c in session_id)):
             raise UploadError('UPLOAD_REQUEST_INVALID')
         paired = index_filename is not None or source_size is not None
-        if (input_type not in ('attachment', 'h5ad', 'external_fragments', 'bam', 'fastq', 'groups', 'fasta')
-                or session_id is not None and input_type not in ('h5ad', 'attachment')):
+        if input_type not in ('attachment', 'h5ad', 'external_fragments', 'bam', 'fastq', 'groups', 'fasta'):
             raise UploadError('UPLOAD_REQUEST_INVALID')
-        if input_type == 'fastq':
+        if input_type == 'fastq' and (fastq_member is not None or session_id is None):
             fastq_member = self.resources.fastq_member_declaration(fastq_member)
         elif fastq_member is not None:
             raise UploadError('UPLOAD_REQUEST_INVALID')
@@ -314,7 +310,7 @@ class H5ADUploadAdmission:
                 raise UploadError('UPLOAD_TOO_LARGE', max_bytes=self.max_bytes)
         if not self._slots.acquire(blocking=False):
             raise UploadError('UPLOAD_BUSY')
-        if input_type == 'fastq':
+        if input_type == 'fastq' and session_id is None:
             slot = {key: value for key, value in fastq_member.items() if key != 'compression'}
             token = hashlib.sha256(b'agent.web-fastq-member.v1\0' + canonical(slot)).hexdigest()
             destination = self.completed / self._fastq_name(fastq_member)
@@ -322,6 +318,8 @@ class H5ADUploadAdmission:
             attribution = _FASTQ_ATTRIBUTION
         else:
             domain, suffix, prefix, attribution = {
+                'fastq': (b'agent.web-session-fastq.v1\0', '.fastq', 'web-session-fastq:',
+                          _FASTQ_ATTRIBUTION if fastq_member else _READ_ATTRIBUTION),
                 'attachment': (b'agent.web-attachment-upload.v1\0', '.attachment', 'web-attachment-upload:', _ATTACHMENT_ATTRIBUTION),
                 'h5ad': (b'agent.web-h5ad-upload.v1\0', '.h5ad', 'web-h5ad-upload:', _ATTRIBUTION),
                 'fasta': (b'agent.web-fasta-upload.v1\0', '.fa', 'web-fasta-upload:', _FASTA_ATTRIBUTION),
@@ -355,7 +353,7 @@ class H5ADUploadAdmission:
                     or accepted.label != filename or (accepted.source_index is not None) != paired
                     or accepted.fastq_member != fastq_member or accepted.session_id != session_id):
                 raise UploadError('UPLOAD_CONFLICT')
-            if fastq_member is not None:
+            if fastq_member is not None and session_id is None:
                 # Role slots are immutable across transfer IDs too, including a
                 # changed compression declaration that would choose another path.
                 for record in self._uploaded_records(listing='fastq_members'):

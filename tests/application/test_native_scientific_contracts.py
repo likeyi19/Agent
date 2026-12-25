@@ -17,7 +17,7 @@ from agent.tools.analysis.snapatac_raw import BARCODE_EXTRACTION, BARCODE_CHOICE
 def context(selected=None, tool='run_snapatac2', answers=None, observe=True):
     registry=build_default_tool_registry()
     return OperationPreparationContext(registry.get(tool),'method',registry,selected or {},
-        {},answers or {},[],None,None,{},observe_existing=observe)
+        {},answers or {},[],None,None,observe_existing=observe)
 
 
 @pytest.mark.parametrize('kwargs', [{}, {'barcode_tag':None}, {'barcode_regex':None},
@@ -92,10 +92,11 @@ def test_peak_matrix_requires_a_region_source_and_accepts_the_macs3_port(tmp_pat
     analysis = analyze_candidate(req, unbound, registry)
     assert analysis.disposition is AnalysisDisposition.NEEDS_INPUT
     assert [(need.step_id, need.port) for need in analysis.requirements] == [('matrix', 'peaks')]
-    macs = SemanticPlanStep('call', 'call_scATAC_peaks', (Input('dataset', 'input_path'),))
+    from agent.orchestration.semantic_compiler import SemanticValue
+    macs = SemanticPlanStep('call', 'call_scATAC_peaks', (Input('dataset', 'input_path'),
+        SemanticValue('effective_genome_size', 100), SemanticValue('genome_size_basis', 'technical fixture')))
     matrix = SemanticPlanStep('matrix', 'run_snapatac2', sources + (Output('peaks', 'call', 'peaks'),))
-    composed = analyze_candidate(req, SemanticPlanCandidate((matrix, macs)), registry,
-        bindings={'call': {'effective_genome_size': 100, 'genome_size_basis': 'technical fixture'}})
+    composed = analyze_candidate(req, SemanticPlanCandidate((matrix, macs)), registry)
     assert composed.disposition is AnalysisDisposition.COMPLETE, composed.error
     assert [op.step_id for op in composed.operations] == ['call', 'matrix']
     assert composed.operations[1].arguments['peaks_path'] == StepOutputRef('call', 'peaks_path')
@@ -110,6 +111,11 @@ def test_peak_region_table_and_explicit_list_are_effective_inputs(tmp_path):
     dataset.write_h5ad(path)
     ctx = context()
     args = dict(function_name='pp.make_peak_matrix', input_path=str(path), kwargs={'use_x': True})
+    from agent.orchestration.scientific_inputs import ScientificInputRequired
+    with pytest.raises(ScientificInputRequired) as pending:
+        prepare_operation(args, ctx)
+    assert pending.value.requirements[0].port == 'peaks'
+    args['kwargs']['use_rep'] = 'peaks'
     prepared = prepare_operation(args, ctx)
     assert prepared['kwargs']['use_rep'] == 'peaks'
     validate_input_properties(prepared, ctx)
@@ -130,7 +136,7 @@ def test_exact_choice_then_value_rechecks_same_candidate_without_model(tmp_path,
         execution_inputs=dict(input_path=str(path)))
     assert first.status=='clarification',first.to_dict()
     saved=app._application.sessions.load('session');origin=saved.interactions[0]
-    cid=origin.preparation['candidate_id'];calls=len(model.calls)
+    cid=origin.preparation['task_id'];calls=len(model.calls)
     # Reload saved Preparation before answering; no new Candidate is acquired.
     from agent.application import InteractiveAgentApplication
     from agent.orchestration import PlanningModelProfile
@@ -164,9 +170,9 @@ def test_exact_choice_then_value_rechecks_same_candidate_without_model(tmp_path,
     assert dict(checked[-1].steps[0].arguments['kwargs'])=={member:value}
     state=app._application.sessions.load('session')
     assert state.interactions[0]==origin
-    assert {i.preparation['candidate_id'] for i in state.interactions}=={cid}
+    assert {i.preparation['task_id'] for i in state.interactions}=={cid}
     assert len(model.calls)==calls
-    answers=records.active_answers(state.interactions,state.interactions[-1].preparation)
+    answers=[answer for event in state.interactions for answer in event.preparation.get('answers', ())]
     assert len(answers)==2
 
 

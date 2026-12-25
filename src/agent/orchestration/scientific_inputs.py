@@ -35,7 +35,6 @@ class ScientificContract:
     effects: Mapping = field(default_factory=dict)
     selection: Mapping = field(default_factory=dict)
     resolve_output: Callable | None = field(default=None, repr=False, compare=False)
-    resolve_selection: Callable | None = field(default=None, repr=False, compare=False)
 
     def projection(self):
         return {name: value for name in ('inputs', 'parameters', 'outputs', 'effects', 'selection')
@@ -96,7 +95,6 @@ class OperationPreparationContext:
     receipts: list
     sessions: object
     interaction: object
-    record: Mapping
     observe_existing: bool = True
 
     def planned(self, value, *, seen=(), names=()):
@@ -307,10 +305,7 @@ class OperationPreparationContext:
             return arguments
         view = self.admitted.get('scientific_context')
         field = semantic.members[0].field_name
-        bindings, offers = ({}, ()) if view is None else view.bind(
-            self.tool, semantic, arguments, self.answers.get(field), needs=True)
-        if bindings:
-            return dict(arguments, **bindings)
+        offers = () if view is None else view.choices(self.tool, semantic, arguments)
         raise ScientificInputRequired(ScientificInputRequirement(port, field, 'resource',
             dependencies=('source:bytes',), offers=offers,
             messages=('Select the exact accepted '+port+' result.',)))

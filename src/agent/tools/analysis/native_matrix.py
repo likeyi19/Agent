@@ -685,6 +685,15 @@ class MatrixPackage:
                     if len(records)!=1 or records[0].get('representation_qualified') is False:
                         raise ScientificDiagnostic('ASW_GRAPH_PREREQUISITE',
                             'Requested ASW needs exact graph-to-representation provenance; select a verified native neighbor result.')
+        if self.package == 'scanpy' and function == 'pp.filter_genes':
+            value = arguments.get('minimum_cell_proportion')
+            supplied = int(value is not None) + sum(kwargs.get(k) is not None for k in FILTER_GENES_THRESHOLDS)
+            if supplied > 1 or value is not None and not 0 <= value <= 1:
+                raise ScientificDiagnostic('INVALID_COMPILED_ARGUMENTS',
+                    'Choose one filter threshold. Cell proportion must be between zero and one.')
+            if not supplied:
+                raise ScientificInputRequired(*parameter_requirements(context.tool, ('minimum_cell_proportion',)),
+                                              bindings=arguments)
         metadata=self.parameter_metadata(function)
         missing=[name for name in self.FUNCTIONS.get(function,()) if metadata.get(name,{}).get('required') and name not in kwargs]
         # The authorized ASW adapter resolves these native count operands after
@@ -1693,3 +1702,142 @@ SCANPY = MatrixPackage('scanpy', '1.9.8', 'episcanpy-0.4.0', {
 ), 'Native AnnData QC, normalization/log/scale, variable features, PCA, neighbors, Leiden/UMAP, diffusion maps/t-SNE, PAGA, feature ranking/scoring and DPT. Non-inplace returns are separate in uns.agent_native_return; subset records exact source positions. Names such as genes retain supplied feature meaning. Native defaults and internal representation selection apply; no Agent-added preprocessing.')
 
 PACKAGES = (EPISCANPY, SNAPATAC2, SIGNAC, SCANPY)
+
+
+def parameter_fields(item, arguments, context):
+    from .native_clustering import TARGET_PARAMETERS
+    from .target_cluster_count import TARGET_FIELDS, DEFAULTS
+    function = item['native_function']
+    package = item['tool'].removeprefix('run_')
+    parameter = TARGET_PARAMETERS.get((package, function))
+    selection = item['recorded'].get('parameter_selection') or {}
+    target = selection.get('strategy') == 'target_count'
+    source = selection.get('target_source', {})
+    defaults = dict(DEFAULTS, target_count_source='explicit')
+    if target:
+        defaults['target_count_source'] = source['kind']
+        defaults.update({k: selection['settings'][v] for k, v in zip(
+            DEFAULTS, ('lower','upper','max_trials'), strict=True) if v in selection['settings']})
+        if source['kind'] == 'reference':
+            defaults['target_reference_field'] = source['field']
+        else:
+            defaults['target_cluster_count'] = selection['target_count']
+    if parameter:
+        strategy = ('target_count' if target else 'fixed' if parameter in arguments.get('kwargs', {})
+                    and selection.get('origin') != 'retained_fitted' else arguments.get('parameter_selection', 'native_defaults'))
+        item['clustering'] = dict(strategy=strategy, native_parameter=parameter,
+            selected_value=selection.get('selected_value'), reference=source if source.get('kind') == 'reference' else None)
+    fields = []
+    aliases = {'use_rep','counting_strategy'} & {r['argument'] for r in item['parameters'] if r['kwarg']}
+    for field in item['parameters']:
+        name = field['argument']
+        if name in aliases:
+            if not field['kwarg']:
+                field['presentation_alias'] = True
+            elif arguments.get(name) is not None:
+                if not field['recorded']:
+                    field.update(recorded=True, value=arguments[name])
+                field['supplied'] = True
+        if not field['kwarg']:
+            if name == 'target_count_conflict':
+                continue
+            if parameter and name in TARGET_FIELDS | {'parameter_selection', 'target_candidate_trial'}:
+                if name in DEFAULTS and parameter != 'resolution':
+                    continue
+                if name in defaults:
+                    field.update(value=defaults[name], recorded=True)
+                if name == 'parameter_selection':
+                    if strategy != 'fixed':
+                        field.update(value=strategy, recorded=True)
+                    if package == 'scanpy' and function == 'tl.louvain':
+                        field['choices'] = [v for v in field['choices'] if v != 'asw']
+                if name == 'target_candidate_trial':
+                    nearest = selection.get('nearest', ()) if selection.get('status') == 'unmatched' else ()
+                    if not nearest:
+                        continue
+                    field.update(choices=[r['trial'] for r in nearest], target_trials=nearest, value=None, recorded=False)
+            elif not field['recorded']:
+                continue
+        fields.append(field)
+    item['parameters'] = fields
+
+
+def edit_arguments(args, step_edits, recorded, previous, upstream_changed, *, package):
+    from .native_clustering import TARGET_PARAMETERS
+    from .target_cluster_count import CANDIDATE_SOURCE, TARGET_FIELDS
+    from agent.schemas import PriorOutputRef
+    from agent.schemas.orchestration import _serialize
+    selection = recorded.get('parameter_selection')
+    if selection and selection['parameter'] not in step_edits.get('kwargs', {}):
+        parameter = selection['parameter']
+        effective = recorded.get('effective_native_parameters', {})
+        if parameter in effective and selection['origin'] in ('automatic', 'retained_fitted'):
+            args['kwargs'] = {**_serialize(args.get('kwargs', {})), parameter: _serialize(effective[parameter])}
+            args['parameter_origin'] = 'retained_fitted'
+    if package == 'snapatac2' and args.get('function_name') == 'pp.filter_cells' and step_edits:
+        args.pop('qc_selection', None)
+    target_parameter = TARGET_PARAMETERS.get((package, args.get('function_name')))
+    if (package == 'snapatac2' and args.get('counting_strategy') is not None
+            and 'counting_strategy' in step_edits.get('kwargs', {}) and 'counting_strategy' not in step_edits):
+        args['counting_strategy'] = step_edits['kwargs']['counting_strategy']
+    target_options = TARGET_FIELDS.intersection(step_edits)
+    if target_parameter:
+        trial = step_edits.get('target_candidate_trial')
+        if trial is not None:
+            if set(step_edits) != {'target_candidate_trial'} or not any(
+                    row['trial'] == trial for row in (selection or {}).get('nearest', ())):
+                raise ValueError('Select one retained trial without changing its recorded search inputs.')
+        elif step_edits:
+            for key in (*CANDIDATE_SOURCE, 'target_candidate_trial'):
+                args.pop(key, None)
+        if step_edits and trial is None:
+            policy_edit = step_edits.get('parameter_selection')
+            explicit_native = target_parameter in step_edits.get('kwargs', {})
+            has_target = (selection or {}).get('strategy') == 'target_count'
+            requested_target = policy_edit == 'target_count' or bool(target_options)
+            if requested_target and (explicit_native or policy_edit in ('asw', 'native_defaults')):
+                raise ValueError('Choose either a target-count search or explicit native settings for this edit.')
+            if requested_target or has_target and policy_edit is None and not explicit_native:
+                args['parameter_selection'] = 'target_count'
+                args.pop('target_count_conflict', None)
+                args.pop('parameter_origin', None)
+                args.pop('require_asw', None)
+                args['kwargs'] = {k: v for k, v in args.get('kwargs', {}).items() if k != target_parameter}
+                if 'target_count_source' not in step_edits:
+                    source_edits = {'target_cluster_count', 'target_reference_field'} & target_options
+                    if len(source_edits) == 2:
+                        raise ValueError('Choose the target count source for this edit.')
+                    if source_edits:
+                        args['target_count_source'] = 'explicit' if 'target_cluster_count' in source_edits else 'reference'
+                from agent.tools.analysis.target_cluster_count import validate_policy
+                validate_policy(package, args['function_name'], args, target_parameter)
+                mode = args.get('target_count_source')
+                by_reference = mode == 'reference' or mode is None and args.get('target_reference_field') is not None
+                needed = 'target_reference_field' if by_reference else 'target_cluster_count'
+                if args.get(needed) is None:
+                    raise ValueError('Supply a target count or an exact reference label field for this edit.')
+            elif has_target:
+                for key in ('target_count_conflict', *TARGET_FIELDS):
+                    args.pop(key, None)
+                if explicit_native and policy_edit is None:
+                    args.pop('parameter_selection', None)
+    if selection is not None or target_parameter:
+        parameter = selection['parameter'] if selection is not None else target_parameter
+        explicit = parameter in step_edits.get('kwargs', {})
+        policy = step_edits.get('parameter_selection')
+        if explicit or policy is not None:args.pop('parameter_origin',None)
+        if policy is not None:
+            args['require_asw']=policy=='asw'
+            if not explicit:
+                if policy=='native_defaults' and parameter=='num_clusters':
+                    raise ValueError('This native function has no num_clusters default; supply an explicit cluster count.')
+                args['kwargs']={k:v for k,v in args.get('kwargs',{}).items() if k!=parameter}
+    if args.get('target_candidate_trial') is not None and 'target_candidate_trial' not in step_edits:
+        for key in (*CANDIDATE_SOURCE, 'target_candidate_trial'):
+            args.pop(key, None)
+    if 'target_candidate_trial' in args:
+        if len(step_edits) != 1 or upstream_changed:
+            raise ValueError('Accept the retained trial with its existing graph and upstream results.')
+        prior = previous('matrix')
+        args.update(target_candidate_path=PriorOutputRef(prior, 'manifest_path'),
+                    target_candidate_sha256=PriorOutputRef(prior, 'manifest_sha256'))

@@ -163,7 +163,9 @@ def test_maximum_existing_collection_members_do_not_exhaust_separate_choice_list
     collection = admission.register_fastq_collection('library', [record.resource_id for record in records],
         label='Library', attribution='Explicit synthetic collection')
     assert len(collection.members) == 128
-    assert admission.list_records(source_root=tmp_path, listing='choices') == (collection,)
+    choices = admission.list_records(source_root=tmp_path, listing='choices')
+    assert len(choices) == 129
+    assert {c.resource_id for c in choices} == {r.resource_id for r in (*records,collection)}
     assert len(admission.list_records(source_root=tmp_path, listing='fastq_members')) == 128
     assert set(record.resource_id for record in admission.list_records(source_root=tmp_path)) == {
         record.resource_id for record in (*records, collection)}

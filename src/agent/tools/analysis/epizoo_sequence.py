@@ -987,9 +987,9 @@ def prepare_genome(arguments, context, species):
     from .sequence_reference import genome_choices, qualified_genome_entries
 
     entries = genome_choices(qualified_genome_entries(), arguments['assembly'], species, arguments.get('genome_resource'))
-    if len(entries) > 1:
+    if entries and (not arguments.get('genome_resource') or len(entries) > 1):
         requirement, = parameter_requirements(context.tool, ('genome_resource',))
-        raise ScientificInputRequired(replace(requirement, choices=tuple(entry['label'] for entry in entries)),
+        raise ScientificInputRequired(replace(requirement, choices=tuple(entry['id'] for entry in entries)),
                                       bindings=arguments)
     if not entries:
         raise ScientificDiagnostic('SEQUENCE_REFERENCE_REQUIRED', 'Select a qualified matching genome.')
@@ -1084,8 +1084,6 @@ def prepare_training(arguments, context):
             matches = [entry['id'] for entry in options.values() if requested == entry['label']]
             if len(matches) == 1:
                 requested, = matches
-            elif requested is None and len(options) == 1:
-                requested, = options
             else:
                 from agent.orchestration.scientific_inputs import ScientificDiagnostic
 

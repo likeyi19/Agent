@@ -1,5 +1,6 @@
 """DS-1 observation binding and publication against direct AnnData indexing."""
 
+from tests.argument_examples import literal_values
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -40,7 +41,7 @@ def registry():
 
 def prepared(registry, path, criteria, selections=None):
     tool = registry.get(cell_subsetting.TOOL)
-    context = OperationPreparationContext(tool, 'filter', registry, {}, {}, {}, [], None, None, {})
+    context = OperationPreparationContext(tool, 'filter', registry, {}, {}, {}, [], None, None)
     return subset_preparation.prepare_operation(dict(input_path=str(path), criteria=criteria,
                                                     selections=selections or {}), context)
 
@@ -153,22 +154,22 @@ def test_research_accepts_subset_and_resolves_current_and_explicit_sources(tmp_p
                 decision = dict(kind='execute_plan', target=self.target,
                                 context='new' if self.mode == 'upload' else 'current')
                 if self.mode == 'upload':
-                    decision['roles'] = [dict(tool=self.target, port='dataset', source='source.0')]
+                    self.handle, = public['dialogue']['current_turn_sources']
+                    decision['input_files'] = [self.handle]
                 else:
                     dialogue = public['dialogue']
                     result = (next(r for r in dialogue['result_groups'] if r['handle'] in dialogue['selected_input_results'])
                               if dialogue.get('selected_input_results') else dialogue['result_groups'][-1])
-                    decision['input_results'] = [result['handle']]
-                if self.target == 'summarize_cell_observations':
-                    decision['retain_parameters'] = [
-                        dict(result=result['handle'], argument='obs.' + field,
-                             consumer_tool=self.target, consumer_argument=argument)
-                        for argument, field in [('groupby', 'sample'), ('value_field', 'depth')]]
+                    self.handle = result['handle']
+                    decision['input_results'] = [self.handle]
                 return json.dumps(dict(turn_schema_version=1, decision=decision))
             if 'semantic_prompt_version' in public:
-                inputs = [dict(target='dataset', source=dict(kind='input', input='input_path'))] if self.mode == 'upload' else []
+                source = dict(kind='input', input=self.handle) if self.mode == 'upload' else dict(kind='context',handle=self.handle)
+                inputs = [dict(target='dataset', source=source)]
                 if self.target == 'summarize_cell_observations':
                     assert {'sample', 'depth'} <= set(public['research_context']['results'][0]['cell_capabilities']['obs_fields'])
+                    inputs.extend(dict(target=k,source=dict(kind='observation',handle=self.handle,argument='obs.' + v))
+                                  for k,v in [('groupby','sample'),('value_field','depth')])
                     inputs.append(dict(target='statistic', source=dict(kind='registered_choice', choice='mean')))
                 step = dict(step_id='subset', tool=self.target, sources=inputs, control_dependencies=[])
                 return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
@@ -190,7 +191,7 @@ def test_research_accepts_subset_and_resolves_current_and_explicit_sources(tmp_p
 
     def submit(turn, generation, criteria, **kwargs):
         return app.submit_turn('session', turn, 'Select the requested population.', expected_generation=generation,
-            parameter_overrides=[dict(tool=model.target, argument='criteria', value=criteria)], **kwargs)
+            parameter_overrides=[dict(step_id='subset',tool=model.target, argument='criteria', value=criteria)], **kwargs)
 
     def accepted(result):
         assert result.status == 'succeeded', result.to_dict()
@@ -235,7 +236,7 @@ def test_research_accepts_subset_and_resolves_current_and_explicit_sources(tmp_p
     binding = bind_output(app._application.run_store, registry, original.run_id, original_step.step_id, 'dataset')
     selected = PriorOutputRef(binding=binding, output_key='matrix_path')
     scope = OperationPreparationContext(registry.get('run_scanpy'), 'plot', registry, {},
-                                       {}, {}, [], sessions, None, {})
+                                       {}, {}, [], sessions, None)
     props = scope.properties(selected, ('uns.paga', 'uns.notes', 'obsm.X_embedding', 'obs.depth'))
     assert props == {'uns.paga': False, 'uns.notes': True, 'obsm.X_embedding': True, 'obs.depth': 'numeric'}
     with pytest.raises(ScientificDiagnostic, match='uns.paga'):
@@ -322,14 +323,20 @@ def test_live_interpreter_schema_offers_numbered_subset_members(registry):
         dict(name='field_7', kind='string', literal='QC', evidence='require QC'),
         dict(name='gt_7', kind='number', literal='2', evidence='greater than 2'),
     ]
-    proposal = execute([dict(tool='subset_cells', argument='criteria', native_function=None, members=members)],
-                       target='subset_cells')
-    proposal['roles'] = [dict(tool='subset_cells', port='dataset', source='source.0')]
-    schema = decision_schema(context(registry), utterance=utterance)
+    proposal = dict(kind='set_arguments', task_id='task', step_id='subset',
+                    arguments=[dict(tool='subset_cells', argument='criteria', native_function=None, members=members)])
+    public = context(registry)
+    public['dialogue']['current_task'] = dict(task_id='task', operations=[
+        dict(step_id='subset', tool_name='subset_cells', status='pending')])
+    schema = decision_schema(public, utterance=utterance)
     response = dict(turn_schema_version=1, decision=proposal)
     assert accepts(schema, response)
     members[1]['name'] = 'in_1_0'
-    assert not accepts(schema, response)
+    from test_interpretation_protocol import interpret_value
+    from agent.application.turn_decisions import IntentError
+    with pytest.raises(IntentError):
+        decision = interpret_value(proposal, utterance, public)
+        literal_values(registry, utterance, {}, decision.arguments)
 
 
 @pytest.mark.parametrize('utterance, directive, field, mode, rows', [
@@ -338,20 +345,20 @@ def test_live_interpreter_schema_offers_numbered_subset_members(registry):
     ('Keep nonmissing depth.', 'nonmissing', 'depth', 'notna', [0, 1, 2, 3, 5]),
 ])
 def test_missingness_interpreter_contract(registry, source, utterance, directive, field, mode, rows):
-    from agent.application.dialogue_execution import _bind_arguments
     from agent.application.turn_decisions import decision_schema
     from test_interpretation_protocol import accepts, context, execute, interpret_value
 
     members = [dict(name=mode + '_1', kind='string', literal=directive, evidence=utterance)]
     if field:
         members.append(dict(name='field_1', kind='string', literal=field, evidence=utterance))
-    proposal = execute([dict(tool='subset_cells', argument='criteria', native_function=None, members=members)],
-                       target='subset_cells')
-    proposal['roles'] = [dict(tool='subset_cells', port='dataset', source='source.0')]
+    proposal = dict(kind='set_arguments', task_id='task', step_id='subset',
+                    arguments=[dict(tool='subset_cells', argument='criteria', native_function=None, members=members)])
     public = context(registry)
+    public['dialogue']['current_task'] = dict(task_id='task', operations=[
+        dict(step_id='subset', tool_name='subset_cells', status='pending')])
     assert accepts(decision_schema(public, utterance=utterance), dict(turn_schema_version=1, decision=proposal))
     decision = interpret_value(proposal, utterance, public)
-    criteria, = _bind_arguments(registry, utterance, {}, decision.arguments).values()
+    criteria, = literal_values(registry, utterance, {}, decision.arguments).values()
     if not field:
         with pytest.raises(ScientificInputRequired) as missing:
             prepared(registry, source, criteria)

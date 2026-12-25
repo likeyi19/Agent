@@ -49,7 +49,7 @@ def test_h5ad_and_neutral_attachment_bind_execute_and_survive_restart(chat):
     assert all(set(a) == {'resource_id', 'label', 'input_type', 'use'} for a in turn['attachments'])
     state = backend.service._application.sessions.load('session')
     assert [a['resource_id'] for a in state.interactions[0].submission['attachments']] == ids
-    assert state.interactions[0].submission['attachments'][0]['use'] == 'offered_for_analysis'
+    assert state.interactions[0].submission['attachments'][0]['use'] == 'staged'
     assert 'attachments' not in state.revisions[0].__dataclass_fields__
     before = {p: p.read_bytes() for p in backend.service._application.workspace_root.rglob('*') if p.is_file()}
     def forbidden(profile):
@@ -133,8 +133,9 @@ def test_scoped_upload_limits_conflicts_path_and_corrupt_h5ad(chat):
         input_set_id=None, resource_id=bad, attachment_ids=[bad])).status_code == 202
     turn = wait_turn(client)
     assert turn['status'] == 'failed' and turn['revision_id'] is None
-    assert turn['attachments'][0]['use'] == 'offered_for_analysis'
-    assert backend.science_calls == ['inspect_scATAC']
+    assert turn['attachments'][0]['use'] == 'staged'
+    assert turn['error']['code'] == 'SCIENTIFIC_INPUT_PROPERTY_REQUIRED'
+    assert not backend.science_calls and not turn['run_id']
 
 
 def test_source_identity_survives_task_scoped_use(chat):
@@ -176,20 +177,10 @@ def test_catalog_integrity_and_duplicate_references_fail_closed(chat):
     assert not backend.models and not backend.science_calls
 
 
-def test_raw_role_aliases_do_not_pollute_upload_discovery_or_refresh(chat):
-    """Private scientific bindings share uploaded bytes but are not new uploads."""
+def test_raw_uploads_are_discovered_once_without_an_alias(chat):
     client, backend, uploads = chat
-    originals = []
-    typed = []
-    for role in ('R1', 'R2', 'R3'):
-        rid = upload(client, role+'.fastq', b'@read\nACGT\n+\nIIII\n', token=role).json()['resource_id']
-        originals.append(rid)
-        source = uploads.resources.load(rid)
-        typed.append(uploads.resources.bind_raw_source('role:'+role, source,
-            session_id='session', input_type='fastq', declaration=dict(library_id='sample',
-                fastq_layout='tenx-atac-r1-r2-r3.v1', role=role, lane='001',chunk='001')))
-    collection = uploads.resources.register_fastq_collection('private-library',
-        [r.resource_id for r in typed], label='Task library', attribution='Session-scoped FASTQ handoff')
+    originals = [upload(client, role+'.fastq', b'@read\nACGT\n+\nIIII\n', token=role).json()['resource_id']
+                 for role in ('R1','R2','R3')]
     response = client.get('/api/v1/resources')
     assert response.status_code == 200, response.text
     assert response.json()['choices'] == [] and not response.json().get('fastq_members')
@@ -197,11 +188,8 @@ def test_raw_role_aliases_do_not_pollute_upload_discovery_or_refresh(chat):
     assert response.status_code == 200, response.text
     assert {r['resource_id'] for r in response.json()['choices']} == set(originals)
     assert client.get('/api/v1/sessions/other/attachments').json()['choices'] == []
-    # Listing does not grant direct upload-selection authority to internal aliases.
-    from agent.application.local_resources import ResourceAdmissionError
-    for record in [*typed, collection]:
-        with pytest.raises(ResourceAdmissionError):
-            uploads.resolve(record.resource_id)
+    assert [m['resource_id'] for m in uploads.resources.compose_group(originals,session_id='session').members] == originals
+    assert len(uploads.resources.session_records('session')) == 3
 
 
 def test_reusable_inventory_checks_session_and_retained_file(chat):
@@ -252,4 +240,29 @@ def test_session_listing_reads_own_and_legacy_records_only(chat, monkeypatch):
     assert sorted(opened) == sorted([own, old])
     assert owner.load(old).session_id == 'session'
     response = client.get('/api/v1/sessions/session/interaction-options', params={'resource_ids': other})
-    assert response.status_code == 400 and 'c.tsv' not in response.text
+    assert response.status_code == 404 and 'c.tsv' not in response.text
+
+
+def test_operator_matrix_and_session_attachment_remain_available_together(tmp_path):
+    backend = harness(tmp_path)
+    root = backend.service._application.workspace_root / 'uploads'
+    root.mkdir()
+    backend.service.resources = LocalResourceAdmission(backend.service._application._workspace,
+        approved_source_roots=(root,), registry=backend.service._application.registry)
+    uploads = H5ADUploadAdmission(backend.service.resources, root)
+    with TestClient(create_app(backend.service, uploads=uploads, input_sets=backend.input_sets)) as client:
+        assert client.post('/api/v1/sessions', json={'session_id': 'session'}).status_code == 201
+        other = upload(client, 'notes', b'notes').json()['resource_id']
+        body = submission(attachment_ids=[other])
+        assert client.post('/api/v1/sessions/session/turns', json=body).status_code == 202
+        view = wait_turn(client)
+        assert view['status'] == 'succeeded', view
+        state = backend.service._application.sessions.load('session')
+        request = state.interactions[0]
+        assert request.submission['registered_input']['resource_choice'] == backend.input_sets[0].resource_choice()
+        assert request.admitted['source_pins'][0]['source_path'] == str(backend.source)
+        assert request.admitted['source_pins'][0]['source_sha256']
+        assert view['attachments'][0]['use'] == 'staged'
+        assert backend.science_calls == ['inspect_scATAC']
+        assert client.post('/api/v1/sessions/session/turns', json=body).status_code == 202
+        assert backend.science_calls == ['inspect_scATAC']

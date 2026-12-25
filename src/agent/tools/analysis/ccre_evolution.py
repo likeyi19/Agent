@@ -600,8 +600,6 @@ def prepare(tool, args, context):
                             parameter_change={'gene_association': 'omit', 'homology_analysis': 'omit'})
             raise ScientificInputRequired(ScientificInputRequirement(field, field, 'resource',
                 applicability={'reference_upload': details}, messages=(message,), offers=(skip,)), bindings=args)
-        if args.get(field) is None and len(options) == 1:
-            args[field] = options[0]['id']
         if args.get(field) not in {row['id'] for row in options}:
             offers = tuple(dict(handle=row['id'], value=row['id'], argument=field,
                                 label=row['label'] + ' · ' + row['version']) for row in options)

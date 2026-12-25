@@ -41,10 +41,10 @@ def test_bam_transport_registers_bytes_without_qualifying_or_inspecting_them(upl
     assert not tuple(uploads.resources._workspace.runs.iterdir())
     assert not (uploads.resources._workspace.root / 'sessions').exists()
     binding = uploads.resolve(record.resource_id)
-    assert binding.tool_name == 'run_snapatac2'
-    assert binding.execution_inputs['input_path']==record.source_path
-    assert binding.execution_inputs['input_sha256']==record.source_sha256
-    assert 'source_profile' not in binding.execution_inputs
+    member, = binding.members
+    assert member['resource_id'] == record.resource_id and member['input_type'] == 'bam'
+    assert member['source_path'] == record.source_path and member['source_sha256'] == record.source_sha256
+    assert not binding.execution_inputs
 
 
 def test_shared_catalog_keeps_all_existing_input_roles_and_identity_domains(uploads):

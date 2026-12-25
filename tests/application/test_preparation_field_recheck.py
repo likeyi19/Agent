@@ -21,14 +21,11 @@ def pending_gene_reference(tmp_path, monkeypatch):
     complete = model.complete
     def intent(**kwargs):
         value = json.loads(kwargs['prompt'])
-        if 'turn_schema_version' in value:
-            model.calls.append(value)
-            return json.dumps(dict(turn_schema_version=1, decision=dict(
-                kind='execute_plan', target='annotate_scATAC_cell_types',
-                roles=[dict(tool='annotate_scATAC_cell_types', port='source', source='source.0')],
-                arguments=[
-                    dict(tool='annotate_scATAC_cell_types', argument='species', literal='Human', evidence=value['utterance']),
-                    dict(tool='annotate_scATAC_cell_types', argument='tissue', literal='no tissue restriction', evidence=value['utterance'])])))
+        if 'semantic_prompt_version' in value:
+            response = json.loads(complete(**kwargs))
+            step = response['decision']['steps'][0]
+            step['sources'] = [s for s in step['sources'] if s['target'] != 'gene_anno']
+            return json.dumps(response)
         return complete(**kwargs)
     model.complete = intent
     first = app.submit_turn('session', 'task', 'Annotate Human existing groups with no tissue restriction.', expected_generation=0,
@@ -38,7 +35,7 @@ def pending_gene_reference(tmp_path, monkeypatch):
         clarification_choice=dict(question_turn_id='task', handle=field['handle']))
     assert answered.status == 'clarification', answered.to_dict()
     state = app._application.sessions.load('session')
-    assert [r['argument'] for r in state.interactions[-1].admitted['preparation_result']['requirements']] == ['gene_anno_path']
+    assert [r['argument'] for r in state.interactions[-1].preparation['requirements']] == ['gene_anno_path']
     assert not executor.plans and not state.turns
     return app, model, executor, source, refs, state
 
@@ -56,21 +53,16 @@ def test_field_answer_recheck_ready_and_exact_authorization(tmp_path, monkeypatc
     calls = len(model.calls)
     checked = app.submit_turn('session', 'recheck', '', expected_generation=0,
         resume_task_id=before.interactions[-1].preparation['task_id'], input_sets=refs, **supplied)
-    assert checked.status == 'answered', checked.to_dict()
-    assert checked.preparation_recheck
+    assert checked.status == 'clarification', checked.to_dict()
     state = app._application.sessions.load('session')
-    assert state.interactions[-1].admitted['preparation_result']['status'] == 'READY'
+    assert [q['argument'] for q in state.current_task['operations'][0]['missing']] == ['gene_anno_path']
     assert state.interactions[:len(before.interactions)] == before.interactions
-    assert len({i.preparation['candidate_id'] for i in state.interactions}) == 1
     assert len({i.preparation['task_id'] for i in state.interactions}) == 1
     assert not executor.plans and not state.turns and len(model.calls) == calls
-    members = source_view(state.interactions[-1])['registered_input']['members']
-    assert len(members) == (0 if attachment == 'none' else 1)
-    if members:
-        assert members[0]['resource_id'] == added.resource_id
-        assert members[0]['resource_id'] != source.resource_id
-    choice = next(c for c in checked.clarification_choices if c.get('action') == 'execute_preparation')
-    done = app.submit_turn('session', 'authorize', '', expected_generation=0,
+    assert checked.submitted_attachment_ids == (() if attachment == 'none' else (added.resource_id,))
+    assert source.resource_id not in checked.submitted_attachment_ids
+    choice = next(c for c in checked.clarification_choices if c.get('choice_identity') == refs[0].input_set_id)
+    done = app.submit_turn('session', 'authorize', '', expected_generation=0, input_sets=refs,
         clarification_choice=dict(question_turn_id='recheck', handle=choice['handle']))
     assert done.error.code == 'TEST_SCIENCE_WITHHELD', done.to_dict()
     args = executor.plans[0].steps[0].arguments
@@ -91,7 +83,7 @@ def test_field_answer_recheck_rejects_changed_original_bytes(tmp_path, monkeypat
         resume_task_id=before.interactions[-1].preparation['task_id'], input_sets=refs)
     assert checked.error.code == 'PREPARATION_SOURCE_CHANGED', checked.to_dict()
     state = app._application.sessions.load('session')
-    assert state.interactions[-1].admitted['preparation_result']['status'] == 'INVALID'
+    assert state.current_task['operations'][0]['failure'] == checked.error.code
     assert state.interactions[:len(before.interactions)] == before.interactions
     assert not state.turns and not executor.plans and len(model.calls) == calls
 
@@ -99,7 +91,7 @@ def test_field_answer_recheck_rejects_changed_original_bytes(tmp_path, monkeypat
 @pytest.mark.parametrize('mismatch', ['source', 'consumer', 'axis'])
 def test_captured_field_offer_stays_bound_to_current_consumer_operand(tmp_path, monkeypatch, mismatch):
     from dataclasses import replace
-    from agent.application.scientific_preparation import source_field_offers
+    from agent.application.operation_questions import source_field_offers
     from agent.schemas.orchestration import _serialize
     app, model, executor, source, refs, before = pending_gene_reference(tmp_path, monkeypatch)
     question = before.interactions[0]

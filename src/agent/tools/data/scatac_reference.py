@@ -559,6 +559,8 @@ def canonical_species(value):
         if type(taxon) is int and taxon > 0 and isinstance(value.get('scientific_name'), str):
             return f'NCBITaxon:{taxon}'
         return None
+    if type(value) is float and value.is_integer():
+        value = int(value)
     if type(value) is int:
         value = str(value)
     if not isinstance(value, str):

@@ -373,7 +373,8 @@ def test_accepted_matrix_download_description_reads_metadata_only(app, monkeypat
     state = app.sessions.load('session')
     revision = state.revisions[0]
     # The same payload can also be selected under a second output name.
-    output = replace(revision.outputs[0], name='alternate', output_key='matrix_path')
+    matrix_output = next(o for o in revision.outputs if o.output_key == 'matrix_path')
+    output = replace(matrix_output, name='alternate')
     turn = state.turn('initial')
     selection = replace(turn.selections[0], name=output.name, output_key=output.output_key)
     app.sessions._store._write(replace(state,

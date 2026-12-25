@@ -11,9 +11,8 @@ import pytest
 from scipy import sparse
 
 from agent.application.local_resources import (
-    RegisteredInputGroup, ResourceAdmissionError, source_field_choices, source_field_inputs,
+    RegisteredInputGroup, ResourceAdmissionError, source_field_choices,
 )
-from agent.application.turn_decisions import InputRole
 from agent.orchestration import build_default_tool_registry
 from agent.orchestration.registry import ArtifactSemanticKind, PlanningSourceEligibility
 
@@ -39,10 +38,12 @@ def test_shallow_fields_preserve_unicode_and_source_identity_without_array_reads
                         lambda *a, **k: pytest.fail('Field discovery read dataset values.'))
     choices = source_field_choices(binding)
     axes = {k: dict(fields=[], complete=True) for k in ('var', 'uns', 'obsm')}
-    assert choices == [dict(source='source.0', resource_id=binding.members[0]['resource_id'],
+    assert choices == [dict(label='Selected source 1', input_type='h5ad',
+                           source='source.'+binding.members[0]['resource_id'], resource_id=binding.members[0]['resource_id'],
                            source_sha256=binding.members[0]['source_sha256'],
                            fields=['Cell Type α', 'shared', 'continuous'], axes=axes, complete=True),
-                       dict(source='source.1', resource_id=binding.members[1]['resource_id'],
+                       dict(label='Selected source 2', input_type='h5ad',
+                           source='source.'+binding.members[1]['resource_id'], resource_id=binding.members[1]['resource_id'],
                            source_sha256=binding.members[1]['source_sha256'],
                            fields=['condition', 'shared', 'continuous'], axes=axes, complete=True)]
     assert str(tmp_path) not in json.dumps(choices)
@@ -57,14 +58,12 @@ def test_selected_dataset_role_controls_field_names_and_replay_has_no_io(tmp_pat
     first.unlink(); second.unlink()
     monkeypatch.setattr('agent.tools.analysis.categorical.fields',
                         lambda *a, **k: pytest.fail('Captured field replay reopened a source.'))
-    roles = [InputRole('transfer_cell_labels', 'reference_dataset', 'source.1'),
-             InputRole('transfer_cell_labels', 'query_dataset', 'source.0'),
-             InputRole('evaluate_cell_clustering', 'ground_truth_dataset', 'source.0')]
-    assert source_field_inputs(registry, binding, roles, choices) == {
-        ('transfer_cell_labels', 'reference_label_key'): ('condition', 'shared', 'continuous'),
-        ('evaluate_cell_clustering', 'label_key'): ('Cell Type α', 'shared', 'continuous')}
-    assert source_field_inputs(registry, binding, roles[:1], choices) == {
-        ('transfer_cell_labels', 'reference_label_key'): ('condition', 'shared', 'continuous')}
+    from agent.application.dialogue_execution import _argument_fields
+    from agent.application.turn_decisions import SourceFieldArgument
+    from types import SimpleNamespace
+    received=SimpleNamespace(snapshot=dict(dialogue=dict(source_fields=choices)))
+    ref=SourceFieldArgument('transfer_cell_labels','reference_label_key','condition',0,9,'condition',choices[1]['source'],'offered')
+    assert _argument_fields(registry,received,declarations=(ref,))[ref.tool,ref.argument]==['condition','shared','continuous']
 
 
 def test_private_long_and_unavailable_fields_have_explicit_incomplete_offers(tmp_path):
@@ -74,17 +73,17 @@ def test_private_long_and_unavailable_fields_have_explicit_incomplete_offers(tmp
     binding = RegisteredInputGroup((member(source, 1), member(broken, 2),
                                     member(groups, 3, input_type='groups')), {})
     choices = source_field_choices(binding)
-    assert choices[0]['fields'] == ['cohort', 'continuous'] and choices[0]['complete'] is False
+    assert choices[0]['fields'] == ['cohort', 'x' * 81, 'continuous'] and choices[0]['complete'] is False
     assert all(row['fields'] == [] and row['complete'] is False for row in choices[1:])
     source.unlink()
     assert source_field_choices(binding)[0]['fields'] == []
 
 
-def test_field_offers_are_bounded_and_do_not_follow_source_symlinks(tmp_path):
+def test_field_offers_are_complete_and_do_not_follow_source_symlinks(tmp_path):
     source = dataset(tmp_path/'source.h5ad', [f'category_{i}' for i in range(66)])
     binding = RegisteredInputGroup((member(source, 1),), {})
     choice, = source_field_choices(binding)
-    assert len(choice['fields']) == 64 and not choice['complete']
+    assert choice['fields'] == [*[f'category_{i}' for i in range(66)], 'continuous'] and choice['complete']
     from agent.application.source_observations import existing_object
     from agent.tools.analysis.categorical import has_field
     assert has_field(source, 'category_65')
@@ -92,24 +91,6 @@ def test_field_offers_are_bounded_and_do_not_follow_source_symlinks(tmp_path):
     renamed = source.rename(tmp_path/'relocated.h5ad'); source.symlink_to(renamed)
     choice, = source_field_choices(binding)
     assert choice['fields'] == [] and not choice['complete']
-
-
-@pytest.mark.parametrize('mutation', ['source', 'resource_id', 'source_sha256', 'private', 'duplicate', 'extra'])
-def test_captured_offers_reject_wrong_source_identity_or_untrusted_names(tmp_path, mutation):
-    first = dataset(tmp_path/'first.h5ad', ['cohort'])
-    second = dataset(tmp_path/'second.h5ad', ['condition'])
-    binding = RegisteredInputGroup((member(first, 1), member(second, 2)), {})
-    choices = source_field_choices(binding)
-    if mutation == 'source': choices[0]['source'] = 'source.1'
-    elif mutation == 'resource_id': choices[0]['resource_id'] = binding.members[1]['resource_id']
-    elif mutation == 'source_sha256': choices[0]['source_sha256'] = 'b' * 64
-    elif mutation == 'private': choices[0]['fields'] = ['credentials']
-    elif mutation == 'duplicate': choices[0]['fields'] *= 2
-    else: choices[0]['source_path'] = str(first)
-    with pytest.raises(ResourceAdmissionError) as rejected:
-        source_field_inputs(build_default_tool_registry(), binding,
-            [dict(tool='evaluate_cell_clustering', port='ground_truth_dataset', source='source.0')], choices)
-    assert rejected.value.code == 'MULTI_INPUT_ROLE_INVALID'
 
 
 def test_registry_records_source_ownership_without_expanding_registered_ports():
@@ -157,7 +138,6 @@ def test_retained_grouping_field_is_qualified_on_the_consumed_dataset(tmp_path, 
     from types import SimpleNamespace
 
     from agent.application import result_reading
-    from agent.application.scientific_preparation import _matches_observation_input
     from agent.application.source_observations import existing_object
     from agent.tools._file_identity import file_closure
     from agent.tools.analysis.categorical import has_field
@@ -174,11 +154,14 @@ def test_retained_grouping_field_is_qualified_on_the_consumed_dataset(tmp_path, 
     monkeypatch.setattr(result_reading, '_accepted_step', lambda store, run, step: (stored, planned, None))
 
     source = result_reading.observation_input(None, registry, choice, axis='obs')
-    assert _matches_observation_input(source, existing_object(first, {}, registry))
+    observed = existing_object(first, {}, registry)
+    assert source == (observed.path, observed.sha256, observed.accepted_binding)
     assert has_field(replacement, 'donor_group')
-    assert not _matches_observation_input(source, existing_object(replacement, {}, registry))
+    observed = existing_object(replacement, {}, registry)
+    assert source != (observed.path, observed.sha256, observed.accepted_binding)
     dataset(first, ['donor_group', 'changed'])
-    assert not _matches_observation_input(source, existing_object(first, {}, registry))
+    observed = existing_object(first, {}, registry)
+    assert source != (observed.path, observed.sha256, observed.accepted_binding)
     assert result_reading.observation_input(None, registry, choice, axis='var') is None
 
 
@@ -200,11 +183,12 @@ def test_nullable_fields_and_late_numeric_choice(tmp_path, monkeypatch):
         def complete(self, *, prompt, response_schema):
             value = json.loads(prompt)
             if 'turn_schema_version' in value:
-                roles = [dict(tool=target, port=key, source='source.0') for key in ports]
+                self.source, = value['dialogue']['current_turn_sources']
                 return json.dumps(dict(turn_schema_version=1, language='en',
-                                       decision=execute([], target=target, roles=roles)))
+                    decision=dict(kind='execute_plan',target=target,candidates=[target],
+                                  input_files=[self.source], input_results=[])))
             if 'semantic_prompt_version' in value:
-                sources = [request_source(k, v) for k, v in ports.items()]
+                sources = [dict(target=k,source=dict(kind='input',input=self.source)) for k in ports]
                 return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
                 products=[dict(name='score',step_id='score',product='clustering_evaluation',use=[])], steps=[
                     dict(step_id='score', tool=target, sources=sources, control_dependencies=[])])))
@@ -237,7 +221,7 @@ def test_nullable_fields_and_late_numeric_choice(tmp_path, monkeypatch):
     record = app.resources.register('source', path, input_type='h5ad', label='Labels',
                                     session_id='session', attribution='test')
     group = app.resources.compose_group([record.resource_id], attachment_candidates=True)
-    assert 'late' not in source_field_choices(group)[0]['fields']
+    assert 'late' in source_field_choices(group)[0]['fields']
     question = app.submit_turn('session', 'task', 'Evaluate clustering.', expected_generation=0,
                                registered_input=group, attachment_ids=[record.resource_id])
     choices = {row['value']: row['handle'] for row in question.clarification_choices}

@@ -119,6 +119,13 @@
     "attachment.sharedDisabled": "공유 참조 라이브러리가 설정되어 있지 않습니다.",
     "attachment.sharedEmpty": "이 세션에는 아직 재사용할 수 있는 참조 데이터가 없습니다.",
     "attachment.sharedOpen": "참조 데이터를 보려면 세션을 여세요.",
+    "resource.scope": "공유하면 연구실의 모든 사용자가 다른 대화에서도 이 파일을 사용할 수 있습니다.",
+    "resource.share": "연구실에 공유",
+    "resource.decline": "비공개 유지",
+    "resource.reconsider": "다시 검토",
+    "resource.retry": "다시 시도",
+    "resource.registered": "공유 라이브러리에 등록되었습니다.",
+    "resource.private": "비공개입니다.",
     "attachment.sharedReferenceHelp": "업로드한 참조 데이터는 비공개입니다. 향후 분석에서 연구실 동료가 사용해도 되는 참조 데이터만 공유하세요. 실험 데이터 세트는 공유 라이브러리에 추가되지 않습니다.",
     "attachment.sourceSelected": "{files} · 선택됨. 요청을 보내기 전에 이 소스를 업로드하세요.",
     "attachment.title": "데이터 첨부",
@@ -2973,6 +2980,13 @@
     "preparation.homogeneity": "d3f80b50ec13cf9197588cfcac4361a3629b4dc41a6a35a3490c3c13cd4a4d46",
     "error.plannerOutput": "096a7df1f553cdc0201f28fdf39964c1beeb10ddcc838c5e68900f9516325adc",
     "error.plannedFigure": "66a4139ffe538cbfb6f35408f7cc22bedf9e6a3c5728b3cac1b0376f17f379b3",
-    "preparation.transferLabels": "1f438dbe2abd0c4d1c13d26f0bce4c75a3baf45da31fcca918482b7cb717aea9"
+    "preparation.transferLabels": "1f438dbe2abd0c4d1c13d26f0bce4c75a3baf45da31fcca918482b7cb717aea9",
+    "resource.scope": "15de395e19d4fc36494402af84c127fcafdd5112f0886e10d6e46dff2bf78044",
+    "resource.share": "412ea75c1d5c24b3610de9b1da90e6f171146848e2b58aac099e3a9bc9926f75",
+    "resource.decline": "3c24c8b9006c8d19be998bb80e3535838d25d9d8d3c1c416e4efd5c411fbfa85",
+    "resource.reconsider": "dda22fc8544443af4dbf4da170f2500a04e5470f269ac7044c942c141b4f6af6",
+    "resource.retry": "d8d5e061edb8703f50eac1f7bc4ff2662e74c2586d80c5b5e3556d796da4ced7",
+    "resource.registered": "e9d88b37937531f4069b84d45f926214881a804529bef7bcbb238d23dc614dec",
+    "resource.private": "e06ac1fe1eeb364d1cf987e8495695143cd538f284bb35871665087a69189dad"
   }
 }

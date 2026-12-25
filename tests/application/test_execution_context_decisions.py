@@ -67,8 +67,8 @@ def test_research_intention_uniqueness_remains_owned_by_typed_validation(field, 
 def test_unoffered_read_references_cannot_bind_a_task(change):
     from types import SimpleNamespace
     from agent.application.dialogue_execution import _research_intent
-    decision = parse_decision(wire(dict(kind='execute_plan', target='compute_cell_umap', **change)))
     with pytest.raises(IntentError):
+        decision = parse_decision(wire(dict(kind='execute_plan', target='compute_cell_umap', **change)))
         _research_intent(SimpleNamespace(snapshot=dict(dialogue=dict(results=[]))), decision)
 
 
@@ -83,39 +83,30 @@ def test_retaining_an_offered_historical_field_does_not_select_its_dataset(selec
     interaction = SimpleNamespace(utterance='Use the established grouping.',
                                   snapshot=dict(dialogue=dict(results=[group])))
     decision = parse_decision(wire(dict(kind='execute_plan', target='run_chromvar', context='current',
-        input_results=selected, retain_parameters=[dict(result='g1', argument='groupby',
-            consumer_tool='run_chromvar', consumer_argument='group_key')])))
-
+        input_results=selected, references=['g1'])))
     intent = _research_intent(interaction, decision)
     assert intent.get('input_results', []) == selected
-    assert intent['retained_parameters'] == [dict(result='g1', argument='groupby', tool='run_chromvar',
-                                                  observation_argument='group_key', observation=observation)]
+    assert intent['references'] == ['g1']
+    from agent.orchestration.semantic_compiler import result_value, SemanticPlanCompileError
+    from agent.orchestration import build_default_tool_registry
+    tool = build_default_tool_registry().get('run_chromvar')
+    source = dict(property='observation', argument='groupby')
+    assert result_value(group, source, tool, 'group_key', {}) == 'cohort'
     for choices in ([], [observation, dict(observation, field='condition')]):
         group['observation_choices'] = choices
-        with pytest.raises(IntentError, match='unavailable_context'):
-            _research_intent(interaction, decision)
+        with pytest.raises(SemanticPlanCompileError):
+            result_value(group, source, tool, 'group_key', {})
 
 
 def test_exact_offered_field_can_bind_a_reference_operand_without_a_prior_role():
-    from types import SimpleNamespace
-
-    from agent.application.dialogue_execution import _research_intent, _with_retained
+    from agent.orchestration.semantic_compiler import result_value, SemanticPlanCompileError
     from agent.orchestration import build_default_tool_registry
-
-    anchor = dict(revision_id='revision', output_name='dataset', accepted_step_sha256='a' * 64)
-    group = dict(handle='g0', canonical_output='r0', cell_capabilities={'obs_fields': ['observed_label']})
-    interaction = SimpleNamespace(utterance='Match the observed labels.',
-        snapshot=dict(dialogue=dict(results=[group], outputs=[dict(handle='r0', **anchor)])))
-    decision = parse_decision(wire(dict(kind='execute_plan', target='run_scanpy', context='current',
-        input_results=['g0'], retain_parameters=[dict(result='g0', argument='obs.observed_label',
-            consumer_tool='run_scanpy', consumer_argument='target_reference_field')])))
-    rows = _research_intent(interaction, decision)['retained_parameters']
-    registry = build_default_tool_registry()
-    assert rows[0]['observation'] == dict(field='observed_label', role=None, **anchor)
-    assert _with_retained(registry, {}, rows) == {}  # Exact source binds later in Preparation.
-    conflicting = dict(rows[0], observation=dict(rows[0]['observation'], role='query'))
-    with pytest.raises(IntentError, match='invalid_reference'):
-        _with_retained(registry, {}, [conflicting])
+    group = dict(handle='g0', canonical_output='r0', cell_capabilities={'obs_fields':['observed_label']})
+    source = dict(handle='g0', property='observation', argument='obs.observed_label')
+    tool = build_default_tool_registry().get('run_scanpy')
+    assert result_value(group, source, tool, 'target_reference_field', {}) == 'observed_label'
+    with pytest.raises(SemanticPlanCompileError):
+        result_value(group, dict(source, argument='obs.missing'), tool, 'target_reference_field', {})
 
 
 def test_prerequisite_task_rebinds_group_handles_by_exact_captured_source():
@@ -199,26 +190,15 @@ def test_planning_result_projection_includes_recorded_dependencies_without_unrel
     ('summarize_cell_observations', 'sankey_stages', '["donor","batch"]', None),
 ])
 def test_saved_evaluation_declarations_replay_without_returning_to_active_registry(tool, name, literal, value):
-    from types import SimpleNamespace
-
-    from agent.application.dialogue_execution import _validate_argument_record
-    from agent.application.session_state import SessionError
     from agent.orchestration.registry import build_default_tool_registry
 
-    argument = dict(tool=tool, argument=name, literal=literal, start=0, end=len(literal))
-    if value is not None:
-        argument['value'] = value
-    admitted = dict(kind='execute', operation='plan', arguments=[argument], inputs={name: value or literal})
-    interaction = SimpleNamespace(utterance=literal, preparation=None, snapshot={},
-                                  submission={'execution_inputs': {}}, admitted=admitted)
-    _validate_argument_record(interaction)
     from agent.orchestration.executor import PlanExecutor, _TraceRecorder
     from agent.orchestration.historical_evaluation import recorded_registry
     from agent.schemas import PlanStep
 
     registry = build_default_tool_registry()
     assert name not in registry.get(tool).optional_arguments
-    arguments = dict(admitted['inputs'], input_path='/accepted/source.h5ad', output_dir='/accepted/result')
+    arguments = dict({name: value or literal}, input_path='/accepted/source.h5ad', output_dir='/accepted/result')
     if name == 'sankey_stages':
         arguments['figure'] = 'sankey'
     else:
@@ -228,6 +208,3 @@ def test_saved_evaluation_declarations_replay_without_returning_to_active_regist
     assert PlanExecutor(reader).resolve_unit((recorded,), {}, _TraceRecorder()) == arguments
     with pytest.raises(RuntimeError, match='read-only'):
         reader.get(tool).function(**arguments)
-    admitted['inputs'][name] = 'unrecorded'
-    with pytest.raises(SessionError, match='Invalid persisted scientific arguments'):
-        _validate_argument_record(interaction)

@@ -255,10 +255,10 @@ def load_scientific_authority(store, run_id, step_id, *, source_policy='historic
 from contextlib import contextmanager
 
 @contextmanager
-def accepted_authorities(store, run_id, *, source_policy='historical_verified_sources.v1'):
+def accepted_authorities(store, run_id, *, registry=None, source_policy='historical_verified_sources.v1'):
     """Explicit scientific operation, never implicitly applied to presentation."""
     from agent.tools.data.authority_context import authority_operation
-    context = _load_context(store, run_id, source_policy)
+    context = _load_context(store, run_id, source_policy, registry=registry)
     from .prior_outputs import prior_output_store
     with prior_output_store(store), authority_operation(context):
         yield context

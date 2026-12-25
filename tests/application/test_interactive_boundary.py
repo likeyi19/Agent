@@ -55,14 +55,20 @@ class ScriptedModel:
         value = json.loads(prompt)
         self.calls.append(value)
         if 'turn_schema_version' in value:
-            return json.dumps(dict(turn_schema_version=1,
-                decision=self.decision(value) if callable(self.decision) else self.decision))
+            from test_scientific_dialogue import choose_result
+            decision=choose_result(self.decision(value) if callable(self.decision) else self.decision, value)
+            self.files = value['dialogue'].get('current_turn_sources', [])
+            if self.files and decision.get('kind') == 'execute_plan':
+                decision['input_files'] = self.files
+            return json.dumps(dict(turn_schema_version=1,decision=decision))
         if 'semantic_prompt_version' in value:
             if self.started:
                 self.started.set()
                 assert self.release.wait(20)
             plan = json.loads(_semantic_planning_response())
             step, = plan['decision']['steps']
+            if self.files:
+                step['sources'][0]['source']['input'] = self.files[0]
             assert 'n_cells' in value['products'][step['tool']]['choices']
             plan['decision'].update(products=[dict(step_id=step['step_id'], product='n_cells',
                                                             name='inspection', use=[])])

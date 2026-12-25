@@ -11,7 +11,7 @@ from agent.orchestration.semantic_compiler import (
     AnalysisDisposition as D, SemanticPlanCandidate as Candidate, SemanticPlanStep as Step,
     SemanticRequestInputSource as Input, SemanticStepOutputSource as Output,
     SemanticRegisteredChoiceSource as Choice, analyze_candidate, compile_semantic_plan,
-    SemanticPlanCompileError, candidate_record, candidate_from_record,
+    SemanticPlanCompileError,
 )
 
 
@@ -57,13 +57,15 @@ def test_independent_requirements_exact_repeated_steps_and_reanalysis(registry):
         ('peaks', 'effective_genome_size'), ('peaks_other', 'effective_genome_size')]
     assert len({r.requirement_id for r in outcome.requirements}) == 2
     assert not hasattr(outcome, 'plan')
-    assert candidate_from_record(candidate_record(candidate)) == candidate
     bindings = {s: dict(effective_genome_size=100, genome_size_basis='explicit test applicability')
                 for s in ('peaks', 'peaks_other')}
-    complete = analyze_candidate(request(), candidate, registry, bindings=bindings)
+    candidate = Candidate(tuple(replace(step, settings={
+        name: dict(value=value) for name,value in bindings.get(step.step_id, {}).items()
+    }) for step in candidate.steps))
+    complete = analyze_candidate(request(), candidate, registry)
     assert complete.disposition is D.COMPLETE
     assert complete.candidate_id == outcome.candidate_id
-    strict = compile_semantic_plan(request(), candidate, registry, bindings=bindings)
+    strict = compile_semantic_plan(request(), candidate, registry)
     assert strict.steps[1].arguments['effective_genome_size'] == 100
     assert strict.steps[3].arguments['function_name'] == 'pp.pca'
     assert len({s.arguments['output_dir'] for s in strict.steps if 'output_dir' in s.arguments}) == 3
@@ -116,16 +118,10 @@ def test_native_function_cannot_borrow_another_functions_port(registry):
     assert outcome.disposition is D.INVALID and outcome.error.code == 'WRONG_SOURCE_PORT'
 
 
-def analyze_answer(registry, candidate, answer, *, recorded=None, scope=None, owner=None):
+def analyze_answer(registry, candidate, answer, *, owner=None):
     step, = candidate.steps
-    native = next((source.choice for source in step.sources if isinstance(source, Choice)
-                   and source.target_port == 'function_name'), None)
-    rows = [dict(step_id=step.step_id, tool=step.tool_name, native_function=native, argument=name,
-                 value=value) | (scope or {}) for name, value in (recorded or {}).items()]
-    context = ActivePlanningContext('session', None, 0, (), task={'prepared_parameter_values': rows})
-    with planning_context(context):
-        return analyze_candidate(request(), candidate, registry, bindings={step.step_id: answer},
-                                 prepare_inputs=owner)
+    operation = replace(step, settings={name: dict(value=value) for name, value in answer.items()})
+    return analyze_candidate(request(), Candidate((operation,)), registry, prepare_inputs=owner)
 
 
 @pytest.mark.parametrize(('tool', 'function', 'name', 'value'), [
@@ -150,37 +146,33 @@ def test_exact_preparation_answer_supplies_scientific_parameter(registry, tool, 
         return arguments
 
     answer = {name: value}
-    outcome = analyze_answer(registry, candidate, answer, recorded=answer, owner=owner)
+    outcome = analyze_answer(registry, candidate, answer, owner=owner)
     assert outcome.error is None
     assert outcome.candidate_id == analyze_candidate(request(), candidate, registry).candidate_id
     assert seen == [(tool, 'operation', function, '/test/source.h5ad', value)]
 
 
-@pytest.mark.parametrize(('function', 'answer', 'recorded', 'scope'), [
-    ('tl.dpt', {'root_group': 'A'}, None, None),
-    ('tl.dpt', {'root_group': 'A'}, {'root_group': 'B'}, None),
-    ('tl.dpt', {'root_group': 'A'}, {'root_group': 'A'}, {'native_function': 'pp.pca'}),
-    ('tl.dpt', {'root_group': 'A'}, {'root_group': 'A'}, {'step_id': 'other'}),
-    ('tl.dpt', {'root_cell': 'cell.1'}, {'root_cell': 'cell.1'}, {'step_id': 'other'}),
-    ('pp.pca', {'root_group': 'A'}, {'root_group': 'A'}, None),
-    ('tl.dpt', {'root_group': 7}, {'root_group': 7}, None),
-    ('tl.dpt', {'input_path': '/other.h5ad'}, {'input_path': '/other.h5ad'}, None),
-    ('tl.dpt', {'function_name': 'pp.pca'}, {'function_name': 'pp.pca'}, None),
+@pytest.mark.parametrize('answer', [
+    {'root_group': 7}, {'input_path': '/other.h5ad'}, {'function_name': 'pp.pca'},
 ])
-def test_answer_overlay_rejects_wrong_value_scope_or_source(registry, function, answer, recorded, scope):
+def test_settings_cannot_replace_source_function_or_supply_wrong_type(registry, answer):
     candidate = Candidate((Step('operation', 'run_scanpy',
-                                (Input('dataset', 'input_path'), Choice('function_name', function))),))
-    outcome = analyze_answer(registry, candidate, answer, recorded=recorded, scope=scope)
+                                (Input('dataset', 'input_path'), Choice('function_name', 'tl.dpt'))),))
+    outcome = analyze_answer(registry, candidate, answer)
     assert outcome.disposition is D.INVALID
-    assert outcome.error.code == 'INVALID_REQUEST_BINDING'
-    assert outcome.error.diagnostic_fields['argument_name'] == next(iter(answer))
+    assert outcome.error.code in ('INVALID_REQUEST_BINDING', 'OVERLAPPING_SOURCE_MEMBERS')
 
 
-def test_resource_identifier_cannot_be_supplied_without_a_captured_answer(registry):
-    candidate = Candidate((Step('operation', 'extract_cell_embeddings', (Input('dataset', 'input_path'),)),))
+def test_resource_identifier_requires_an_available_model(registry, monkeypatch):
+    from types import SimpleNamespace
+    from agent.tools.analysis import cell_representation as owner
+    from agent.orchestration.scientific_inputs import ScientificDiagnostic
+    monkeypatch.setattr(owner, 'library', lambda: SimpleNamespace(get={}.__getitem__))
+    candidate = Candidate((Step('operation', owner.EMBED, (Input('dataset', 'input_path'),)),))
     outcome = analyze_answer(registry, candidate, {'model_resource_id': 'unoffered'})
-    assert outcome.disposition is D.INVALID
-    assert outcome.error.code == 'INVALID_REQUEST_BINDING'
+    step, = outcome.operations
+    with pytest.raises(ScientificDiagnostic, match='resource is unavailable'):
+        owner.prepare_operation(dict(step.arguments), SimpleNamespace(tool=registry.get(owner.EMBED), admitted={}, coordinate_context=lambda *a, **kw: {'conflicts': []}))
 
 
 def test_provider_returns_incomplete_candidate_without_repair(registry):
@@ -194,7 +186,7 @@ def test_provider_returns_incomplete_candidate_without_repair(registry):
                 control_dependencies=[])])))
     model = Model()
     acquired = LLMPlanner(model).acquire_candidate(request(), registry)
-    assert acquired.attempt.analysis.disposition is D.NEEDS_INPUT
+    assert acquired.attempt.decision.steps[0].step_id == 'peaks'
     assert acquired.preflight is None
     assert acquired.provider_call_count == model.calls == 1
     assert not hasattr(acquired.attempt, 'plan')

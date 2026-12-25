@@ -622,6 +622,7 @@ class PersistedRunState:
                 result.status not in {
                     StepStatus.PENDING,
                     StepStatus.RUNNING,
+                    StepStatus.FAILED,
                     StepStatus.SUCCEEDED,
                 }
                 for result in self.steps

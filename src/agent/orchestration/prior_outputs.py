@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
+from dataclasses import replace
 import hashlib
 import json
 
@@ -162,17 +163,20 @@ def bindings_for_outputs(outputs, store, registry, *, accepted=None):
             raise AuthorityError('Session result anchor changed.')
         spec = registry.get(step.tool_name)
         ports = _publication_ports(spec, step.result, output.output_key)
+        if getattr(output, 'object_id', None):
+            ports = [p for p in ports if p.name == output.source_port]
         views = {}
         for port in ports:
-            candidates = (port, source_port(registry, step.tool_name, port.companion)) if port.companion else (port,)
+            candidates = (port, source_port(registry, step.tool_name, port.companion)) if port.companion and not getattr(output, "object_id", None) else (port,)
             for view in candidates:
                 if (not _available(runs[output.run_id])
                         or any(step.result.get(m.field_name) is None for m in view.members)
-                        or not view.accepted_file_sha256_field and (authority is None
+                        or not spec.scalar_calculation and not view.accepted_file_sha256_field and (authority is None
                             or authority.record['schema_version'] != 2
                             or not qualified_port(step.tool_name, view.name, registry))):
                     continue
-                views[view.name] = _binding(output.run_id, step, view, registry, authority, anchor)
+                views[view.name] = replace(_binding(output.run_id, step, view, registry, authority, anchor),
+                                           object_id=getattr(output, 'object_id', None))
         yield output, tuple(views.values())
 
 
@@ -192,7 +196,7 @@ def _bound_output(store, registry, run_id, step_id, port_name):
         from .annotation_runs import allows_prerequisite
         if not allows_prerequisite(store, run_id, step_id, _LOADING.get()):
             raise AuthorityError('Historical output is not independently available.')
-    authority = None if port.accepted_file_sha256_field else _step_authority(
+    authority = None if port.accepted_file_sha256_field or registry.get(stored.tool_name).scalar_calculation else _step_authority(
         store, stored, planned, state, registry)[1]
     binding = _binding(run_id, stored, port, registry, authority, accepted_step_digest(stored))
     return binding, (stored, planned, state), authority
@@ -202,6 +206,15 @@ def _binding(run_id, stored, port, registry, authority, anchor, authority_sha=No
     step_id, port_name = stored.step_id, port.name
     if any(stored.result.get(member.field_name) is None for member in port.members):
         raise AuthorityError('The accepted native function did not produce this output family')
+    spec = registry.get(stored.tool_name)
+    if spec.scalar_calculation:
+        # A scalar is fully contained in the verified step. No file publication
+        # or reconstruction of the calculation is necessary.
+        from agent.schemas.verification_authority import digest
+        from agent.schemas.orchestration import _serialize
+        spec.result_contract.validate(_serialize(stored.result))
+        return PriorOutputBinding(run_id, step_id, stored.tool_name, port_name, port.semantic_type,
+            anchor, digest(_serialize(stored.result)), digest(stored.verification.to_dict()), 'accepted-scalar.v1')
     if port.accepted_file_sha256_field is not None:
         from agent.schemas.verification_authority import digest
         # This is exact accepted-file reuse, not a schema-2 publication upgrade.
@@ -236,7 +249,8 @@ def validated_output(binding, *, store=None, registry=None, integrity=False, out
     registry = build_default_tool_registry() if registry is None else registry
     actual, accepted, authority = _bound_output(store, registry, binding.run_id, binding.step_id, binding.source_port)
     stored, _, state = accepted
-    if actual != binding:
+    # The Session assigns identity. The Run independently authenticates the publication.
+    if actual != replace(binding, object_id=None):
         raise AuthorityError('Historical output anchor, publication, or authority changed.')
     if output_key is not None or binding.verification_mode == 'accepted-file.v1':
         port = source_port(registry, binding.tool_name, binding.source_port, result=stored.result)
@@ -249,7 +263,7 @@ def validated_output(binding, *, store=None, registry=None, integrity=False, out
                 raise AuthorityError('Accepted file bytes changed.')
         except OSError as exc:
             raise AuthorityError('Accepted file is unavailable.') from exc
-    elif integrity:
+    elif integrity and binding.verification_mode == 'scientific-authority.v2':
         from .verification_authority import _load_context
         _load_context(store, binding.run_id, 'historical_verified_sources.v1', state=state, registry=registry)
     return accepted, authority
@@ -417,7 +431,8 @@ def binding_for_locator(locator, store, registry):
     ports = _publication_ports(registry.get(step.tool_name), step.result, locator.output_key)
     if len(ports) != 1:
         raise AuthorityError('Active locator does not identify a unique semantic artifact.')
-    return bind_output(store, registry, locator.run_id, locator.step_id, ports[0].name)
+    return replace(bind_output(store, registry, locator.run_id, locator.step_id, ports[0].name),
+                   object_id=getattr(locator, 'object_id', None))
 
 
 def optional_binding_for_locator(locator, store, registry):

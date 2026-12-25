@@ -2,6 +2,7 @@
 
 These are offline contract witnesses, not claims about provider understanding.
 """
+from tests.argument_examples import literal_values
 from copy import deepcopy
 from dataclasses import asdict, replace
 import json
@@ -14,7 +15,7 @@ from agent.application.turn_decisions import (
     _interpretation_public,
 )
 from agent.application.dialogue_execution import (
-    scientific_parameters, scientific_capabilities, _bind_arguments, _check_parameter_plan,
+    scientific_parameters, scientific_capabilities,
 )
 from agent.application.local_resources import source_ports
 from agent.orchestration import build_default_tool_registry, AgentPlan, PlanStep
@@ -29,7 +30,6 @@ def context(registry, sources=1):
     return dict(bases={}, relations=['current'], dialogue=dict(outputs=[],
         tools=list(registry.planning_names), scientific_parameters=scientific_parameters(registry),
         capabilities=scientific_capabilities(registry),
-        input_roles=[dict(tool=t, port=p) for t, p in source_ports()],
         selected_sources=[dict(source=f'source.{i}', input_type='h5ad') for i in range(sources)],
         source_fields=[dict(source=f'source.{i}', fields=[f'field_{i}_{j}' for j in range(64)], complete=True)
                        for i in range(sources)]))
@@ -64,9 +64,9 @@ def accepts(schema, value, root=None):
 
 def execute(arguments, **changes):
     return dict(kind='execute_plan', target='run_scanpy', candidates=[changes.get('target','run_scanpy')],
-        embedding_evidence=None, implementation_evidence=None, arguments=arguments, context='none',
-        roles=[dict(tool='run_scanpy', port='dataset', source='source.0')], input_results=[], references=[], delivery=[],
-        unfulfilled=[], visualization=None, comparison=None, retain_parameters=[], missing_parameters=[]) | changes
+        embedding_evidence=None, implementation_evidence=None, **({'arguments': arguments} if arguments else {}), context='none',
+        input_results=[], references=[], delivery=[],
+        unfulfilled=[], visualization=None, comparison=None) | changes
 
 
 def test_read_only_qc_selection_uses_an_exact_accepted_output():
@@ -164,13 +164,17 @@ def test_complete_protocol_native_declaration_is_grounded_and_bound(registry, li
                      literal='pp.pca', evidence='scanpy.pp.pca', value='pp.pca'),
                  dict(tool='run_scanpy', argument='kwargs', native_function='pp.pca',
                       members=[dict(name='n_comps', kind='number', literal=literal, evidence=evidence)])]
-    value = execute(arguments)
-    assert accepts(decision_schema(), dict(turn_schema_version=1, decision=value))
-    decision = interpret_value(value, utterance, context(registry))
-    values = _bind_arguments(registry, utterance, {}, decision.arguments)
+    public = context(registry)
+    public['dialogue']['current_task']=dict(task_id='task',operations=[
+        dict(step_id='pca',tool_name='run_scanpy',status='pending')])
+    value = dict(kind='set_arguments',task_id='task',step_id='pca',arguments=arguments)
+    assert accepts(decision_schema(public,utterance=utterance), dict(turn_schema_version=1, decision=value))
+    decision = interpret_value(value, utterance, public)
+    assert decision.step_id=='pca'
+    values = literal_values(registry, utterance, {}, decision.arguments)
     assert values['run_scanpy__pp_pca__kwargs'] == {'n_comps': 10}
     plan = AgentPlan('p','r',utterance,(PlanStep('pca','run_scanpy',dict(function_name='pp.pca',kwargs={'n_comps':10})),))
-    _check_parameter_plan(registry, plan, dict(inputs=values, arguments=[asdict(d) for d in decision.arguments]), ())
+    assert all(v in plan.steps[0].arguments.values() for v in values.values())
 
 
 @pytest.mark.parametrize('change', ['tool','argument','function','port','source','member','value','function_member'])
@@ -178,58 +182,34 @@ def test_model_strings_never_authorize_invented_or_crossed_identities(registry, 
     utterance = 'Run scanpy.pp.pca with n_comps=10.'
     argument = dict(tool='run_scanpy',argument='kwargs',native_function='pp.pca',
         members=[dict(name='n_comps',kind='number',literal='10',evidence='n_comps=10')])
-    value = execute([argument])
-    if change == 'tool': value['target']='invented'
+    from test_interpreter_contract_consolidation import scoped
+    from agent.application.scientific_task import _apply_settings
+    from types import SimpleNamespace
+    public = context(registry)
+    value = scoped(public, [argument])
+    if change == 'tool': argument['tool']='invented'
     elif change == 'argument': argument['argument']='invented'
     elif change == 'function': argument['native_function']='tl.invented'
-    elif change == 'port': value['roles'][0]['port']='invented'
-    elif change == 'source': value['roles'][0]['source']='source.9'
+    elif change == 'port': argument.update(port='invented', source='source.0')
+    elif change == 'source': argument.update(port='dataset', source='source.9')
     elif change == 'member': argument['members'][0]['name']='invented'
     elif change == 'value': argument['members'][0]['literal']='11'
     else: argument['members'][0]['name']='n_neighbors'
-    import anndata as ad
-    import numpy as np
-    from agent.application import InteractiveAgentApplication
-    from agent.application.local_resources import LocalResourceAdmission
-    from agent.providers import PlanningModelFactoryRegistry
-    from agent.orchestration import PlanningModelProfile
-    source=tmp_path/'source.h5ad'
-    ad.AnnData(np.ones((8,8))).write_h5ad(source)
-    calls=[]
-    from test_response_contracts import OutcomeModel
-    outcome_model=OutcomeModel('The supplied proposal could not be admitted.')
-    class Model:
-        model_id='scripted/proposal-rejection'
-        def complete(self, *, prompt, response_schema):
-            data = json.loads(prompt)
-            if 'clarification' in data:
-                return json.dumps(dict(text=data['request']))
-            calls.append(json.loads(prompt))
-            if data.get('focus')=='outcome':
-                return outcome_model.complete(prompt=prompt,response_schema=response_schema)
-            if 'semantic_prompt_version' in data:
-                assert change=='value', 'Invalid identity reached the Planner'
-                # Original exact evidence grounds 10 despite the model's 11.
-                # Withhold the candidate here; no native PCA is executed.
-                return json.dumps(dict(schema_version=4,decision=dict(kind='unsupported',reason='Controlled candidate withheld.')))
-            assert 'turn_schema_version' in calls[-1], 'Invalid proposal reached the Planner'
-            return json.dumps(dict(turn_schema_version=1,decision=value))
-    profile=PlanningModelProfile('test','scripted','scripted/proposal-rejection')
-    root=tmp_path/'workspace'
-    app=InteractiveAgentApplication(root,model_profiles=(profile,),default_profile_id='test',approved_source_roots=(tmp_path,),
-        planning_model_factory_registry=PlanningModelFactoryRegistry({'scripted':lambda p:Model()}))
-    app.create_session('negative')
-    local=LocalResourceAdmission(root,approved_source_roots=(tmp_path,))
-    record=local.register('data',source,input_type='h5ad',label='data',attribution='simulated')
-    group=local.compose_group([record.resource_id],attachment_candidates=True)
-    result=app.submit_turn('negative','first',utterance,expected_generation=0,registered_input=group)
-    state=app._application.sessions.load('negative')
-    assert not state.turns and not state.revisions, result.to_dict()
-    assert sum('turn_schema_version' in p for p in calls)==1
-    assert sum('semantic_prompt_version' in p for p in calls)==(1 if change=='value' else 0)
-    if change=='value':
-        assert state.interactions[0].admitted['inputs']['run_scanpy__pp_pca__kwargs']=={'n_comps':10}
-    assert result.status in ('failed','clarification')
+    op = dict(tool_name='run_scanpy', sources=[
+        dict(target_port='dataset', input_name='source.0'),
+        dict(target_port='function_name', choice='pp.pca')])
+    def apply():
+        decision = interpret_value(value, utterance, public)
+        interaction = SimpleNamespace(utterance=utterance, snapshot=public, turn_id='answer')
+        admitted = dict(argument_step=decision.step_id, arguments=[asdict(d) for d in decision.arguments])
+        _apply_settings(interaction, admitted, registry, {'method':op})
+    if change == 'value':
+        apply()
+        assert op['settings']['kwargs']['value'] == {'n_comps':10}
+    else:
+        with pytest.raises(ValueError):
+            apply()
+        assert not op.get('settings')
 
 
 @pytest.mark.parametrize('source,mode,value,valid', [
@@ -242,10 +222,10 @@ def test_observation_fields_retain_exact_captured_source(registry, source, mode,
     raw=dict(tool='evaluate_cell_clustering',argument='label_key',source=source,mode=mode,value=value,
              literal='field_0_0',evidence='field_0_0')
     public=context(registry,2)
-    decision=parse_decision(json.dumps(dict(turn_schema_version=1,decision=execute([raw],target='evaluate_cell_clustering',roles=[]))),utterance=utterance)
+    decision=parse_decision(json.dumps(dict(turn_schema_version=1,decision=execute([raw],target='evaluate_cell_clustering'))),utterance=utterance)
     from types import SimpleNamespace
     from agent.application.local_resources import RegisteredInputGroup
-    from agent.application.dialogue_execution import _source_field_roles, _argument_fields
+    from agent.application.dialogue_execution import _argument_fields
     members=[dict(resource_id='local-'+str(i)*64,record_sha256=str(i+2)*64,source_sha256=str(i+4)*64,
                   source_path='/captured/'+str(i)+'.h5ad',input_type='h5ad',label=str(i)) for i in range(2)]
     binding=RegisteredInputGroup(members,{},attachment_candidates=True)
@@ -253,9 +233,8 @@ def test_observation_fields_retain_exact_captured_source(registry, source, mode,
           for i,row in enumerate(public['dialogue']['source_fields'])]
     interaction=SimpleNamespace(snapshot={'dialogue':{'source_fields':rows}},admitted=None)
     def bind():
-        roles=_source_field_roles(registry,(),decision.arguments)
-        fields=_argument_fields(registry,interaction,binding,roles,declarations=decision.arguments)
-        return _bind_arguments(registry,utterance,{},decision.arguments,field_choices=fields)
+        fields=_argument_fields(registry,interaction,declarations=decision.arguments)
+        return literal_values(registry,utterance,{},decision.arguments,field_choices=fields)
     if valid: assert bind()['label_key']=='field_0_0'
     else:
         with pytest.raises(ValueError): bind()
@@ -265,9 +244,9 @@ def test_missing_field_projection_does_not_authorize_normalized_observation(regi
     raw=dict(tool='evaluate_cell_clustering',argument='label_key',literal='labels',evidence='labels',
              source='source.0', mode='offered', value='invented')
     utterance='Evaluate against labels.'
-    decision=interpret_value(execute([raw],target='evaluate_cell_clustering',roles=[]),utterance,context(registry))
+    decision=interpret_value(execute([raw],target='evaluate_cell_clustering'),utterance,context(registry))
     with pytest.raises(IntentError):
-        _bind_arguments(registry,utterance,{},decision.arguments,field_choices={})
+        literal_values(registry,utterance,{},decision.arguments,field_choices={})
 
 
 def test_clarification_schema_agrees_with_parameter_choice_admission():
@@ -291,24 +270,22 @@ def test_resource_answer_schema_cannot_claim_raw_role_pending_handle():
     assert not accepts(schema,value)
     with pytest.raises(IntentError):parse_decision(json.dumps(value))
     value['decision']['pending']='@resources'
-    assert accepts(schema,value)
-    assert parse_decision(json.dumps(value)).pending=='@resources'
+    assert not accepts(schema,value)
+    with pytest.raises(IntentError): parse_decision(json.dumps(value))
 
 
 def test_raw_reference_selection_can_bind_an_offered_handle_with_verbatim_researcher_evidence():
-    from dataclasses import asdict
-    from agent.application.raw_handoff import FragmentsDeclaration
-    text='使用原始 Alpha 版本参考，TSS 使用配套注释。'
-    declared=asdict(FragmentsDeclaration(resource='resource.alpha'))
-    declared['resource_preference']=dict(literal=text,evidence=text)
-    raw=dict(turn_schema_version=1,decision=dict(kind='answer_roles',pending='@roles',roles=[],arguments=[],
-        fragments=declared,annotation=None,unknown_fields=[]))
-    assert accepts(decision_schema(),raw)
-    parsed=parse_decision(json.dumps(raw),utterance=text)
-    assert parsed.fragments.resource=='resource.alpha'
-    assert text[parsed.fragments.resource_preference['start']:parsed.fragments.resource_preference['end']]==text
-    raw['decision']['fragments']['resource_preference']=None
-    with pytest.raises(IntentError):parse_decision(json.dumps(raw),utterance='继续')
+    from agent.application.native_raw_handoff import _component
+    from agent.orchestration.scientific_inputs import ScientificInputRequired
+    handle = 'genome-1'
+    component = dict(path='/fixture', sha256='a'*64)
+    receipt = dict(catalog={handle:dict(label='Alpha',components=dict(reference=component))},
+                   component_selections=dict(reference=handle))
+    assert _component(receipt, 'reference') == (component, handle, 'explicit')
+    receipt['component_selections']['reference'] = 'Alpha'
+    with pytest.raises(ScientificInputRequired) as missing:
+        _component(receipt, 'reference')
+    assert [o['handle'] for o in missing.value.requirements[0].offers] == [handle]
 
 
 @pytest.mark.parametrize('tool,name,text,items', [
@@ -319,20 +296,18 @@ def test_raw_reference_selection_can_bind_an_offered_handle_with_verbatim_resear
     ('enrich_gene_ontology', 'genes', 'Étudier les gènes G1 et G2.', ['G1', 'G2']),
 ])
 def test_ordered_argument_preserves_evidence_and_plan(registry, tool, name, text, items):
-    from agent.application.structured_parameters import bound_records
     argument = dict(tool=tool, argument=name, native_function=None, items=items, evidence=text)
-    value = execute([argument], target=tool, roles=[])
+    from test_interpreter_contract_consolidation import scoped
     public = context(registry)
+    value = scoped(public, [argument])
     assert accepts(decision_schema(public, utterance=text), dict(turn_schema_version=1, decision=value))
     decision = interpret_value(value, text, public)
     assert [text[m.start:m.end] for m in decision.arguments[0].members] == items
-    inputs = _bind_arguments(registry, text, {}, decision.arguments)
+    inputs = literal_values(registry, text, {}, decision.arguments)
     assert list(inputs.values()) == [items]
-    admitted = dict(inputs=inputs, arguments=[asdict(d) for d in decision.arguments])
-    row, = bound_records(admitted, (), registry, current_utterance=text)
-    assert row['value'] == items
+    assert decision.step_id == 'method'
     plan = AgentPlan('p', 'r', text, (PlanStep('run', tool, {name: items}),))
-    _check_parameter_plan(registry, plan, admitted, ())
+    assert list(plan.steps[0].arguments[name]) == items
 
 
 @pytest.mark.parametrize('items,reason', [
@@ -349,27 +324,35 @@ def test_list_json_types_scalar_boundary_and_explicit_override(registry):
     literal = '[1, true, "1", "a,b"]'
     row = dict(tool='score_dna_variants', argument='groups', literal=literal, evidence=literal)
     d = interpret_value(execute([row]), literal, context(registry))
-    result, = _bind_arguments(registry, literal, {}, d.arguments).values()
+    result, = literal_values(registry, literal, {}, d.arguments).values()
     assert json.dumps(result) == literal
     row = dict(tool='train_pt_model', argument='control_label', items=['a', 'b'], evidence='a, b')
     with pytest.raises(IntentError, match='invalid_parameter_value'):
         interpret_value(execute([row]), 'a, b', context(registry))
     row['argument'] = 'training_genes'
-    value = execute([row])
-    decision = parse_decision(json.dumps(dict(turn_schema_version=1, decision=value)), utterance='a, b',
-        authoritative=[dict(tool='train_pt_model', argument='training_genes', value=['b'])])
-    assert not decision.arguments
+    from agent.application.scientific_task import _apply_settings
+    from types import SimpleNamespace
+    value = dict(kind='set_arguments',task_id='task',step_id='train',arguments=[row])
+    decision = parse_decision(json.dumps(dict(turn_schema_version=1, decision=value)), utterance='a, b')
+    op = dict(tool_name='train_pt_model',sources=[])
+    interaction = SimpleNamespace(turn_id='turn',utterance='a, b',snapshot={})
+    declared = [asdict(a) for a in decision.arguments]
+    _apply_settings(interaction,dict(argument_step=decision.step_id,arguments=declared),registry,{'train':op})
+    assert op['settings']['training_genes']['value'] == ['a','b']
+    override = dict(step_id='train',tool='train_pt_model',argument='training_genes',value=['b'],origin='structured')
+    _apply_settings(interaction,dict(arguments=[override]),registry,{'train':op})
+    assert op['settings']['training_genes']['value'] == ['b']
 
 
 def test_quoted_brackets_stay_scalar_and_long_enumeration_stays_ordered(registry):
     row = dict(tool='summarize_cell_observations', argument='fields')
     text = 'Use "[1]".'
     d = interpret_value(execute([dict(row, literal='[1]', evidence=text)]), text, context(registry))
-    assert list(_bind_arguments(registry, text, {}, d.arguments).values()) == ['[1]']
+    assert list(literal_values(registry, text, {}, d.arguments).values()) == ['[1]']
     items = [f'field{i:02}' for i in range(40)]
     text = ', '.join(items)
     d = interpret_value(execute([dict(row, items=items, evidence=text)]), text, context(registry))
-    assert list(_bind_arguments(registry, text, {}, d.arguments).values()) == [items]
+    assert list(literal_values(registry, text, {}, d.arguments).values()) == [items]
 
 
 def test_ordered_argument_keeps_captured_source(registry):
@@ -378,12 +361,12 @@ def test_ordered_argument_keeps_captured_source(registry):
     tool = 'summarize_cell_observations'
     role = dict(tool=tool, source='source.0', port='dataset')
     argument = dict(role, argument='fields', native_function=None, items=items, evidence=text)
-    decision = interpret_value(execute([argument], target=tool, roles=[role]), text, context(registry))
-    inputs = _bind_arguments(registry, text, {}, decision.arguments)
-    from agent.application.structured_parameters import bound_records
-    admitted = dict(inputs=inputs, arguments=[asdict(a) for a in decision.arguments])
-    row, = bound_records(admitted, (), registry, current_utterance=text)
-    assert row['value'] == items and role.items() <= row.items()
+    from test_interpreter_contract_consolidation import scoped
+    public = context(registry)
+    decision = interpret_value(scoped(public,[argument]), text, public)
+    inputs = literal_values(registry, text, {}, decision.arguments)
+    assert inputs['fields'] == items
+    assert role.items() <= asdict(decision.arguments[0]).items()
 
 
 @pytest.mark.parametrize('explicit', [False, True])
@@ -419,17 +402,22 @@ def test_prediction_continuation_replay(registry, monkeypatch, tmp_path, explici
     public['dialogue']['result_groups'] = groups
     public["dialogue"]["planning_context"] = True
     tool = rep.PT_PREDICT
-    ref = dict(result='g3', argument='held_out', consumer_tool=tool, consumer_argument='target_genes')
+    ref = dict(handle='g3', argument='held_out', property='collection', requested_count=10)
     literal = dict(tool=tool, argument='target_genes', native_function=None, items=genes, evidence=text)
-    wire = execute([] if collection else [literal], target=tool, context='current', roles=[],
-                   input_results=['g3','g2'] if explicit else [],
-                   retain_parameters=[dict(ref, collection=True, requested_count=10)] if collection else [])
+    wire = execute([], target=tool, context='current',
+                   input_results=['g3','g2'] if explicit else [], references=[] if explicit else ['g3'])
     assert accepts(decision_schema(public, utterance=text), dict(turn_schema_version=1, decision=wire))
     decision = interpret_value(wire,text,public)
     intent = _research_intent(interaction, decision)
     interaction.admitted = dict(tool=tool, arguments=[asdict(d) for d in decision.arguments], **intent)
-    settings = _bind_arguments(registry, text, {}, decision.arguments)
+    settings = {}
+    if not collection:
+        public['dialogue']['current_task']=dict(task_id='task',operations=[
+            dict(step_id='predict',tool_name=tool,status='pending')])
+        parameter=interpret_value(dict(kind='set_arguments',task_id='task',step_id='predict',arguments=[literal]),text,public)
+        settings = literal_values(registry, text, {}, parameter.arguments)
     binding = PriorOutputBinding('r3','train',rep.PT_TRAIN,'model','epiagent_pt_model.v1','a'*64,'b'*64,'c'*64)
+    binding = replace(binding, object_id='g'+'3'*32)
     model = PriorOutputRef(binding,'manifest_path')
     item = ActiveContextItem('ctx.0',binding,selected=explicit)
     entries = [dict(id='base',kind='representation_model',resource=dict(method='epiagent',species='human',
@@ -444,6 +432,8 @@ def test_prediction_continuation_replay(registry, monkeypatch, tmp_path, explici
     ctx = NS(tool=NS(name=tool),step_id='predict',properties=lambda *_:{'measurement.X':'fragment_counts'},
         existing=existing, coordinate_context=lambda *a,**k:dict(conflicts=(),species='human',assembly='hg38'),
         selected={}, admitted={}, interaction=NS(submission={}))
+    if collection:
+        ctx.admitted['collections'] = {'target_genes':dict(ref,handle=binding.object_id)}
     active = ActivePlanningContext('s','v3',3,(item,), (dict(result,reusable_inputs=['ctx.0']),), intent)
     args = dict(input_path=str(query), trained_model_path=model)
     if settings:
@@ -456,11 +446,10 @@ def test_prediction_continuation_replay(registry, monkeypatch, tmp_path, explici
         if collection:
             other = dict(result,handle='g4',relations=[],reusable_inputs=['ctx.1'])
             groups.append(other)
-            ambiguous = dict(wire,retain_parameters=[dict(ref,result='@model',collection=True,requested_count=10)],
-                             input_results=[])
+            ambiguous = dict(wire, input_results=['g3','g4'], references=[])
             assert accepts(decision_schema(public, utterance=text), dict(turn_schema_version=1,decision=ambiguous))
             choice = _research_intent(interaction,interpret_value(ambiguous,text,public))
-            second = ActiveContextItem('ctx.1',replace(binding,run_id='r4'))
+            second = ActiveContextItem('ctx.1',replace(binding,run_id='r4',object_id='g'+'4'*32))
             menu = replace(active,items=(replace(item,selected=False),second),results=(*active.results,other),task=choice)
             from agent.application.scientific_context import ScientificContext
             view = ScientificContext(NS(_application=NS(registry=registry, run_store=None)),
@@ -468,14 +457,19 @@ def test_prediction_continuation_replay(registry, monkeypatch, tmp_path, explici
             spec=registry.get(tool)
             port=next(p for p in spec.semantic_planning.consumer_ports if p.name=='model')
             with planning_context(menu):
-                _,offers=view.bind(spec,port,{})
+                offers=view.choices(spec,port,{})
                 assert len(offers)==2
-                chosen,_=view.bind(spec,port,{},answer=offers[1])
+                assert offers[1]['accepted_binding']==second.binding.to_dict()
+                chosen=dict(trained_model_path=PriorOutputRef(second.binding,'manifest_path'))
+                with pytest.raises(ScientificDiagnostic):
+                    rep.prepare_operation(args|chosen,ctx,tool=tool)
+                ctx.admitted['collections']['target_genes']['handle'] = None
                 assert rep.prepare_operation(args|chosen,ctx,tool=tool)['target_genes']==genes
+                ctx.admitted['collections']['target_genes']['handle'] = binding.object_id
             groups.pop()
             training['held_out'] = genes[::-1]
             assert rep.prepare_operation(args,ctx,tool=tool)['target_genes'] == genes[::-1]
-            for wrong in [dict(target_genes=genes), dict(trained_model_path=replace(model,binding=replace(binding,run_id='other')))]:
+            for wrong in [dict(target_genes=genes), dict(trained_model_path=replace(model,binding=replace(binding,run_id='other',object_id='g'+'5'*32)))]:
                 with pytest.raises(ScientificDiagnostic):
                     rep.prepare_operation(args|wrong,ctx,tool=tool)
             training['held_out'] = genes[:-1]
@@ -488,10 +482,9 @@ def test_prediction_continuation_replay(registry, monkeypatch, tmp_path, explici
         query.write_bytes(b'changed')
         with pytest.raises(ValueError):
             rep.prepare_operation(args,ctx,tool=tool)
-    from agent.application.turn_decisions import RetainedParameter
-    with pytest.raises(IntentError) as error:
-        _research_intent(interaction, replace(decision,retain_parameters=(RetainedParameter(**ref),)))
-    assert error.value.match_count == 0 and error.value.retained_field == 'held_out'
+    from agent.orchestration.semantic_compiler import result_value, SemanticPlanCompileError
+    with pytest.raises(SemanticPlanCompileError):
+        result_value(result, dict(ref, property='observation'), registry.get(tool), 'condition_column', {})
 
 
 def test_multiple_models_scoped_to_consumer_and_exact_answer(registry):
@@ -512,14 +505,11 @@ def test_multiple_models_scoped_to_consumer_and_exact_answer(registry):
         spec=registry.get(tool)
         return spec, next(p for p in spec.semantic_planning.consumer_ports if p.name=='model')
     spec,port=model(rep.PT_PREDICT)
-    values,offers=ctx.bind(spec,port,{})
-    assert not values and len(offers)==2
-    bound,questions=ctx.bind(spec,port,{},answer=offers[1])
-    assert not questions and bound['trained_model_path'].binding==items[1].binding
-    with pytest.raises(AuthorityError):
-        ctx.bind(spec,port,{},answer=dict(offers[1],handle='other'))
-    chosen,questions=ctx.bind(*model(rep.PREDICT),{})
-    assert not questions and chosen['trained_model_path'].binding==items[2].binding
+    offers=ctx.choices(spec,port,{})
+    assert [o['accepted_binding'] for o in offers]==[x.binding.to_dict() for x in items[:2]]
+    assert [o['handle'] for o in offers]==[x.handle for x in items[:2]]
+    classifier,=ctx.choices(*model(rep.PREDICT),{})
+    assert classifier['accepted_binding']==items[2].binding.to_dict()
 
 
 def test_checkpoint_selection_keeps_digest_literal_grounding(registry):
@@ -556,11 +546,14 @@ def test_requested_definition_supports_grounded_chinese_parameters(registry, too
                     assert all(term in parameters['criteria']['description']
                                for term in ('field_i', 'in_i_j', 'notna_i','threshold'))
                 else:
-                    assert parameters['n_subsets']['count'] and 'verbal count' in prompt
-                response = execute([dict(argument,tool=tool,native_function=None)],target=tool,
-                                   roles=[dict(tool=tool,port='dataset',source='source.0')])
+                    assert parameters['n_subsets']['count']
+                response = dict(kind='set_arguments', task_id='task', step_id='method',
+                    arguments=[dict(argument,tool=tool,native_function=None)])
             envelope = dict(turn_schema_version=1,decision=response)
             assert accepts(response_schema,envelope)
             return json.dumps(envelope)
-    result = interpret(Model(), text, context(registry), registry=registry)
-    assert _bind_arguments(registry,text,{},result.arguments)[argument['argument']] == expected
+    from test_interpreter_contract_consolidation import scoped
+    public = context(registry)
+    scoped(public, [dict(tool=tool)])
+    result = interpret(Model(), text, public, registry=registry)
+    assert literal_values(registry,text,{},result.arguments)[argument['argument']] == expected

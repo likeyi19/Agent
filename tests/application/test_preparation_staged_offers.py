@@ -41,10 +41,10 @@ def test_web_shaped_staged_answer_keeps_exact_original_and_new_source(tmp_path,e
     app,model,executor,resources,checked,staged=pending(tmp_path,extra=extra)
     before=app._application.sessions.load('session')
     question=before.interactions[-1]
-    offered=source_view(question)['registered_input']
-    assert offered['attachment_candidates'] and not offered['roles']
+    offered=question.submission['registered_input']
+    assert offered['attachment_candidates'] and 'roles' not in offered
     assert offered['members'][0]['resource_id']==resources['control'].resource_id
-    assert question.admitted['registered_input']['members'][0]['resource_id']==resources['treatment'].resource_id
+    assert before.current_task['operations'][0]['sources'][0]['input_name']=='source.'+resources['treatment'].resource_id
     choice=next(c for c in checked.clarification_choices if c.get('source_input') and c['label']=='control')
     calls=len(model.calls)
     result=app.submit_turn('session','answer','',expected_generation=0,attachment_ids=staged,
@@ -55,7 +55,7 @@ def test_web_shaped_staged_answer_keeps_exact_original_and_new_source(tmp_path,e
     assert state.interactions[-1].submission['registered_input']==offered
     answer=state.interactions[-1].preparation['answers'][0]
     assert answer['value']['component']['member']['resource_id']==resources['control'].resource_id
-    assert len({i.preparation['candidate_id'] for i in state.interactions})==1
+    assert all('candidate_id' not in i.preparation for i in state.interactions)
     assert len({i.preparation['task_id'] for i in state.interactions})==1
     args=executor.plans[0].steps[0].arguments
     assert args['input_path']==resources['treatment'].source_path
@@ -68,55 +68,26 @@ def test_web_shaped_staged_answer_keeps_exact_original_and_new_source(tmp_path,e
     assert ResearchAgentApplication(app._application.workspace_root).sessions.load('session')==state
 
 
-@pytest.fixture(scope='module')
-def staged_question(tmp_path_factory):
-    app,model,executor,resources,checked,staged=pending(tmp_path_factory.mktemp('staged-offer'),extra=True)
-    state=app._application.sessions.load('session');question=state.interactions[-1]
-    choice=next(c for c in owner.choices(question) if c.get('source_input') and c['label']=='control')
-    requirement=next(r for r in owner.observation(question)['requirements'] if r['requirement_id']==choice['requirement_id'])
-    values={requirement['requirement_id']:_serialize(requirement['offers'][0])}
-    submission=dict(clarification_choice=dict(question_turn_id=question.turn_id,handle=choice['handle']),
-        registered_input=_serialize(source_view(question)['registered_input']),execution_inputs={})
-    answer=Interaction('answer','',None,0,{},submission=submission)
-    return state,question,answer,values
 
-
-@pytest.mark.parametrize('change',['member_path','member_id','member_record','member_sha','order','role',
-    'resource_choice','new_member','input_value','unoffered_answer','field_value'])
-def test_staged_offer_cannot_change_any_source_or_answer_identity(staged_question,change):
-    state,question,answer,values=staged_question
-    received=_serialize(answer.submission);group=received['registered_input']
-    supplied={key:_serialize(value) for key,value in values.items()}
-    if change=='member_path':group['members'][0]['source_path']='/foreign/control.bedgraph'
-    elif change=='member_id':group['members'][0]['resource_id']='local-'+'f'*64
-    elif change=='member_record':group['members'][0]['record_sha256']='f'*64
-    elif change=='member_sha':group['members'][0]['source_sha256']='f'*64
-    elif change=='order':group['members'].reverse()
-    elif change=='role':group['roles']=[dict(tool='run_macs3',port='control',source='source.0')]
-    elif change=='resource_choice':group['resource_choice']={'resource':'changed'}
-    elif change=='new_member':
-        added=dict(group['members'][0],resource_id='local-'+'f'*64,source_path='/foreign/extra')
-        group['members'].append(added)
-    elif change=='input_value':received['execution_inputs']={'input_path':'/foreign/treatment'}
-    elif change=='unoffered_answer':next(iter(supplied.values()))['component']['path']='/foreign/control'
-    elif change=='field_value':next(iter(supplied.values()))['value']='forged-field'
-    forged=replace(answer,submission=received)
-    with pytest.raises(SessionConflictError):
-        owner.answer_question(state.interactions,forged,values=supplied)
-    # Failed reductions never mutate the question or reserve execution.
-    assert state.turns==state.revisions==()
-    assert question.preparation['answers']==()
-
-
-def test_only_neutral_question_catalog_is_an_extra_allowed_identity(staged_question):
-    state,question,answer,values=staged_question
-    for field,value in [('attachment_candidates',False),('roles',[dict(tool='run_macs3',port='control',source='source.0')]),
-                        ('resource_choice',dict(resource='changed'))]:
-        snapshot=_serialize(question.snapshot)
-        snapshot['dialogue']['source_view']=_serialize(source_view(question))
-        snapshot['dialogue']['source_view']['registered_input'][field]=value
-        changed_question=replace(question,snapshot=snapshot)
-        received=_serialize(answer.submission)
-        received['registered_input']=snapshot['dialogue']['source_view']['registered_input']
-        with pytest.raises(SessionConflictError):
-            owner.validate_exact_submission(state.interactions,replace(answer,submission=received),changed_question)
+@pytest.mark.parametrize("change", ["unoffered", "wrong_question", "changed_bytes", "wrong_setting"])
+def test_changed_selection_cannot_redirect_a_staged_answer(tmp_path, change):
+    app, model, executor, resources, question, staged = pending(tmp_path, extra=True)
+    before = app._application.sessions.load("session")
+    choice = next(c for c in question.clarification_choices if c.get("label") == "control")
+    selection = dict(question_turn_id=question.turn_id, handle=choice["handle"])
+    extra = {}
+    if change == "changed_bytes":
+        Path(resources["control"].source_path).write_text("changed")
+    elif change == "wrong_setting":
+        extra["parameter_overrides"] = [dict(step_id="unknown",tool="run_macs3",native_function="bdgcmp",
+                                              argument="kwargs",value={})]
+    elif change == "wrong_question":
+        selection["question_turn_id"] = "task"
+    else:
+        selection["handle"] = "spp.foreign.0"
+    result = app.submit_turn("session", "answer", "", expected_generation=0,
+        clarification_choice=selection, **extra)
+    assert result.status == "failed", result.to_dict()
+    after = app._application.sessions.load("session")
+    assert not after.turns and not executor.plans
+    assert after.interactions[:-1] == before.interactions

@@ -5,6 +5,7 @@ from __future__ import annotations
 from agent.tools.analysis import cell_concatenation, cell_partition, cell_subsetting, observation_statistics
 from agent.tools.analysis.macs3 import FACT_FIELDS as _PEAK_FACTS
 from agent.tools.analysis import regulatory_motifs, sequence_attribution
+from agent.tools.data import chromap_native as _CHROMAP_NATIVE
 from agent.tools.analysis import archr as _ARCHR
 from agent.tools.analysis import monalisa as _MONALISA
 from agent.tools.analysis import cicero_cds as _CICERO_CDS
@@ -47,6 +48,8 @@ from .evidence import (
     AnalysisEvidenceResult,
     _EvidenceSnapshot, _read_evidence, _reject_constant, _reject_duplicate_keys,
 )
+
+_NATIVE_PACKAGES = (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR, _CHROMAP_NATIVE)
 from .visualization import (
     ANALYSIS_VISUALIZATION_ARTIFACT_TYPE,
     ANALYSIS_VISUALIZATION_SCHEMA_VERSION,
@@ -333,7 +336,7 @@ _REPORT_FIELDS: Mapping[str, tuple[str, ...]] = {
     "evaluate_reference_integration": ("n_cells", "integration_metrics", "integration_settings"),
     "evaluate_cell_predictions": ("evaluation","n_cells","metrics"),
     **{tool: representation.FACT_FIELDS for tool in representation.OWNERS},
-    **{p.TOOL: p.FACT_FIELDS for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
+    **{p.TOOL: p.FACT_FIELDS for p in _NATIVE_PACKAGES},
     "run_chromvar": _CHROMVAR_NATIVE_FACTS,
     "compute_motif_accessibility": _MOTIF_FACTS,
     "prepare_scatac_regulatory_sequences": _REGION_SEQUENCE_FACTS,
@@ -518,7 +521,7 @@ _TOOL_TITLES: Mapping[str, str] = {
     representation.RDI_INFER: "Integrated reference embeddings",
     representation.RDI: "Integrated reference and RDI model",
     representation.TRAIN: "Model training checkpoint",
-    **{p.TOOL: "Native " + p.package + " function results" for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
+    **{p.TOOL: "Native " + p.package + " function results" for p in _NATIVE_PACKAGES},
     "subset_cells": "Selected cells",
     "summarize_cell_observations": "Metadata statistics",
     "concat_cells": "Cell concatenation",
@@ -809,7 +812,7 @@ _SECTION_SPECS: tuple[tuple[str, str, frozenset[str]], ...] = (
     ("tf_target_enrichment", "Transcription factor target enrichment", frozenset((tf_target_enrichment.TOOL,))),
     ("gwas_enrichment", "GWAS association-locus enrichment", frozenset((gwas_enrichment.TOOL,))),
     ("cell_representation", "Cell representation learning", frozenset((*representation.OWNERS, "evaluate_cell_predictions", "evaluate_reference_integration"))),
-    ("native_functions", "Native function results", frozenset(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR))),
+    ("native_functions", "Native function results", frozenset(p.TOOL for p in _NATIVE_PACKAGES)),
     ("scatac_peaks", "Experimental accessible peaks", frozenset({"call_scATAC_peaks"})),
     ("native_chromvar_statistics", "Native chromVAR function results", frozenset({"run_chromvar"})),
     ("native_motif_matches", "Native sequence motif matches", frozenset({"run_motifmatchr"})),
@@ -877,7 +880,7 @@ _METHOD_FIELDS: Mapping[str, tuple[str, ...]] = {
     "summarize_cell_observations": ("parameters", "n_groups", "statistics", "limitations"),
     "concat_cells": ("n_cells", "n_features", "parameters", "limitations"),
     "split_cells": ("n_cells", "n_features", "subsets", "parameters", "limitations"),
-    **{p.TOOL: ("function_name", "measurement", "limitations") for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
+    **{p.TOOL: ("function_name", "measurement", "limitations") for p in _NATIVE_PACKAGES},
     "run_chromvar": ("function_name", "measurement", "limitations"),
     "run_motifmatchr": ("function_name", "measurement", "limitations"),
     "compute_motif_accessibility": ("method", "measurement", "limitations"),
@@ -1028,14 +1031,15 @@ def _project_report(
     by_id = {step["step_id"]: step for step in evidence.payload["steps"]}
     for ordered in evidence.payload["workflow"]["ordered_steps"]:
         step_id, tool_name = ordered["step_id"], ordered["tool_name"]
-        if tool_name not in _REPORT_FIELDS:
+        scalar = by_id[step_id].get('scalar_calculation')
+        if tool_name not in _REPORT_FIELDS and not scalar:
             raise AnalysisReportError(
                 "REPORT_NO_REPORTABLE_CONTENT",
                 "Report schema v1 does not support a source scientific tool.",
             )
         raw_facts = by_id[step_id]["facts"]
         step_facts: list[_Fact] = []
-        fields = report_fact_fields(tool_name, raw_facts)
+        fields = tuple(sorted(raw_facts)) if scalar else report_fact_fields(tool_name, raw_facts)
         if legacy_da and "verifier_r_script_sha256" in raw_facts:
             fields += ("verifier_r_script_sha256",)
         for field in fields:
@@ -1071,7 +1075,8 @@ def _project_report(
             ) if visualization is not None else (),
         )
     ]
-    for section_id, title, tools in _SECTION_SPECS:
+    calculations = {s.tool_name for s in steps if by_id[s.step_id].get('scalar_calculation')}
+    for section_id, title, tools in (*_SECTION_SPECS, ('calculations','Calculations',calculations)):
         included = tuple(step for step in steps if step.tool_name in tools)
         if included:
             sections.append(
@@ -1107,7 +1112,7 @@ def _project_report(
         fact.fact_id
         for step in steps
         for fact in step.facts
-        if fact.field in _METHOD_FIELDS[step.tool_name]
+        if fact.field in _METHOD_FIELDS.get(step.tool_name, ())
     )
     sections.append(
         _Section(
@@ -1321,8 +1326,8 @@ def render_annotation_facts(facts, *, technical=False, language=None):
 
 
 def _render_step_block(step: _StepFacts, occurrence: int) -> list[str]:
-    if step.tool_name in (tf_target_enrichment.TOOL, go_enrichment.TOOL, gwas_enrichment.TOOL, motif_enrichment.TOOL, dna_variants.TOOL, *variant_prioritization.OWNERS, *ccre_evolution.OWNERS, *representation.OWNERS) + ("evaluate_cell_predictions", "evaluate_reference_integration") + tuple(p.TOOL for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)) + ('subset_cells', 'concat_cells', 'split_cells', 'summarize_cell_observations', 'run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences', sequence_attribution.TOOL, regulatory_motifs.TOOL):
-        lines = [f'### {_TOOL_TITLES[step.tool_name]} {occurrence}', '']
+    if step.tool_name in (tf_target_enrichment.TOOL, go_enrichment.TOOL, gwas_enrichment.TOOL, motif_enrichment.TOOL, dna_variants.TOOL, *variant_prioritization.OWNERS, *ccre_evolution.OWNERS, *representation.OWNERS) + ("evaluate_cell_predictions", "evaluate_reference_integration") + tuple(p.TOOL for p in _NATIVE_PACKAGES) + ('subset_cells', 'concat_cells', 'split_cells', 'summarize_cell_observations', 'run_chromvar', 'run_motifmatchr', 'call_scATAC_peaks', 'compute_motif_accessibility', 'predict_regulatory_sequences', 'evaluate_regulatory_predictions', 'train_regulatory_sequence_model', 'optimize_regulatory_sequences', 'generate_regulatory_sequences', 'prepare_scatac_regulatory_sequences', sequence_attribution.TOOL, regulatory_motifs.TOOL):
+        lines = [f'### {_TOOL_TITLES.get(step.tool_name, _inline_code(step.tool_name))} {occurrence}', '']
         for fact in step.facts:
             label = fact.field.replace('_', ' ').capitalize()
             rendered = _inline_code(fact.value)
@@ -1431,10 +1436,10 @@ def _render_step_block(step: _StepFacts, occurrence: int) -> list[str]:
         return lines
     if step.tool_name == "prepare_scATAC_fragments":
         return _render_fragments(step, occurrence)
-    lines = [f"### {_TOOL_TITLES[step.tool_name]} {occurrence}", ""]
+    lines = [f"### {_TOOL_TITLES.get(step.tool_name, _inline_code(step.tool_name))} {occurrence}", ""]
     lines.append(f"- Source step: {_inline_code(step.step_id)}")
     for fact in step.facts:
-        label = _FIELD_LABELS[fact.field]
+        label = (_FIELD_LABELS[fact.field] if step.tool_name in _REPORT_FIELDS else _inline_code(fact.field))
         rendered = _inline_code(fact.value)
         if fact.value is None:
             rendered += " (undefined)"
@@ -1486,7 +1491,7 @@ def _render_summary(
     labels = {
         'inspect_scATAC_fragments': 'Bounded fragment structure inspected; no preprocessing or QC qualification',
         "call_scATAC_peaks": "Native experimental peaks called; peak enrichment is not differential accessibility",
-        **{p.TOOL: "Native " + p.package + " function completed on the exact selected input" for p in (*_NATIVE_MATRIX_PACKAGES, *_NATIVE_TABLE_PACKAGES, _CICERO_CDS, _MONALISA, _ARCHR)},
+        **{p.TOOL: "Native " + p.package + " function completed on the exact selected input" for p in _NATIVE_PACKAGES},
         "run_chromvar": "Native chromVAR function completed on the exact selected input",
         "run_motifmatchr": "Native sequence motif matches computed; not TF binding or accessibility deviations",
         "compute_motif_accessibility": "Native motif deviations and z-scores computed; descriptive accessibility, not TF binding or causality",
@@ -1614,12 +1619,12 @@ def _render_methods(projection: _ReportProjection) -> list[str]:
     occurrences: dict[str, int] = {}
     for step in projection.steps:
         selected = tuple(
-            fact for fact in step.facts if fact.field in _METHOD_FIELDS[step.tool_name]
+            fact for fact in step.facts if fact.field in _METHOD_FIELDS.get(step.tool_name, ())
         )
         occurrences[step.tool_name] = occurrences.get(step.tool_name, 0) + 1
         lines.extend(
             (
-                f"### {_TOOL_TITLES[step.tool_name]} {occurrences[step.tool_name]}",
+                f"### {_TOOL_TITLES.get(step.tool_name, _inline_code(step.tool_name))} {occurrences[step.tool_name]}",
                 "",
                 f"- Source step: {_inline_code(step.step_id)}",
             )

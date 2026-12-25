@@ -332,6 +332,6 @@ def annotate_scATAC_cell_types(input_path, marker_reference_id, output_dir, *,
         gene_anno_path=None, gene_anno_sha256=None,
         activity_kwargs=None, maximum_levels=DEFAULT_MAXIMUM_LEVELS,
         local_kwargs=None, parameter_selection='asw', species=None,
-        tissue=None, operation_overrides=None, previous_annotation_path=None, tissue_context=None):
+        tissue=None, operation_overrides=None, previous_annotation_path=None, tissue_context=None, assembly=None):
     """Production execution requires the owning durable Runtime."""
     raise RuntimeError('Annotation requires its owning durable Runtime and accepted scientific inputs')

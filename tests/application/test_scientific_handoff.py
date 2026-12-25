@@ -107,7 +107,6 @@ def test_large_hdf5_chunk_rejected_before_decode(tmp_path):
 
 def test_reference_alias_and_assembly_association_are_exact():
     from agent.application.native_raw_handoff import _context_matches
-    from agent.application.resource_continuation import preference_matches
     def row(assembly, identity):
         return dict(species=dict(scientific_name='Homo sapiens', taxonomy_id=9606), assembly=assembly, component_identity_version=2, components=dict(
             reference=dict(sha256=identity), chrom_sizes=dict(sha256=identity+'fai', ordered_sizes=identity+'axis')))
@@ -117,9 +116,15 @@ def test_reference_alias_and_assembly_association_are_exact():
     assert not _context_matches(different, context)
     assert not _context_matches(hg, dict(context, catalog={}))
     assert not _context_matches(dict(hg, component_identity_version=1), context)
-    choices = [dict(label='qualified', aliases=['reviewed-external-name']), dict(label='other', aliases=[])]
-    assert preference_matches(dict(literal='reviewed-external-name'), choices, label=lambda row:row['label'],
-        identity=lambda row:row['label'], aliases=lambda row:row['aliases']) == choices[:1]
+    from agent.application.native_raw_handoff import _component
+    from agent.orchestration.scientific_inputs import ScientificInputRequired
+    for key, item in context['catalog'].items():
+        item['label'] = 'reviewed-external-name'
+    with pytest.raises(ScientificInputRequired) as missing:
+        _component(context, 'reference')
+    assert {row['handle'] for row in missing.value.options} == {'hg','official'}
+    chosen = _component(dict(context, component_selections=dict(reference='hg')), 'reference')
+    assert chosen == (hg['components']['reference'],'hg','explicit')
 
 
 @pytest.mark.parametrize('reason', ['timeout', 'cancel', 'exhaustion'])
@@ -150,15 +155,16 @@ def test_unassigned_annotation_palette_retains_missing_category():
 
 def test_annotation_pending_context_without_files_retains_existing_capture():
     from agent.application.session_state import Interaction
-    from agent.application.dialogue_execution import capture_prerequisite, captured_input_group
-    pending = dict(origin_turn_id='first', binding_turn_id='first', field='annotation',
-        tool='annotate_scATAC_cell_types', resource_context_sha256='a'*64)
-    first = Interaction('first', 'Annotate accepted counts', None, 0, {},
-        status='clarification', admitted=dict(annotation={}, annotation_preparation='selected-method.v2'), prerequisite=pending)
-    reference = capture_prerequisite((first,), None, 0, None, canonical_sources=True)
-    assert reference == dict(pending, predecessor_turn_id='first')
-    next_turn = Interaction('next', 'The grouping is independent', None, 0, dict(prerequisite=reference))
-    assert captured_input_group(next_turn, (first,)) is None
+    from agent.application.dialogue_execution import captured_input_group
+    from agent.application.scientific_task import public_task
+    task = dict(task_id='task', objective='Annotate accepted counts', products=[], operations=[
+        dict(step_id='labels', status='pending', tool_name='annotate_scATAC_cell_types',
+             sources=[dict(kind='SemanticContextSource', target_port='source', handle='accepted')],
+             control_dependencies=[])])
+    snapshot = dict(dialogue=dict(current_task=public_task(task, detailed=True)))
+    turn = Interaction('next', 'The grouping is independent', None, 0, snapshot)
+    assert captured_input_group(turn) is None
+    assert turn.snapshot['dialogue']['current_task']['operations'][0]['sources'][0]['handle'] == 'accepted'
 
 
 def test_comparison_native_coordinates_require_exact_verified_written_slot(tmp_path):

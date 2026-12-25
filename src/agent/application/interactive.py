@@ -55,15 +55,9 @@ class _ScientificMatrixArtifact:
 
 
 def _selected_attachment_sources(admitted, members):
-    """Project exact registered role members into a displayed attachment group."""
-    # source.N indices alone do not survive derived/repacked bindings.
-    role_sources = {role['source'] for role in admitted.get('roles', ())}
-    def identity(member):
-        return tuple(member.get(key) for key in (
-            'resource_id', 'record_sha256', 'source_path', 'source_sha256'))
-    selected = {identity(member) for i, member in enumerate(
-        (admitted.get('registered_input') or {}).get('members', ())) if f'source.{i}' in role_sources}
-    return {f'source.{i}' for i, member in enumerate(members) if identity(member) in selected}
+    """Display exactly the registration identities used in the calculation."""
+    selected = {r.get('resource_id') for refs in admitted.get('scientific_selection', {}).values() for r in refs}
+    return {'source.' + m['resource_id'] for m in members if m['resource_id'] in selected}
 
 
 class InteractiveBoundaryError(ValueError):
@@ -135,11 +129,7 @@ def _present(outcome, state=None, *, turn_id=None):
         if outcome.kind == 'execute' and state is not None:
             turn = state.turn(turn_id)
             revision = next(r for r in state.results if r.revision_id == turn.revision_id)
-            grouped = {}
-            for output in revision.outputs:
-                grouped.setdefault((output.run_id, output.step_id, output.accepted_step_sha256), []).append(output)
-            targets = tuple((revision.revision_id, min(outputs, key=lambda o: (o.name, o.output_key)).name, None)
-                            for outputs in grouped.values())
+            targets = tuple((revision.revision_id, output.name, None) for output in revision.outputs)
         scientific = dict(support=value.support, limitations=value.limitations,
                           evidence_scope=value.evidence_scope,
                           availability=value.availability,
@@ -165,7 +155,7 @@ def _present(outcome, state=None, *, turn_id=None):
     artifacts = outcome.artifacts
     status = 'answered' if outcome.kind == 'answer' and artifacts else outcome.status
     labels = None
-    if clarification is not None and state is not None:
+    if state is not None:
         from . import preparation_state as preparation
         item = next((i for i in state.interactions if i.turn_id == turn_id), None)
         current = preparation.current_requirement(preparation.observation(item)) if item else None
@@ -345,8 +335,8 @@ def _request_origin(interaction, by_id):
 
 def _request_contributors(state, interaction, turn, response, status):
     """Read the completed request through existing continuation links."""
-    if status not in {'succeeded', 'activated', 'stale', 'answered'} or (
-            response is not None and (response.kind == 'clarify' or response.cluster_refinement)):
+    if not (turn and turn.outputs) and (status not in {'succeeded', 'activated', 'stale', 'answered'} or (
+            response is not None and (response.kind == 'clarify' or response.cluster_refinement))):
         return None, ()
     admitted = {} if interaction is None else interaction.admitted or {}
     continuation = admitted.get('visualization_continuation')
@@ -363,7 +353,7 @@ def _request_contributors(state, interaction, turn, response, status):
     after = state.interactions[len(before) + 1:]
     if any(i.status in {'submitted', 'answered', 'clarification', 'admitted'}
            and _request_origin(i, by_id) == origin for i in after):
-        return None, ()
+        return (origin, (revision,)) if revision else (None, ())
     contributions = tuple(revisions[i.turn_id] for i in before
         if i.turn_id in revisions and _request_origin(i, by_id) == origin)
     if revision is not None and revision not in contributions:
@@ -431,7 +421,6 @@ def _step_implementation(step, registry, run):
 
 def _step_parameters(run, registry, interaction, interactions):
     """Compact, labeled scalar settings with an exact step and value owner."""
-    from .structured_parameters import matches, parameter_projection
     summaries = {}
     if not run.plan:
         return summaries
@@ -448,8 +437,7 @@ def _step_parameters(run, registry, interaction, interactions):
     if not admitted or 'inputs' not in admitted:
         return summaries
     try:
-        rows, prepared = parameter_projection(admitted, interactions, registry, interaction=interaction)
-        for row in (*rows, *prepared):
+        for row in admitted.get('explicit_settings', admitted.get('arguments', ())):
             key, value = row['argument'], row['value']
             if type(value) not in (bool, int, float):
                 continue
@@ -457,10 +445,9 @@ def _step_parameters(run, registry, interaction, interactions):
             spec = tool.required_arguments.get(key) or tool.optional_arguments.get(key)
             if not spec or not spec.planning or not spec.planning.operand_message:
                 continue
-            selected = matches(run.plan, row, registry, admitted)
-            if len(selected) != 1 or selected[0].step_id not in steps:
+            step = steps.get(row.get('step_id'))
+            if step is None or not any(s.step_id==step.step_id and s.tool_name==row['tool'] for s in run.plan.steps):
                 continue
-            step = steps[selected[0].step_id]
             actual = step.resolved_arguments.get(key)
             if type(actual) is type(value) and actual == value:
                 summaries.setdefault(step.step_id, {})[spec.planning.operand_message] = value
@@ -646,6 +633,11 @@ class InteractiveAgentApplication:
                 r.reference_qualification.get('scope') == 'session'
                 and r.reference_qualification.get('session_id') == session_id))])
 
+    def decide_resource(self, session_id, identity, action):
+        self._load(session_id)
+        from .shared_resources import decide
+        return decide(self._application.sessions, self.resources, session_id, identity, action)
+
     def share_reference(self, session_id, resource_id, *, shared_use):
         self._load(session_id)
         from .shared_resources import install_private
@@ -692,16 +684,20 @@ class InteractiveAgentApplication:
                 # publisher. Keep the enclosing revision list and generation
                 # from that same accepted Session snapshot.
                 return self.reopen_session(session_id, limit=limit, before_turn_id=before_turn_id)
-            from .preparation_state import capture_intake
-            pending = capture_intake(state.interactions, state.generation, state.active_revision_id, {})
+            from .scientific_task import public_task
+            task = state.current_task
+            pending = task and any(op['status'] == 'pending' for op in task['operations'])
             earliest = state.results[0].turn_id if state.results else None
             title_turns = turns
             if earliest is not None and not any(t.turn_id == earliest for t in turns):
                 title_turns = (self._view(state, earliest), *turns)
             from .responses import conversation_language
+            from .shared_resources import sharing_view
             return SessionView(state.session_id, state.generation, state.active_revision_id,
                 revisions, turns, len(ids) > limit,
-                active_preparation_turn_id=None if pending is None else pending['binding_turn_id'],
+                active_preparation_turn_id=task['turn_id'] if pending else None,
+                current_task=public_task(task,detailed=True) if task else None,
+                resource_choices=sharing_view(latest, self.resources.library) or None,
                 conversation_title=_conversation_title(state, title_turns),
                 language=conversation_language(latest.interactions))
         except InteractiveBoundaryError:
@@ -953,10 +949,23 @@ class InteractiveAgentApplication:
         # Attachment capture is a candidate offer, never a format or role inference.
         # Explicit operator/scientific selections retain their existing binding.
         attachments = self._attachment_records(session_id, attachment_ids, registered_input)
-        if attachment_ids and registered_input is None and not execution_inputs:
-            registered_input = self.resources.compose_group(attachment_ids,
-                attachment_candidates=True)
+        prior = (existing.submission or {}) if existing else {}
+        if (type(registered_input) is RegisteredInput and registered_input.tool_name == 'inspect_scATAC'
+                and set(execution_inputs) == {'input_path'} and registered_input.resource_choice is None
+                and (not existing or prior.get('registered_input', {}).get('composition') == 'scientific-files.v1')):
+            # A plain file selection has one membership record, just like a multi-file offer.
+            self.resources.validate_binding(registered_input, verify_source=False)
+            registered_input = self.resources.compose_group(
+                [registered_input.resource_id, *attachment_ids], session_id=session_id, attachment_candidates=True)
             execution_inputs = registered_input.execution_inputs
+        if attachment_ids and (registered_input is None or isinstance(registered_input, RegisteredInputGroup)):
+            selected = [m['resource_id'] for m in registered_input.members] if registered_input else []
+            if not set(attachment_ids).issubset(selected):
+                registered_input = self.resources.compose_group(
+                    [*selected, *attachment_ids], session_id=session_id, attachment_candidates=True,
+                    scientific_inputs=execution_inputs,
+                    resource_choice=registered_input.resource_choice if registered_input else None)
+                execution_inputs = registered_input.execution_inputs
         inputs = _inputs(execution_inputs)
         submission = self._submission(profile, expected_generation, inputs, predecessor_turn_id, registered_input)
         if clarification_choice is not None:
@@ -1002,28 +1011,16 @@ class InteractiveAgentApplication:
                 _identifier(value)
             submission['candidate_selection'] = dict(candidate_selection)
         if selected_results:
-            if any(not isinstance(row, Mapping) or set(row) != {'revision_id', 'output_name', 'accepted_step_sha256'} for row in selected_results):
+            if any(not isinstance(row, Mapping) or set(row) not in ({'object_id'}, {'revision_id', 'output_name', 'accepted_step_sha256'}) for row in selected_results):
                 raise _fail('INTERACTIVE_INPUT_INVALID')
             submission['selected_results'] = _serialize(list(selected_results))
         if attachments:
             submission['attachments'] = attachments
         if existing is None and not utterance.strip() and not resume_task_id and not rerun_revision_id and not clarification_choice:
-            from .dialogue_execution import capture_prerequisite
-            pending = capture_prerequisite(state.interactions, state.active_revision_id,
-                state.generation, submission, predecessor_turn_id, live=True)
-            if pending is None or pending['field'] != 'parameters':
+            if not state.current_task or not all(r.step_id for r in settings):
                 raise _fail('INTERACTIVE_INPUT_INVALID')
-        single_h5ad = (type(registered_input) is RegisteredInput and registered_input.tool_name == 'inspect_scATAC'
-            and set(inputs) == {'input_path'} and registered_input.resource_choice is None)
-        if single_h5ad:
-            if existing is None:
-                submitted_ids = dict.fromkeys([registered_input.resource_id, *(a['resource_id'] for a in attachments)])
-                submission['candidate_input'] = self.resources.compose_group(
-                    tuple(submitted_ids), attachment_candidates=True).attribution()
-            elif 'candidate_input' in (existing.submission or {}):
-                submission['candidate_input'] = _serialize(existing.submission['candidate_input'])
         if existing is not None:
-            for key in ('available_input', 'available_input_overflow', 'scientific_source_inventory'):
+            for key in ('candidate_input', 'available_input', 'available_input_overflow', 'scientific_source_inventory'):
                 if key in (existing.submission or {}):
                     submission[key] = _serialize(existing.submission[key])
         duplicate = self._duplicate(state, turn_id, utterance, submission)
@@ -1092,7 +1089,7 @@ class InteractiveAgentApplication:
             else:
                 return None  # Unreconciled execution has no retry authority.
         # Provider retry ends at scientific admission, even if a Run is missing.
-        if run is not None or admitted.get('preparation_result', {}).get('status') == 'READY':
+        if run is not None or item.preparation:
             return None
         return len(item.failed_attempts)
 
@@ -1195,7 +1192,11 @@ class InteractiveAgentApplication:
                             'INTERACTIVE_APPLICATION_FAILED')
                         presentation = _present(fallback, latest, turn_id=turn_id)
                     else:
-                        error = _fail('INTERACTIVE_APPLICATION_FAILED').error
+                        pending = next(i for i in latest.interactions if i.turn_id == turn_id)
+                        interrupted = (pending.preparation and pending.status == 'admitted'
+                                       and not any(t.turn_id == turn_id for t in latest.turns))
+                        error = (ClientError('PREPARATION_INTERRUPTED', message('en', 'preparation.interrupted'))
+                                 if interrupted else _fail('INTERACTIVE_APPLICATION_FAILED').error)
                         from .responses import conversation_language
                         presentation = PresentedResponse.failure(error, conversation_language(latest.interactions, through_turn=turn_id))
                 try:
@@ -1271,8 +1272,10 @@ class InteractiveAgentApplication:
         admitted = {} if interaction is None or interaction.admitted is None else interaction.admitted
         from . import preparation_state as preparation
         interrupted_preparation = interaction is not None and preparation.interrupted_answer(interaction)
-        run_id = turn.run_id if turn is not None else (
-            admitted['request_id'] + ':run' if admitted.get('kind') == 'execute' and not interrupted_preparation else None)
+        run_id = turn.run_id if turn is not None else None
+        if (turn is None and interaction.status == 'admitted' and not interaction.preparation
+                and admitted.get('kind') == 'execute'):
+            run_id = admitted['request_id'] + ':run'
         status = turn.status if turn is not None else interaction.status
         if response is not None and response.artifacts and response.kind == 'answer':
             status = response.status
@@ -1308,6 +1311,8 @@ class InteractiveAgentApplication:
             status, error = 'navigated', None
         if response is not None and response.error is not None and status != 'unavailable':
             error = response.error
+            if status == 'succeeded' and response.status == 'failed' and response.kind == 'execute':
+                status = 'failed'
         if response is not None and response.kind == 'clarify':
             status = 'clarification'
         if (interaction is not None and interaction.prerequisite is not None
@@ -1337,8 +1342,7 @@ class InteractiveAgentApplication:
         # Terminal scientific acceptance already passed the resource owner's
         # validate_result guard in sessions._complete. Project that recorded use;
         # do not reopen sources or repeat scientific verification on a read.
-        accepted_use = (turn is not None and turn.status in {'activated', 'stale'}
-                        and run is not None and run.lifecycle_status.value == 'SUCCEEDED')
+        accepted_use = bool(turn and turn.outputs and run)
         attachments = []
         submission = {} if interaction is None else interaction.submission or {}
         captured_attachments = submission.get('attachments', ())
@@ -1348,17 +1352,32 @@ class InteractiveAgentApplication:
         if any(f + '_sources' in raw for f in ('fastq', 'bam', 'fragments', 'annotation')):
             field = 'annotation' if 'annotation_sources' in raw else 'fragments' if 'fragments_sources' in raw else 'bam' if 'bam_sources' in raw else 'fastq'
             metadata = raw[field + '_sources']
-            from .raw_handoff import declaration, source_handles
-            offered = set(source_handles(declaration(_serialize(raw[field]), field)))
+            # Historical attachment labels are evidence only.
+            declaration = raw[field]
+            offered = {row['source'] for row in declaration.get('members', ())}
+            offered.update(value for key, value in declaration.items()
+                           if (key == 'source' or key.endswith('_source')) and isinstance(value, str))
             offered.update(_selected_attachment_sources(raw, metadata['members']))
+            available = {m['resource_id']:m for m in (*captured_attachments, *metadata['members'])}
             captured_attachments = [dict(resource_id=m['resource_id'], label=m['label'],
-                input_type=m['input_type'], use='offered_for_analysis' if f'source.{i}' in offered else 'staged')
-                for i, m in enumerate(metadata['members'])]
+                input_type=m['input_type'], use='offered_for_analysis' if 'source.' + m['resource_id'] in offered else 'staged')
+                for m in available.values()]
         elif metadata.get('attachment_candidates'):
-            offered = {role['source'] for role in metadata['roles']}
+            offered = _selected_attachment_sources(raw, metadata['members'])
+            available = {m['resource_id']:m for m in (*captured_attachments, *metadata['members'])}
             captured_attachments = [dict(resource_id=m['resource_id'], label=m['label'],
-                input_type=m['input_type'], use='offered_for_analysis' if f'source.{i}' in offered else 'staged')
-                for i, m in enumerate(metadata['members'])]
+                input_type=m['input_type'], use='offered_for_analysis' if 'source.' + m['resource_id'] in offered else 'staged')
+                for m in available.values()]
+        elif raw.get('file_inputs'):
+            offered = {pin['resource_id'] for arguments in raw['file_inputs'].values()
+                       for pins in arguments.values() for pin in pins}
+            if not captured_attachments and (interaction.preparation or {}).get('answers'):
+                origin = next((i for i in state.interactions
+                    if (i.preparation or {}).get('task_id') == interaction.preparation['task_id']), None)
+                if origin:
+                    captured_attachments = (origin.submission or {}).get('attachments', ())
+            captured_attachments = [dict(a, use='offered_for_analysis' if a['resource_id'] in offered else 'staged')
+                                    for a in captured_attachments]
         for item in captured_attachments:
             attachment = {key: item[key] for key in ('resource_id', 'label', 'input_type', 'use')}
             if accepted_use and attachment['use'] == 'offered_for_analysis':
@@ -1368,13 +1387,7 @@ class InteractiveAgentApplication:
         projected_ids = {a['resource_id'] for a in attachments}
         submitted_references += tuple(dict(resource_id=a['resource_id'], label=a['label'])
             for a in submission.get('attachments', ()) if a['resource_id'] not in projected_ids)
-        from .resource_continuation import pending_choices
-        choices = (pending_choices(interaction.prerequisite, state.interactions)
-            if interaction is not None and interaction.prerequisite is not None
-            and state.interactions[-1].turn_id == turn_id and status == 'clarification' else ())
-        if interaction is not None and state.interactions[-1].turn_id == turn_id and status == 'clarification':
-            from .structured_parameters import scope_choices
-            choices = scope_choices(interaction) or choices
+        choices = ()
         if response is not None and response.visualization_options and state.interactions[-1].turn_id == turn_id:
             from .visualization_selection import offered_choices
             choices = offered_choices(response, response.language)
@@ -1389,13 +1402,19 @@ class InteractiveAgentApplication:
             record = interaction.preparation
             task_id=record['task_id']
             result = preparation.observation(interaction)
-            is_head = preparation.head(state.interactions, task_id) == interaction
+            is_head = state.tasks.get(task_id, {}).get('turn_id') == interaction.turn_id
+            # Archived questions keep their original offers, without task edit authority.
+            show_offers = is_head or record['version'] <= preparation.VERSION
+            if is_head and result and result.get('requirements') and status == 'succeeded':
+                status = 'clarification'
             recheck = preparation.resumable(state, interaction) and (
-                interrupted_preparation and status in {'failed', 'interrupted'} and interaction.base_generation == state.generation
-                or (result or {}).get('status') in {'NEEDS_INPUT', 'READY'}
+                (interrupted_preparation or (response and response.error and response.error.code == 'PREPARATION_INTERRUPTED'))
+                and interaction.base_generation == state.generation
+                or bool(result and result.get('requirements'))
                 and status in {'answered', 'clarification'})
             current = preparation.current_requirement(result)
-            if current is not None and status == 'clarification' and response and (response.preparation_labels or {}).get('items'):
+            asking = status == 'clarification' or (is_head and status in ('failed','cancelled') and current is not None)
+            if current is not None and asking and response and (response.preparation_labels or {}).get('items'):
                 items = {row['requirement_id']: row for row in response.preparation_labels['items']}
                 parts = []
                 for req in result['requirements']:
@@ -1408,10 +1427,10 @@ class InteractiveAgentApplication:
                         part['correction_handle'] = 'spp.' + result['question_version'] + '.' + key + '.correct'
                     parts.append(part)
                 question = dict(items=parts, text=response.text, mode='group', kind='parameters')
-                if is_head:
+                if show_offers:
                     choices = tuple(preparation.displayed_choice(c, items.get(c['requirement_id'], {}))
                                     for c in preparation.choices(interaction))
-            elif current is not None and status == 'clarification':
+            elif current is not None and asking:
                 # A saved single-question response owns its original wording.
                 # Older compound responses keep their separate scoped field prompt.
                 saved_question = (response.text if response and response.kind == 'clarify'
@@ -1420,7 +1439,7 @@ class InteractiveAgentApplication:
                 question = dict(requirement_id=current['requirement_id'],
                     text=saved_question or preparation.legacy_question_text(current, language),
                     label=labels.get('operand') or preparation.operand_label(current, language), kind=current['kind'],
-                    mode=preparation.question_mode(current))
+                    mode=preparation.question_mode(current), step_id=current['step_id'])
                 if not saved_question or saved_question == preparation.question_text(current, response.language):
                     question.update(preparation.field_question_presentation(current))
                 if question.get('operand_message') and question['mode'] == 'confirm':
@@ -1434,7 +1453,7 @@ class InteractiveAgentApplication:
                     question['single_selection'] = True
                 elif current.get('applicability', {}).get('category_source') and len(current['choices']) > 8:
                     question.update(single_selection=True, category_selection=True)
-                if is_head:
+                if show_offers:
                     choices = preparation.choices(interaction)
                     if labels:
                         choices = tuple(preparation.displayed_choice(c, labels)
@@ -1447,16 +1466,13 @@ class InteractiveAgentApplication:
                                     if c.get('requirement_id') == current['requirement_id']
                                     and (field := preparation.field_choice_presentation(current, c)) else c
                                     for c in choices)
-                    origin = next(i for i in state.interactions if i.turn_id == record['task_origin'])
+                    origin = next(i for i in state.interactions if i.turn_id == record.get('task_origin', interaction.turn_id))
                     upload = current.get('applicability', {}).get('reference_upload')
                     if upload:
                         question.update(reference_upload=interaction.turn_id, reference_kind=upload['kind'],
                                         needs_taxonomy_id=upload.get('needs_taxonomy_id', False))
                     if current['kind'] == 'input_resource' and (origin.admitted or {}).get('reference_requirement'):
                         question['reference_upload'] = origin.turn_id
-            if (recheck and status=='answered' and interaction.base_generation==state.generation
-                    and (result or {}).get('status')=='READY'):
-                choices=preparation.choices(interaction)
             answer_display = preparation.displayed_answers(interaction, preceding, language) or None
             if record.get('resume') is not None:
                 action = 'resume' if record['resume'].get('continue_answer') else 'recheck'
@@ -1746,6 +1762,8 @@ class InteractiveAgentApplication:
                     role = item.role
                     if role in fields:
                         metadata['output_names'] = names.get('manifest_path', []) + names.get(fields[role], [])
+                    metadata['object_ids'] = list(dict.fromkeys(o.identity for o in locators
+                        if o.name in metadata['output_names']))
                     if item.content_type:
                         content_type = item.content_type
                         if role in tables:

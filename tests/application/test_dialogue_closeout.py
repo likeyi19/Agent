@@ -14,7 +14,7 @@ from test_scientific_dialogue import Model, question, annotation, ask
 def test_offered_subject_references_persist_canonical_identity(app, reference):
     annotation(app)
     def decide(prompt):
-        candidates=prompt['dialogue']['outputs'][0]['subjects']['candidates']
+        candidates=prompt['dialogue']['result_groups'][0]['subjects']['candidates']
         assert next(c for c in candidates if c['id']=='7')['references']==['7']
         return question('r0',reference)
     result=ask(app,'canonical','What does cluster 7 show?',Model(decide,['label']))

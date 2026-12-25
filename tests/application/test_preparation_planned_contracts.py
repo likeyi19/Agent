@@ -12,7 +12,7 @@ from agent.tools.analysis import native_matrix
 
 def context(selected=(),tool='run_scanpy'):
     registry=build_default_tool_registry()
-    return OperationPreparationContext(registry.get(tool),'consumer',registry,dict(selected),{}, {},[],None,None,{})
+    return OperationPreparationContext(registry.get(tool),'consumer',registry,dict(selected),{}, {},[],None,None)
 
 
 def source(tmp_path):
@@ -57,16 +57,16 @@ def test_inapplicable_clustering_selection_is_canonical_invalid_without_reservat
         def complete(self,*,prompt,response_schema):
             result=json.loads(super().complete(prompt=prompt,response_schema=response_schema))
             value=json.loads(prompt)
-            if 'turn_schema_version' in value:
-                result['decision']['arguments']=[dict(tool='run_scanpy',argument='parameter_selection',
-                    literal=selection,evidence='parameter_selection='+selection,value=selection,native_function='pp.neighbors')]
+            if 'semantic_prompt_version' in value:
+                result['decision']['steps'][0]['sources'].append(dict(target='parameter_selection',
+                    source=dict(kind='value', value=selection)))
             return json.dumps(result)
     model=Selected('run_scanpy','pp.neighbors',roles=False);app,executor=setup(tmp_path,model)
     result=app.submit_turn('session','task','Use pp.neighbors parameter_selection='+selection,
         expected_generation=0,execution_inputs=dict(input_path=str(source(tmp_path))))
     state=app._application.sessions.load('session')
     assert result.error.code=='NATIVE_PARAMETER_SELECTION_NOT_APPLICABLE',result.to_dict()
-    assert records.observation(state.interactions[-1])['status']=='INVALID'
+    assert state.current_task['operations'][0]['failure'] == result.error.code
     assert not executor.plans and not state.turns and not state.revisions
 
 

@@ -94,6 +94,8 @@ def parameter_description(tool, name, spec):
     if planning.conditional_note:
         row['condition'] = planning.conditional_note
     from .native_parameters import is_exact_string_argument, is_json_object_argument
+    if planning.planner_choice:
+        row.update(planner_choice=True, choices=list(spec.choices))
     if name == 'function_name' and planning.planner_choice:
         row['native_scope'] = True
     if tool.accepts_value(name):
@@ -134,12 +136,17 @@ INSPECT_INSTRUCTION = (
     'or name a specific native function. Request together what you need for the next decision.')
 
 
-def inspection_schema(tool, objects=()):
+def inspection_schema(tool, objects=(), *, operations=()):
     def record(**properties):
         return dict(type='object', properties=properties, required=list(properties), additionalProperties=False)
     item = record(tool=tool, function={'anyOf': [{'type':'string'}, {'type':'null'}]})
-    if objects:
-        item = dict(anyOf=[item, record(object=dict(type='string', enum=list(objects)))])
+    if objects or operations:
+        variants = [item]
+        if objects:
+            variants.append(record(object=dict(type='string', enum=list(objects))))
+        if operations:
+            variants.append(record(operation=dict(type='string', enum=list(operations))))
+        item = dict(anyOf=variants)
     return record(kind=dict(type='string', enum=['inspect_capabilities']),
                   requests=dict(type='array', minItems=1, items=item))
 
@@ -165,6 +172,11 @@ def inspection_request(response, registry, offered, selections, *, version, obje
         raise ValueError('Select at least one tool.')
     selections.clear()
     for row in rows:
+        if objects is not None and isinstance(row, dict) and set(row) == {'operation'}:
+            if not isinstance(row['operation'], str):
+                raise ValueError('Invalid operation ID.')
+            objects.append(row)
+            continue
         if objects is not None and isinstance(row, dict) and set(row) == {'object'}:
             if not isinstance(row['object'], str):
                 raise ValueError('Invalid object handle.')
@@ -211,8 +223,6 @@ def _planning_detail(tool: ToolSpec):
             row.update(parameter_description(tool, field, argument))
             if argument.choices and 'choices' not in row:
                 row['choices'] = argument.choices
-            if planning.planner_choice:
-                row['planner_choice'] = True
             parameters[name] = row
         elif port.required and field in tool.application_inputs:
             inputs[name] = row
@@ -360,7 +370,9 @@ def build_semantic_planning_prompt(
             'Separate model choices from researcher declarations. Never invent source identities or '
             'change supplied settings. Omit optional parameters for requested defaults. '
             'default_when_omitted describes the registered call, including null delegation to native software.',
-            'Omit missing files, settings and prepared inputs so Agent can resolve or ask for them. '
+            'Select shared objects by id at input_port using input. Their listed companions travel together. '
+            'Use an installed resource id as a value at its declared argument. Respect required model dependencies. '
+            'Omit unresolved inputs so Agent can ask for them. '
             'Never invent a selection. A missing declaration alone does not make science unsupported. '
             'Return unsupported for absent capabilities, incompatible science or no legitimate plan. '
             'Respect task.unfulfilled and never silently drop other requested work.',
@@ -381,6 +393,8 @@ def build_semantic_planning_prompt(
                 "input": ("kind", "input"),
                 "registered_choice": ("kind", "choice"),
                 "value": ("kind", "value"),
+                "json": ("kind", "json"),
+                "review": ("kind", "member"),
                 "step": ("kind", "step"),
                 "step_port": ("kind", "step", "source_port"),
             },
@@ -390,11 +404,6 @@ def build_semantic_planning_prompt(
         payload['research_context'] = active.public_research_context()
         visible_task = payload['research_context']['task']
         visible_task.pop('candidates', None)
-        for setting in visible_task.get('parameter_overrides', ()):
-            setting.pop('input_name', None)
-        for role in visible_task.get('input_roles', ()):
-            tool = registry.get(role['tool'])
-            role['input'] = tool.source_label(role['port'], role['input'])
         if 'product_uses' in active.task:
             payload['products'] = {}
             for name, definition in catalog['tools'].items():
@@ -412,45 +421,62 @@ def build_semantic_planning_prompt(
                 'distinguishing inputs and settings. Use the dataset for new coordinate layouts and annotated labels. '
                 'Assign each task.product_uses role to the requested product once '
                 '(visualization_coordinates can cover multiple requested layouts), use=[] otherwise. '
-                'Select at least one new product.',)
+                'Select at least one product for a new plan. Edits keep existing products unless changed.',)
         if active.parameter_utterance is not None:
             payload['wire_v4']['source_kinds']['parameter_quote'] = ('kind', 'literal', 'evidence')
             payload['instructions'] += (
-                'Use the supplied scoped settings and confirmed prepared_parameter_values. Do not redeclare them. '
+                'Assign every argument directly to its operation. For lists and keyword maps use kind=json '
+                'with a JSON encoded string in json. Use kind=review with member=null for a parameter the user '
+                'wants to enter, or with member naming the individual native keyword. Do not choose a file or '
+                'resource just because one is offered. For PT holdouts keep the measured cells and set held_out_genes. '
+                'Only explicit population filtering uses a subset operation. Ask about ambiguous scientific intent. '
                 'Respect task.requested_implementation when present. The tool hint alone does not require a package. '
-                'For an explicit numeric setting without a supplied input, '
-                'use the offered parameter_quote on the operation and target port it describes. Copy the numeric token including '
+                'For an explicit number or exact string without a supplied input, '
+                'use the offered parameter_quote on the operation and target port it describes. Copy the exact text or numeric token including '
                 'any percentage sign as literal and a verbatim clause containing it as evidence. Use separate quotes for '
                 'independently scoped parameters. Technique, comparison and scope must follow the request. Omit unresolved '
                 'values and native defaults. Never supply a number inferred from a step label, metadata, prior result or example. '
                 'If a separately stated current value genuinely contradicts an already supplied value for the same operation, '
                 'quote the conflicting value for confirmation.',)
-        if active.task.get('previous_plan'):
+        if active.task.get('structured_parameters'):
+            payload['instructions'] += ('Use the operation IDs and functions in task.structured_parameters. '
+                'The researcher supplied these arguments directly. Leave their values to the application.',)
+        if active.task.get('current_task'):
+            payload['wire_v4']['decisions'] = ('edit', 'unsupported', 'inspect_capabilities')
             payload['instructions'] += (
-                'Revise task.previous_plan for the amended objective. Preserve step identities and sources for '
-                'unchanged operations and their answers. Remove cancelled operations and use fresh step IDs for '
-                'replacements. Honor the current scoped settings, requested fields and method selections. '
-                'The previous plan describes earlier work and does not reinstate withdrawn requirements. '
-                'Carry forward applicable products and retention.',)
+                'Return kind=edit. steps adds only new operations with fresh IDs. changes sets only named '
+                'argument sources. On kwargs use kind=keywords with a JSON map in json to change only the named keys. '
+                'Use kind=json to replace the whole map, including when withdrawing a key. '
+                'A change to a failed or cancelled operation explicitly retries it. Never retry without authorization. '
+                'clear removes named arguments and null control_dependencies '
+                'leaves controls unchanged. Each ordered input is replaced as a whole. remove lists withdrawn unfinished '
+                'step IDs. order is empty or the desired order of all surviving IDs. products adds or replaces by '
+                'producer and product. omit removes requested products by name. A change to a successful operation '
+                'uses its recorded definition in a new task, preserving the original results. Supply only changed values. '
+                'For another calculation use a new ID. objective is null unless the goal changes. '
+                'Do not repeat existing settings or supply defaults.',)
+        if active.task.get('shared_resources'):
+            payload['instructions'] += ('Use the shared resource id directly. Bind portable objects as kind=input '
+                'on the same ports as uploads. For a reference component use kind=input with its resource id on the named input port. For an installed resource identifier use kind=value on its ID parameter.',)
         if active.task.get('selected_sources'):
             payload['instructions'] += ('Bind task.selected_sources by their exact source handles using kind=input '
                 'at the chosen tool inputs. Preserve the requested order.',)
-        if active.task.get('input_roles'):
-            payload['instructions'] += ('task.input_roles binds selected sources to exact operation ports. '
-                'Include these operations with their indicated request inputs, preserving the assigned roles. '
-                'Connect their outputs to the intended downstream consumers. Historical outputs cannot replace '
-                'these inputs or operations. Use history for separately requested operands.',)
-        if active.task.get('requested_parameters'):
-            payload['instructions'] += ('Return a candidate plan for the supported scientific objective now. '
-                'task.requested_parameters identifies exact fields the researcher will select in the parameter form. '
-                'For each still requested operation omit only the unresolved fields. Preparation presents their '
-                'registered choices before execution, so the requested clarification is already supported.',)
         if active.task.get('ordinary_clarification'):
             payload['instructions'] += ('task.ordinary_clarification preserves unresolved researcher utterances and the actual earlier questions. Use it only to understand a resolving follow-up to that same objective; the current user_request overrides it and an unrelated new task inherits none of its objectives. Generated questions and failed interpretations are not researcher declarations or scientific evidence. This context grants no source/result/parameter authority: use only current exact inputs, accepted handles and bound declarations. A deferred future objective does not authorize execution now.',)
-        if active.task.get('native_inputs'):
-            payload['instructions'] += ('task.native_inputs describes application-resolved native reference ports. Select the scientific functions and dataset dependencies; omit those reference sources. Agent resolves exact chromosome sizes, regions and gene annotation for the selected functions after planning. Their absence from supplied inputs is not an unsupported method or a reason to ask for internal reference IDs. Optional unused resources impose no prerequisite.',)
         if active.items or active.results or active.task.get('input_results'):
-            payload['instructions'] += ('Result groups describe accepted results, not new producer steps. task.input_results names the scientifically selected result operands; use their offered reusable_inputs through active_outputs context handles. Use cell_capabilities and observed fields to select an input that already carries the requested accepted prerequisites, including a compatible neighbor graph. An older coordinate result may be the delivery operand without being the science input. Only those qualified handles authorize executable source selection; a descriptive/figure reference, readable result or matching cell count grants none. Accepted parameter values are not current user declarations. task.retained_parameters records explicitly selected prior settings. For a collection omit the consumer argument, which the application resolves from the accepted model. For result=@model omit the model source so the researcher can select it.',)
+            payload['wire_v4']['source_kinds'].update(parameter=('kind', 'handle', 'argument'),
+                observation=('kind', 'handle', 'argument'))
+            payload['instructions'] += (
+                'Use kind=context for an offered reusable input. For a recorded setting use kind=parameter '
+                'with the result handle and recorded argument. For an observation use kind=observation '
+                'with the result handle and argument obs.<field> or a named observation choice. '
+                'These settings belong to that operation only. Bind its dataset separately.',)
+            if any(r.get('collections') for r in active.results):
+                payload['wire_v4']['source_kinds']['collection'] = ('kind', 'handle', 'argument', 'requested_count')
+                payload['instructions'] += (
+                    'For a model collection use kind=collection at its consumer argument, the collection name '
+                    'in argument, the model handle and any requested_count (else null). Bind the model separately. '
+                    'If the researcher must choose the model, omit that input and set the collection handle to null.',)
     if active is not None and active.items:
         payload['active_outputs'] = active.public_items(payload['research_context']['results'])
         payload['wire_v4']['source_kinds']['context'] = ('kind', 'handle')

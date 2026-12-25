@@ -169,11 +169,15 @@ def test_unsafe_json_is_rejected(tmp_path, text):
 @pytest.mark.parametrize("inputs", [
     None, [], {"overwrite": True}, {"output_dir": "/browser/output"},
     {"input_path": {"$prior_output": "private"}}, {"other": {"authority_payload": {}}},
-    {"text": "a" * 65_536},
 ])
 def test_operator_input_sets_use_the_existing_application_admission(inputs):
     with pytest.raises(WebConfigurationError):
         ScientificInputSet("tiny", "Tiny", inputs)
+
+
+def test_configured_text_is_not_truncated():
+    inputs = {"text": "a" * 65_536}
+    assert ScientificInputSet("tiny", "Tiny", inputs).inputs() == inputs
 
 
 def test_unregistered_profile_rejected_before_workspace_construction(tmp_path):
@@ -220,7 +224,7 @@ def test_typed_companion_is_explicit_and_private(tmp_path):
         execution_inputs={'species': 'mouse', 'resolution': 0.7}, h5ad_companion=True)]
     config = load_web_configuration(write_configuration(tmp_path, value))
     companion = config.input_sets[0]
-    assert companion.choice() == dict(input_set_id='mouse', display_label='Mouse declarations', h5ad_companion=True)
+    assert companion.choice() == dict(input_set_id='mouse', display_label='Mouse declarations')
     assert companion.inputs() == {'species': 'mouse', 'resolution': 0.7}
 
 
@@ -240,7 +244,7 @@ def test_companion_cannot_bypass_reviewed_resource_selection(field, value):
         ScientificInputSet('mouse', 'Mouse', {'species': 'mouse', field: value}, h5ad_companion=True)
 
 
-def test_fragments_companion_reuses_private_operator_inputs_and_explicit_default(tmp_path):
+def test_private_operator_fields_cannot_preselect_a_resource(tmp_path):
     value = configuration_json()
     declarations = {'reference_bundle_path': '/operator/reviewed-hg38/reference.json',
                     'reference_bundle_sha256': 'a' * 64,
@@ -251,7 +255,7 @@ def test_fragments_companion_reuses_private_operator_inputs_and_explicit_default
     config = load_web_configuration(write_configuration(tmp_path, value))
     companion = config.input_sets[0]
     assert companion.choice() == dict(input_set_id='human-fragments',
-        display_label='Human hg38 PBMC declarations', fragments_companion=True, fragments_default=True)
+        display_label='Human hg38 PBMC declarations')
     assert companion.inputs() == declarations
     assert '/operator' not in json.dumps(companion.choice())
     assert 'sha256' not in json.dumps(companion.choice())
@@ -262,11 +266,17 @@ def test_fragments_companion_reuses_private_operator_inputs_and_explicit_default
 
 @pytest.mark.parametrize('values', [
     {'fragments_companion': 'yes'}, {'fragments_default': 1},
-    {'fragments_default': True}, {'h5ad_companion': True, 'fragments_companion': True},
 ])
-def test_fragments_companion_role_and_default_are_explicit(values):
+def test_invalid_operator_booleans(values):
     with pytest.raises(WebConfigurationError):
         ScientificInputSet('fragments', 'Fragments declarations', {}, **values)
+
+
+def test_operator_metadata_does_not_restrict_consumers_or_preselect_inputs():
+    values = dict(h5ad_companion=True, fragments_companion=True, bam_default=True)
+    choice = ScientificInputSet('common', 'Shared reference', {}, **values)
+    assert choice.choice() == dict(input_set_id='common', display_label='Shared reference')
+    assert all(choice.definition()[key] is True for key in values)
 
 
 @pytest.mark.parametrize('field', ['source_path', 'source_sha256', 'source_index_path', 'source_index_sha256'])

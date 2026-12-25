@@ -77,12 +77,10 @@ def scientific_contract(args):
                                               'model_resource_id', 'genome_resource_id', 'seam_resource_id')})
 
 
-def _select(args, key, candidates, question, *, default_single=False):
+def _select(args, key, candidates, question):
     from agent.orchestration.scientific_inputs import ScientificDiagnostic, ScientificInputRequired, ScientificInputRequirement
 
     selected = args.get(key)
-    if selected is None and default_single and len(candidates) == 1:
-        selected, = candidates
     if selected in candidates:
         args[key] = selected
         return selected
@@ -94,23 +92,13 @@ def _select(args, key, candidates, question, *, default_single=False):
 
 def _resource(args, catalog, key, entries, message):
     offers = {entry['id']: entry for entry in entries}
-    if args.get(key) is not None and args[key] not in offers:
-        requested = str(args[key]).casefold()
-        labels = [entry['id'] for entry in entries if entry['label'].casefold() == requested]
-        if not labels and key == 'model_resource_id':
-            # The words identifying the installed pretrained species branch
-            # retain their meaning when reordered in ordinary language.
-            words = sorted(word for word in requested.split() if word != 'official')
-            labels = [entry['id'] for entry in entries if sorted(entry['label'].casefold().split()) == words]
-        if len(labels) == 1:
-            args[key] = labels[0]
-    if args.get(key) is None and len(offers) > 1:
+    if args.get(key) is None and offers:
         from agent.orchestration.scientific_inputs import ScientificInputRequired, ScientificInputRequirement
         options = tuple(dict(handle=entry['id'], label=entry['label'], parameter_change={key: entry['id']})
                         for entry in entries)
         raise ScientificInputRequired(ScientificInputRequirement(key, key, 'resource', offers=options,
                                       messages=(message,)), bindings=args)
-    identity = _select(args, key, offers, message, default_single=True)
+    identity = _select(args, key, offers, message)
     if key == 'model_resource_id' and (args.get('weights_path') or args.get('trained_model_path')):
         return offers[identity]['resource']
     return catalog.check(offers[identity])

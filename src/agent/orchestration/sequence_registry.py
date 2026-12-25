@@ -62,7 +62,7 @@ def tool_specs():
         method=argument((str,), 'Select native DHS64 (default) or a trained EpiZooSeq model.',
                         choices=('dhs64', 'epizooseq'), scientific_parameter=True, planner_choice=True),
         species=exact('Species providing queried DNA, independent of the model cell context.'),
-        genome_resource=exact('Installed genome resource when more than one reference matches the assembly.'),
+        genome_resource=exact('Exact installed genome resource for the selected assembly.'),
         groups=listed('Exact ordered subset of the trained model group names.'),
         region=exact('Exact zero-based half-open chrom:start-end interval for the aggregated native genomic track.'),
         window_size=number((int,), 'Size of each centered sequence window in bases. Native default 2114.', minimum=1),
@@ -96,7 +96,10 @@ def tool_specs():
                            A.SEQUENCE_ATTRIBUTION if kind == sequence_attribution.KIND else
                            A.REGULATORY_MOTIF_ANNOTATION if kind == regulatory_motifs.KIND else
                            A.EPIZOO_CHECKPOINT if kind == seq.TRAIN_KIND else A.SEQUENCE_PREDICTIONS)
-        return ToolSpec(additional_products=products or {}, scientific_contract=scientific_contract, application_inputs=application_inputs, preparation_owner=preparation_owner, source_encodings=source_encodings, source_input_types=source_input_types or {}, name=name, function=function, required_arguments=required, optional_arguments=optional,
+        from agent.tools.analysis.cell_representation import training_parameters, unchanged_training_default
+        return ToolSpec(confirm_parameters=training_parameters if name == seq.TRAIN else None,
+                        confirmed_default=unchanged_training_default if name == seq.TRAIN else None,
+                        additional_products=products or {}, scientific_contract=scientific_contract, application_inputs=application_inputs, preparation_owner=preparation_owner, source_encodings=source_encodings, source_input_types=source_input_types or {}, name=name, function=function, required_arguments=required, optional_arguments=optional,
             result_contract=ResultContract('RegulatorySequenceResult', fields,
                 planning_fields={k:_planning_result('Exact sequence publication and model-specific scientific result.',
                     bindable=True, artifact=A.DNA_SEQUENCES if k.startswith('sequences_') else result_artifact)

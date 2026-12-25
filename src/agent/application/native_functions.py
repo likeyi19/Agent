@@ -4,7 +4,7 @@ This boundary has no interpreter, planner, prompt, model profile or provider.
 """
 import json
 from pathlib import Path
-from agent.schemas import AgentRequest, AgentPlan, PlanStep
+from agent.schemas import AgentRequest
 from agent.schemas.orchestration import _serialize
 from agent.schemas.verification_authority import digest
 from agent.tools.analysis import native_callable as owner
@@ -333,20 +333,19 @@ def bind(app, session_id, payload):
     request = AgentRequest(request_id, None, arguments)
     _, run = app._application._prepare_request(request)
     args = dict(arguments, output_dir=str(run.scientific / 'native'))
-    plan = AgentPlan(request_id + ':native', request_id, 'structured-native',
-        (PlanStep('native', owner.TOOL, args),))
-    return request, plan
+    from .scientific_task import bound_operation
+    return request, bound_operation('native', owner.TOOL, args, app._application.registry)
 
 
 def execute(app, session_id, payload, prepared):
-    request, plan = prepared
+    request, operation = prepared
     from agent.orchestration.prior_outputs import session_runs
     state = app._application.sessions.load(session_id)
     with (scientific_resource_scope(app.resources.library), session_runs(t.run_id for t in state.turns if t.run_id),
           app._application.sessions.processing_lease(session_id, payload['call_id'])):
         app._application.sessions.run(session_id, payload['call_id'], request,
             (OutputSelection('native_result', 'native', 'manifest_path'),),
-            expected_generation=payload['expected_generation'], prepared_plan=plan)
+            expected_generation=payload['expected_generation'], operations=[operation])
     return history(app, session_id, payload['call_id'])
 
 

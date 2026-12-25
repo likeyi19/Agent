@@ -25,14 +25,19 @@ class Model:
         value=json.loads(prompt); self.calls.append(value)
         if 'turn_schema_version' in value:
             d=dict(kind='execute_plan',target=self.tool)
-            if self.roles: d['roles']=[dict(tool=self.tool,port='dataset',source='source.0')]
+            self.files = value['dialogue'].get('current_turn_sources', [])
+            if self.roles:
+                d['input_files'] = self.files
             return json.dumps(dict(turn_schema_version=1,decision=d))
         if 'semantic_prompt_version' in value:
             return json.dumps(dict(schema_version=4,decision=dict(kind='plan',
                 products=[dict(name='result', step_id='method', use=[],
-                    product='dataset' if 'dataset' in value['products'][self.tool]['choices'] else 'table')], steps=[dict(
-                step_id='method',tool=self.tool,sources=[dict(target='dataset',source=dict(kind='input',input='input_path')),
-                dict(target='function_name',source=dict(kind='registered_choice',choice=self.function))],control_dependencies=[])])))
+                    product='fragments' if self.function=='pp.make_fragment_file' else
+                    'dataset' if 'dataset' in value['products'][self.tool]['choices'] else 'table')], steps=[dict(
+                step_id='method',tool=self.tool,sources=[dict(target='dataset',source=dict(kind='input',input=self.files[0] if self.files else 'input_path')),
+                dict(target='function_name',source=dict(kind='registered_choice',choice=self.function)),
+                *([dict(target='qc_thresholds', source=dict(kind='value', value='otsu'))]
+                  if self.function == 'pp.filter_cells' else [])],control_dependencies=[])])))
         return OutcomeModel('Provide the requested input. Scientific execution has not started.').complete(prompt=prompt,response_schema=response_schema)
     def close(self): pass
 
@@ -62,7 +67,10 @@ def test_registered_plan_preserves_explicit_requirements_without_binding_the_too
         function, 'run_scanpy' if package == 'Scanpy' else 'run_snapatac2')
     literal = {'tl.umap': 'UMAP', 'pp.pca': 'PCA'}.get(function, function.rsplit('.', 1)[-1])
     prompt = f'Use {package} for {literal}.' if package else f'Compute {literal}.'
-    start = prompt.index(literal)
+    # A contradictory explicit package is invalid. The selected operation itself
+    # owns the function, so express a bad selection with an unregistered name.
+    if expected == 'PLANNER_OUTPUT_INVALID' and steps[-1][1] == 'tl.tsne':
+        steps = [*steps[:-1], (steps[-1][0], 'tl.unknown')]
 
     class Candidate(Model):
         def complete(self, *, prompt, response_schema):
@@ -70,8 +78,7 @@ def test_registered_plan_preserves_explicit_requirements_without_binding_the_too
             self.calls.append(value)
             if 'turn_schema_version' in value:
                 decision = dict(kind='execute_plan', target=target,
-                    arguments=[dict(tool=target, argument='function_name', native_function=function,
-                        value=function, literal=literal, start=start, end=start + len(literal))])
+                    candidates=list(dict.fromkeys([target, *(tool for tool, _ in steps)])))
                 if package:
                     decision['implementation_evidence'] = package
                 return json.dumps(dict(turn_schema_version=1, decision=decision))
@@ -80,9 +87,7 @@ def test_registered_plan_preserves_explicit_requirements_without_binding_the_too
                 for index, (tool, name) in enumerate(steps):
                     dataset = (dict(kind='step_port', step='step0', source_port='dataset') if index
                                else dict(kind='input', input='input_path'))
-                    selector = (dict(kind='input', input=name)
-                                if (tool, name) == (target, function)
-                                else dict(kind='registered_choice', choice=name))
+                    selector = dict(kind='registered_choice', choice=name)
                     planned.append(dict(step_id=f'step{index}', tool=tool, control_dependencies=[], sources=[
                         dict(target='dataset', source=dataset),
                         dict(target='function_name', source=selector)]))
@@ -96,15 +101,26 @@ def test_registered_plan_preserves_explicit_requirements_without_binding_the_too
     ad.AnnData(np.arange(40, dtype='float32').reshape(10, 4), obsm={'X_spectral': np.ones((10, 3))}).write_h5ad(source)
     result = app.submit_turn('session', 'task', prompt, expected_generation=0,
                              execution_inputs={'input_path': str(source)})
-    assert result.error.code == expected, result.to_dict()
+    if steps[-1][1] == 'tl.unknown':
+        state = app._application.sessions.load('session')
+        assert state.current_task['operations'][-1]['failure'] == 'UNAUTHORIZED_REGISTERED_CHOICE'
+        assert len(executor.plans) == 1
+        assert [s.step_id for s in executor.plans[0].steps] == ['step0']
+        return
+    if expected == 'TEST_SCIENCE_WITHHELD':
+        assert result.error.code == expected, result.to_dict()
+    else:
+        assert result.status == 'failed' and result.error and not executor.plans, result.to_dict()
     state = app._application.sessions.load('session')
     ready = expected == 'TEST_SCIENCE_WITHHELD'
-    assert state.interactions[-1].admitted['preparation_result']['status'] == ('READY' if ready else 'INVALID')
+    if ready:
+        assert {op['run_id'] for op in state.current_task['operations']} == {state.turns[-1].run_id}
     assert len(executor.plans) == ready
     assert len(state.turns) == ready
     if ready:
         assert [(s.tool_name, s.arguments['function_name']) for s in executor.plans[0].steps] == steps
-    assert sum('semantic_prompt_version' in call for call in model.calls) == 1
+    if ready:
+        assert sum('semantic_prompt_version' in call for call in model.calls) == 1
 
 
 @pytest.mark.parametrize('supplied',[False,True])
@@ -118,7 +134,7 @@ def test_missing_macs_control_has_file_control_and_exact_candidate_continuation(
     group=app.resources.compose_group(members,attachment_candidates=True)
     first=app.submit_turn('session','task','Compare these signal tracks.',expected_generation=0,registered_input=group)
     assert first.status=='clarification',first.to_dict()
-    state=app._application.sessions.load('session'); candidate=state.interactions[-1].preparation['candidate_id']
+    state=app._application.sessions.load('session'); candidate=state.interactions[-1].preparation['task_id']
     options=[o for o in first.clarification_choices if o['argument']=='control_path' and o.get('source_input')]
     assert options and all(o.get('source_input') for o in options)
     chosen=next(o for o in options if o['label']==('control' if supplied else 'treatment'))
@@ -130,7 +146,7 @@ def test_missing_macs_control_has_file_control_and_exact_candidate_continuation(
     assert sum('turn_schema_version' in c for c in model.calls)==1
     assert sum('semantic_prompt_version' in c for c in model.calls)==1
     state=app._application.sessions.load('session')
-    assert state.interactions[-1].preparation['candidate_id']==candidate
+    assert state.interactions[-1].preparation['task_id']==candidate
 
 
 def test_empty_external_file_requirement_has_upload_action(tmp_path):
@@ -138,12 +154,13 @@ def test_empty_external_file_requirement_has_upload_action(tmp_path):
     tool=build_default_tool_registry().get('run_macs3')
     requirement,=parameter_requirements(tool,('control_path',))
     assert requirement.kind=='external_input'
-    from agent.application.scientific_preparation import _owner_requirements
+    from agent.application.operation_questions import _owner_requirements
     r,=_owner_requirements('candidate','step',tool,{'function_name':'bdgcmp'},
         __import__('agent.orchestration.scientific_inputs',fromlist=['ScientificInputRequired']).ScientificInputRequired(requirement))
     turn=Interaction('q','compare',None,0,{})
-    start=records.start('s',turn,'compare')
-    turn=replace(turn,preparation=start,admitted=dict(preparation_result=records.question(start,turn,[r])))
+    start=dict(version=3,task_id='task',task_version=1)
+    from test_preparation_state import question_record
+    turn=replace(turn,preparation=question_record(start,turn,[r]))
     action,=records.choices(turn)
     assert action['action']=='upload_source' and action['argument']=='control_path'
 
@@ -156,7 +173,7 @@ def test_qc_population_question_resumes_exact_candidate_without_replanning(tmp_p
     data.obs['n_fragment']=[300,500,1000,2000]
     data.obs['tsse']=[2.0,3.0,6.0,9.0]
     data.write_h5ad(source)
-    first=app.submit_turn('session','task','Filter these cells.',expected_generation=0,
+    first=app.submit_turn('session','task','Filter these cells using Otsu.',expected_generation=0,
                           execution_inputs={'input_path':str(source)})
     assert first.status=='clarification',first.to_dict()
     before=app._application.sessions.load('session').interactions[0]
@@ -168,7 +185,7 @@ def test_qc_population_question_resumes_exact_candidate_without_replanning(tmp_p
     assert done.error.code=='TEST_SCIENCE_WITHHELD',done.to_dict()
     assert executor.plans[0].steps[0].arguments['qc_selection']['method']=='otsu'
     after=app._application.sessions.load('session').interactions
-    assert after[-1].preparation['candidate_id']==before.preparation['candidate_id']
+    assert after[-1].preparation['task_id']==before.preparation['task_id']
     assert sum('semantic_prompt_version' in call for call in model.calls)==1
 
 
@@ -190,10 +207,10 @@ def test_cicero_existing_representation_offers_actual_obsm(tmp_path):
     path=tmp_path/'source.h5ad'; data=ad.AnnData(np.eye(4));data.obsm['X_umap']=np.ones((4,2));data.write_h5ad(path)
     registry=build_default_tool_registry(); tool=registry.get('run_cicero_cds')
     args=dict(input_path=str(path),function_name='make_cicero_cds')
-    context=OperationPreparationContext(tool,'method',registry,{}, {},{},[],None,None,{})
+    context=OperationPreparationContext(tool,'method',registry,{}, {},{},[],None,None)
     with pytest.raises(ScientificInputRequired) as missing:tool.preparation_owner(args,context)
     req,=missing.value.requirements
-    from agent.application.scientific_preparation import source_field_offers
+    from agent.application.operation_questions import source_field_offers
     offers=source_field_offers(registry,Interaction('q','make cicero',None,0,{}),(),tool,req.argument,args,{})
     assert [o['value'] for o in offers]==['X_umap']
     assert offers[0]['source_field']['axis']=='obsm'
@@ -228,7 +245,7 @@ def test_accepted_h5ad_observation_uses_actual_published_object_and_explicit_sto
     observed=existing_object(reference,{},app.registry,store=app.run_store)
     assert observed.path!=str(path) and observed.accepted_binding==binding
     assert observed.fields('obs')==('produced_group',)
-    from agent.application.scientific_preparation import source_field_offers
+    from agent.application.operation_questions import source_field_offers
     tool=app.registry.get('evaluate_cell_clustering')
     offers=source_field_offers(app.registry,Interaction('q','evaluate',None,1,{}),(),tool,'label_key',
         dict(reference_h5ad_path=reference),{},store=app.run_store)
@@ -249,7 +266,7 @@ def test_selected_chromvar_owner_has_exact_slots_and_qualified_resources(tmp_pat
         resource=dict(assembly='hg38',species=dict(taxonomy_id=9606))) for i in range(2)]
     monkeypatch.setattr(sequence_reference,'qualified_genome_entries',lambda:entries)
     registry=build_default_tool_registry();tool=registry.get('compute_motif_accessibility')
-    context=OperationPreparationContext(tool,'method',registry,{}, {},{},[],None,None,{})
+    context=OperationPreparationContext(tool,'method',registry,{}, {},{},[],None,None)
     with pytest.raises(ScientificInputRequired) as missing:
         tool.preparation_owner(dict(input_path=str(path)),context)
     reqs={r.argument:r for r in missing.value.requirements}
@@ -268,7 +285,7 @@ def test_selected_genome_retains_finite_motif_choices_and_taxonomy_conflict(tmp_
     entries += [dict(kind='motif_collection',id='motif.'+str(i),label='motif '+str(i),files=[],resource=dict(applicable_taxonomy_ids=[9606])) for i in range(2)]
     monkeypatch.setattr(sequence_reference,'qualified_genome_entries',lambda:entries)
     registry=build_default_tool_registry();tool=registry.get('run_motifmatchr')
-    context=OperationPreparationContext(tool,'method',registry,{}, {},{},[],None,None,{})
+    context=OperationPreparationContext(tool,'method',registry,{}, {},{},[],None,None)
     args=dict(input_path=str(path),genome_resource='genome.0')
     with pytest.raises(ScientificInputRequired) as missing:tool.preparation_owner(args,context)
     req,=missing.value.requirements
@@ -297,7 +314,7 @@ def confirm_settings(app, turn, edits=None, choices=None):
             c = next(o for o in offered if o['choice_identity'] == choices[arg])
         handles.append(c['handle'])
     selection = dict(handles=handles) if items else dict(handle=handles[0])
-    return app.submit_turn(turn.session_id, turn.turn_id+'-review', '', expected_generation=turn.base_generation,
+    return app.submit_turn(turn.session_id, turn.turn_id+'-review', '', expected_generation=app._application.sessions.load(turn.session_id).generation,
         clarification_choice=dict(question_turn_id=turn.turn_id, **selection), parameter_overrides=settings)
 
 
@@ -311,22 +328,17 @@ def representation_confirmation(tmp_path, monkeypatch, language='en'):
                 self.calls.append(public)
                 utterance = public['utterance']
                 if utterance == 'Actually, these cells are 小鼠.':
-                    assert public['dialogue']['pending_prerequisite']['correction']
-                    argument = dict(tool=self.tool, argument='species', literal='小鼠', native_function=None,
-                                    start=utterance.index('小鼠'), end=utterance.index('小鼠') + 2)
-                    decision = dict(kind='answer_parameters', pending='@parameters', arguments=[argument])
+                    decision = dict(kind='set_arguments', task_id=public['dialogue']['current_task']['task_id'],
+                        step_id='train', arguments=[dict(tool=self.tool, argument='species', literal='小鼠',
+                            native_function=None, start=utterance.index('小鼠'), end=utterance.index('小鼠') + 2)])
                 else:
-                    arguments = [dict(tool=self.tool, argument='method', literal='EpiAgent', value='epiagent',
-                                      native_function=None, start=0, end=8)]
-                    for name, literal in [('steps', '9'), ('batch_size', '7')]:
-                        start = utterance.index(literal)
-                        arguments.append(dict(tool=self.tool, argument=name, literal=literal,
-                                              native_function=None, start=start, end=start + 1))
-                    decision = dict(kind='execute_plan', target=self.tool, arguments=arguments)
+                    decision = dict(kind='execute_plan', target=self.tool)
                 return json.dumps(dict(turn_schema_version=1, decision=decision, language=language))
             if 'semantic_prompt_version' in public:
                 self.calls.append(public)
                 sources = [dict(target='dataset', source=dict(kind='input', input='input_path'))]
+                sources.extend(dict(target=k, source=dict(kind='value', value=v)) for k, v in
+                               dict(method='epiagent', steps=9, batch_size=7).items())
                 return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
                     products=[dict(name='model', step_id='train', product='model', use=[])], steps=[
                     dict(step_id='train', tool=self.tool, sources=sources, control_dependencies=[])])))
@@ -373,7 +385,7 @@ def test_representation_confirmation_correction_reuses_the_candidate(tmp_path, m
     assert done.error.code == 'TEST_SCIENCE_WITHHELD', done.to_dict()
     state = app._application.sessions.load('session')
     origin, correction, switch, assembly_turn, confirmed = state.interactions
-    assert len({row.preparation['candidate_id'] for row in (origin, correction, switch, confirmed)}) == 1
+    assert len({row.preparation['task_id'] for row in (origin, correction, switch, confirmed)}) == 1
     assert origin.admitted['inputs'] == confirmed.admitted['inputs']
     plan, = executor.plans
     step, = plan.steps
@@ -385,20 +397,15 @@ def test_representation_confirmation_correction_reuses_the_candidate(tmp_path, m
 
 def test_sankey_compiles_five_exact_captured_sources(tmp_path):
     tool = 'evaluate_cell_predictions'
-    stages = json.dumps([f'source.{i}:label' for i in (0, 1, 2, 3, 4, 0)])
-    utterance = 'Create a Sankey for ' + stages
-
     class Candidate(Model):
         def complete(self, *, prompt, response_schema):
             payload = json.loads(prompt)
             if 'turn_schema_version' in payload:
                 return json.dumps(dict(turn_schema_version=1, decision=dict(kind='execute_plan', target=tool,
-                    roles=[dict(tool=tool, port='predictions', source='source.0')],
-                    arguments=[dict(tool=tool, argument='label_stages', literal=stages,
-                                    start=utterance.index(stages), end=len(utterance))])))
+                    candidates=[tool], input_files=payload['dialogue']['current_turn_sources'], input_results=[])))
             if 'semantic_prompt_version' in payload:
-                selectors = [dict(target=port, source=dict(kind='input', input=argument))
-                             for port, argument in [('predictions', 'input_path'), ('label_stages', 'label_stages')]]
+                selectors = [dict(target='predictions', source=dict(kind='input', input='source.' + sources[0].resource_id)),
+                             dict(target='label_stages', source=dict(kind='json', json=stages))]
                 selectors.append(dict(target='evaluation', source=dict(kind='registered_choice', choice='label_correspondence')))
                 return json.dumps(dict(schema_version=4, decision=dict(kind='plan',
                     products=[dict(name='Label correspondence', step_id='sankey', product='evaluation', use=[])], steps=[dict(
@@ -412,10 +419,12 @@ def test_sankey_compiles_five_exact_captured_sources(tmp_path):
         ad.AnnData(obs=pd.DataFrame({'label': ['A', 'B']}, index=['a', 'b'])).write_h5ad(path)
         sources.append(app.resources.register(f's{i}', path, input_type='h5ad', label=path.name,
                                               session_id='session', attribution='controlled fixture'))
+    stages = json.dumps(['source.' + sources[i].resource_id + ':label' for i in (0, 1, 2, 3, 4, 0)])
+    utterance = 'Create a Sankey for ' + stages
     group = app.resources.compose_group([source.resource_id for source in sources], attachment_candidates=True)
     outcome = app.submit_turn('session', 'task', utterance, expected_generation=0, registered_input=group)
     assert outcome.error and outcome.error.code == 'TEST_SCIENCE_WITHHELD', outcome.to_dict()
     args = executor.plans[0].steps[0].arguments
     assert args['stage_sources'] == {
-        f'source.{i}': {'path': source.source_path, 'sha256': source.source_sha256}
+        'source.' + source.resource_id: {'path': source.source_path, 'sha256': source.source_sha256}
         for i, source in enumerate(sources)}

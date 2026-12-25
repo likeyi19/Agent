@@ -71,30 +71,6 @@ def _qc_parent(bundle):
     return parent
 
 
-def _raw_reference_choices(inputs, identity, label, files):
-    """Project a qualified QC closure into existing operation-specific InputSets.
-
-    Only pinned manifests are read here. Selected-file integrity and scientific
-    consumption retain their existing owners; a loose QC file is not a catalog.
-    """
-    from .input_sets import ScientificInputSet
-    from agent.tools.data.scatac_qc_reference import load_scatac_qc_reference_bundle
-    _, bundle, _ = load_scatac_qc_reference_bundle(inputs['qc_reference_manifest_path'],
-        expected_sha256=inputs['qc_reference_manifest_sha256'])
-    if bundle.contract_version != 'scatac-qc-reference-bundle.v1':
-        return ()
-    if not any(row['path'] == bundle.parent_manifest.path
-               and row['sha256'] == bundle.parent_manifest.sha256 for row in files):
-        _fail('QC parent is outside the qualified resource closure.')
-    _qc_parent(bundle)
-    values = dict(inputs, reference_bundle_path=bundle.parent_manifest.path,
-                  reference_bundle_sha256=bundle.parent_manifest.sha256)
-    return tuple(ScientificInputSet(prefix + identity, label + suffix, values,
-                 **{role + '_companion': True}) for prefix, suffix, role in (
-        ('fref-', ' — fragments reference', 'fragments'),
-        ('bref-', ' — BAM reference', 'bam')))
-
-
 def persist(resources, inputs, *, session_id, origin_turn_id, label, qualification=None, publication_source=None):
     """Publish one private owner-qualified reference in the existing catalog."""
     from agent.tools.data.authority_context import VerificationContext
@@ -164,84 +140,90 @@ def check_record(resources, record):
     return q['inputs']
 
 
-def input_set(record):
-    from .input_sets import ScientificInputSet
-    return ScientificInputSet('qualified-' + record.resource_id[6:46], record.label,
-                              _serialize(record.reference_qualification['inputs']))
+def _species(value):
+    from agent.tools.data.scatac_reference import species_identity
+    return species_identity(value) if value in ('human', 'mouse') else value
 
 
-def discover(resources, session_id, *, records=None):
-    """Scope before projection; read pinned manifests, never data or native science."""
-    choices = list(resources.library.choices()) if resources.library is not None else []
-    if records is None:
-        records = resources.session_records(session_id)
-    for record in records:
-        if not any(Path(record.source_path).is_relative_to(root) for root in resources._approved):
-            continue
-        if record.input_type == 'genome_reference':
-            if record.session_id == session_id:
-                from .input_sets import ScientificInputSet
-                choices.append(ScientificInputSet('genome-' + record.resource_id[6:46], record.label, dict(qualified_genome=record.to_dict())))
-            continue
-        if record.input_type != 'scientific_reference': continue
-        q = record.reference_qualification
-        if q['scope'] != 'session' or q['session_id'] != session_id: continue
-        choices.append(input_set(record))
-    return tuple(choices)
-
-
-def check_choice(resources, session_id, handle):
-    """Verify only the selected reference before new scientific consumption."""
-    import re
-    derived = re.fullmatch(r'resource\.(fref-|bref-)([0-9a-f]{56}|[0-9a-f]{40})', handle)
-    if derived is not None:
-        prefix, identity = derived.groups()
-        if resources is None: _fail('Scientific resource library unavailable.')
-        if len(identity) == 56:
-            if resources.library is None: _fail('Scientific resource library unavailable.')
-            entry = resources.library.get(identity)
-            if entry['kind'] != 'qc': _fail('Selected reference has no qualified QC parent.')
-            resources.library.check(entry)
-            choices = _raw_reference_choices(entry['resource'], identity, entry['label'], entry['files'])
+def _reference_records(input_sets, entries, records):
+    for choice in input_sets:
+        yield choice.input_set_id, choice.label, choice.execution_inputs, choice.fastq_whitelist
+    for entry in entries:
+        kind, resource = entry['kind'], entry['resource']
+        if kind == 'genome':
+            values = dict(genome=resource)
+        elif kind in ('regions', 'gene_annotation'):
+            port = 'peaks' if kind == 'regions' else 'gene_anno'
+            values = dict(species=resource['species'], assembly=resource['assembly'],
+                          **{port + '_path': resource['file']['path'], port + '_sha256': resource['file']['sha256']})
+        elif kind == 'qc':
+            values = resource
         else:
-            from .reference_supplementation import _records
-            matches = [r for r in _records(resources, session_id) if r.input_type == 'scientific_reference'
-                       and r.resource_id[6:46] == identity]
-            if len(matches) != 1: _fail('Selected private reference is unavailable.')
-            record = matches[0]
-            q = record.reference_qualification
-            if q['scope'] != 'session' or q['session_id'] != session_id:
-                _fail('Private reference is unavailable in this Session.')
-            values = check_record(resources, record)
-            if q['profile'] != 'scatac-qc-reference-bundle.v1':
-                _fail('Selected reference has no qualified QC parent.')
-            choices = _raw_reference_choices(values, identity, record.label, q['files'])
-        return next(s.inputs() for s in choices if s.input_set_id == prefix + identity)
-    if handle.startswith('resource.library-'):
-        if resources is None or resources.library is None: _fail('Scientific resource library unavailable.')
-        entry = resources.library.get(handle.removeprefix('resource.library-'))
-        resources.library.check(entry)
-        return resources.library.input_set(entry).inputs()
-    if re.fullmatch(r'resource\.qualified-[0-9a-f]{40}', handle) is None: return
-    from .reference_supplementation import _records
-    for record in _records(resources, session_id):
-        if record.input_type != 'scientific_reference' or 'resource.' + input_set(record).input_set_id != handle: continue
+            continue
+        yield entry['id'], entry['label'], values, None
+    for record in records:
         q = record.reference_qualification
-        if q['scope'] == 'deployment':
-            _fail('Legacy shared selection is retired; install the reference in ScientificResourceLibrary.')
-        if q['session_id'] != session_id:
-            _fail('Private reference is unavailable in this Session.')
-        return check_record(resources, record)
-    _fail('Selected shared reference is no longer registered.')
+        if record.input_type == 'genome_reference':
+            values = dict(genome=dict(**q['requirement'], genome=q['genome']))
+        elif record.input_type == 'scientific_reference' and q['scope'] == 'session':
+            values = q['inputs']
+        else:
+            continue
+        yield 'source.' + record.resource_id, record.label, values, None
 
+
+def resource_evidence(input_sets=(), entries=(), records=()):
+    '''One component inventory for discovery, questions and invocation in this request.'''
+    from dataclasses import asdict
+    from agent.tools.data._fragment_reference import load
+    from agent.tools.data.scatac_qc_reference import load_scatac_qc_reference_bundle
+    result = {}
+    for identity, label, values, whitelist in _reference_records(input_sets, entries, records):
+        components = {}
+        species = assembly = None
+        parent = None
+        try:
+            if 'genome' in values:
+                raw = values['genome']
+                species, assembly = raw['species'], raw['assembly']
+                components['reference'] = dict(raw['genome']['fasta'])
+                components['chrom_sizes'] = dict(raw['genome']['fai'], ordered_sizes=raw['genome']['ordered_contig_sha256'], fasta_sha256=raw['genome']['fasta']['sha256'],
+                    contig_count=raw['genome']['contig_count'])
+            if values.get('qc_reference_manifest_path'):
+                _, qc, _ = load_scatac_qc_reference_bundle(values['qc_reference_manifest_path'],
+                    expected_sha256=values['qc_reference_manifest_sha256'])
+                parent = _qc_parent(qc)
+                if values.get('reference_bundle_sha256', qc.parent_manifest.sha256) != qc.parent_manifest.sha256:
+                    raise ValueError('Reference grouping differs from its exact QC parent')
+                components['gene_anno'] = asdict(qc.annotation.resource)
+                path, sha = qc.parent_manifest.path, qc.parent_manifest.sha256
+            else:
+                path, sha = values.get('reference_bundle_path'), values.get('reference_bundle_sha256')
+            if path:
+                ref = parent if parent is not None else load(path, sha)
+                species, assembly = ref.species, ref.target_assembly
+                components.update(reference=asdict(ref.genome.fasta), chrom_sizes=dict(asdict(ref.genome.fai), ordered_sizes=ref.genome.ordered_contig_sha256, fasta_sha256=ref.genome.fasta.sha256,
+                    contig_count=ref.genome.contig_count), peaks=asdict(ref.ccre.bed))
+            if whitelist is not None:
+                components['whitelist'] = dict(whitelist['resource'])
+            for port in ('reference', 'index', 'chrom_sizes', 'gene_anno', 'peaks', 'whitelist'):
+                if values.get(port + '_path') and values.get(port + '_sha256'):
+                    species, assembly = values.get('species', species), values.get('assembly', assembly)
+                    components[port] = dict(path=values[port + '_path'], sha256=values[port + '_sha256'])
+            if components:
+                result[identity] = dict(species=_species(species), assembly=assembly,
+                    components={k:{name:v[name] for name in ('path','sha256','ordered_sizes','contig_count','fasta_sha256') if name in v} for k,v in components.items()},
+                    component_identity_version=2, label=label)
+        except (ValueError, OSError, TypeError, KeyError):
+            # Do not hide independently available references. Explicit selection
+            # of this invalid entry remains a visible missing-resource question.
+            result[identity] = None
+    return result
 
 
 class ScientificResourceLibrary:
-    """Trusted local index. No upload registration, promotion, or result authority.
+    """Shared scientific resources. Installation requires explicit authority."""
 
-    The caller explicitly installs a common reference and establishes its usage
-    basis at provisioning time. Experimental files have no supported library kind.
-    """
     def __init__(self, root):
         self.root = Path(root).expanduser().absolute()
         if self.root != self.root.resolve() or self.root.is_symlink():
@@ -276,7 +258,7 @@ class ScientificResourceLibrary:
     @staticmethod
     def validate_descriptor(row):
         if (not isinstance(row, dict) or set(row) != {'id', 'kind', 'label', 'version', 'provenance', 'usage', 'resource', 'files'}
-                or row['kind'] not in ('annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'gene_relationship', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'gwas_catalog', 'msbio', 'cosmic_gene_census', 'cellmarker', 'identity_reference', 'unified_marker_reference', 'approved_hgnc', *go_resources.KINDS)
+                or row['kind'] not in ('object', 'annotation', 'genome', 'qc', 'regions', 'gene_annotation', 'gene_relationship', 'representation_model', 'seam', 'liftover_chain', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'gwas_catalog', 'msbio', 'cosmic_gene_census', 'cellmarker', 'identity_reference', 'unified_marker_reference', 'approved_hgnc', *go_resources.KINDS)
                 or row['id'] != digest({k: v for k, v in row.items() if k != 'id'})[:56]):
             _fail('Scientific resource identity is corrupt.')
 
@@ -285,28 +267,62 @@ class ScientificResourceLibrary:
         if len(matches) != 1: _fail('Scientific resource is unavailable.')
         return matches[0]
 
-    def sequence_models(self):
-        """Installed model metadata, without file locators or execution authority."""
-        entries = self.entries()
-        assemblies = [entry['resource']['assembly'] for entry in entries if entry['kind'] == 'genome']
-        models = []
+    def overview(self, entries=None, *, components=None):
+        """Factual selection fields only. Keep locations and verification pins private."""
+        from agent.orchestration.scientific_inputs import _unsafe_fact_value
+        entries = self.entries() if entries is None else entries
+        if components is None:
+            components = resource_evidence(entries=entries)
+        rows = []
         for entry in entries:
-            if entry['kind'] not in ('sequence_predictor', 'sequence_generator'):
-                continue
             resource = entry['resource']
-            if resource['family'] == 'EpiZooSeq':
+            row = {key: entry[key] for key in ('id', 'label', 'kind')}
+            if entry['id'] in components:
+                details = components[entry['id']]
+                if not details:
+                    continue
+                row.update(components=sorted(details['components']), species=details['species'],
+                           assembly=details['assembly'])
+            if entry['kind'] == 'object':
+                row['id'] = resource['object_id']
+            if entry['kind'] != 'object' and len(entry['version']) != 64:
+                row['version'] = entry['version']
+            for name in ('species', 'assembly', 'family', 'method', 'tissue_scope', 'conditions',
+                         'purpose', 'input_type', 'semantic_type', 'matrix_semantics', 'model_resource_id', 'batch_label'):
+                if name in resource and not _unsafe_fact_value(resource[name]):
+                    row[name] = resource[name]
+            if entry['kind'] == 'representation_model':
+                row['argument'] = 'model_resource_id'
+                row['components'] = sorted(resource['files'])
+            if resource.get('companions'):
+                row['inputs'] = ['weights', *resource['companions']]
+                row['input_port'] = 'weights'
+            if entry['kind'] == 'sequence_predictor' and resource.get('family') == 'EpiZooSeq':
                 from agent.tools.models.epizoo_sequence import bundle_metadata
-
                 metadata = bundle_metadata(resource['bundle']['path'])
-                models.append(dict(family='EpiZooSeq', kind=entry['kind'], label=entry['label'],
-                    conditions=metadata['groups'], measurement={'output': metadata['measurement']},
-                    cell_context_species=metadata['cell_context_species'], genome_assemblies=assemblies))
-            else:
-                models.append(dict(family=resource['family'], kind=entry['kind'], conditions=resource['conditions'],
-                    measurement=resource.get('measurements',
-                        {'output': 'synthetic regulatory DNA candidates; no activity measurement'}),
-                    genome_assemblies=assemblies))
-        return models
+                row.update(conditions=metadata['groups'], measurement=metadata['measurement'],
+                           cell_context_species=metadata['cell_context_species'])
+            rows.append(row)
+        return rows
+
+    def register_object(self, identity, label, path, sha, input_type, *, purpose, provenance, properties, companions=None):
+        """Store portable bytes once. Preserve the original locator in its owning Session."""
+        category = 'models' if input_type == 'model' else 'references'
+        destination = self.root.parent / category / 'objects' / (digest(provenance) if companions else sha)
+        owned = self._copy_file(path, sha, destination)
+        resource = dict(object_id=identity, input_type=input_type, purpose=purpose,
+                        file=dict(path=owned, sha256=sha), **properties)
+        if companions:
+            resource['companions'] = {
+                role: dict(path=self._copy_file(pin['path'], pin['sha256'], destination), sha256=pin['sha256'])
+                for role, pin in companions.items()
+            }
+        files = [resource['file'], *resource.get('companions', {}).values()]
+        entry = dict(kind='object', label=label, version=sha, resource=resource,
+                     provenance=provenance, usage='Shared laboratory computation',
+                     files=sorted((dict(pin, size_bytes=Path(pin['path']).stat().st_size) for pin in files),
+                                  key=lambda pin: pin['path']))
+        return self._insert(entry)
 
     def check(self, entry):
         from agent.tools.data.authority_context import VerificationContext, current
@@ -448,6 +464,12 @@ class ScientificResourceLibrary:
         files = VerificationContext().files(pins)
         if any(f['sha256'] != pins[f['path']] for f in files): _fail('Resource checksum differs from its declared identity.')
         entry = dict(kind=kind, label=label, version=version, provenance=provenance, usage=usage, resource=resource, files=files)
+        return self._insert(entry, qualifier)
+
+    def _insert(self, entry, qualifier=None):
+        import fcntl, os, tempfile
+        from agent.tools.data.authority_context import VerificationContext
+        kind, resource = entry['kind'], entry['resource']
         entry = dict(id=digest(entry)[:56], **entry)
         with (self.root / '.index.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -455,6 +477,8 @@ class ScientificResourceLibrary:
             def same_resource(row):
                 if row['kind'] != kind:
                     return False
+                if kind == 'object':
+                    return row['resource']['object_id'] == resource['object_id'] and row['provenance'] == entry['provenance']
                 if kind != 'genome':
                     return row['resource'] == resource
                 # Future duplicate installations reuse exact genome bytes and
@@ -470,8 +494,10 @@ class ScientificResourceLibrary:
                 if len(existing) != 1 and kind != 'genome': _fail('Duplicate scientific resources in the library.')
                 self.check(existing[0])
                 return existing[0]
-            qualifier()
-            if VerificationContext().files(pins) != files: _fail('Resource changed during scientific validation.')
+            if qualifier is not None:
+                qualifier()
+                if VerificationContext().files(row['path'] for row in entry['files']) != entry['files']:
+                    _fail('Resource changed during scientific validation.')
             content = canonical(dict(version=1, resources=[*rows, entry]))
             fd, name = tempfile.mkstemp(dir=self.root, prefix='.index-')
             try:
@@ -653,25 +679,6 @@ class ScientificResourceLibrary:
         return self.install('genome', dict(species=species, assembly=assembly, genome=asdict(genome)),
             label=label, version=version, provenance=provenance, usage=usage, own_files=own_files)
 
-    def input_set(self, entry):
-        from .input_sets import ScientificInputSet
-        kind, resource = entry['kind'], entry['resource']
-        if kind == 'qc': inputs = resource
-        elif kind == 'genome': inputs = dict(library_genome=entry)
-        elif kind in ('regions', 'gene_annotation'):
-            port = 'peaks' if kind == 'regions' else 'gene_anno'
-            inputs = dict(species=resource['species'], assembly=resource['assembly'],
-                **{port + '_path':resource['file']['path'], port + '_sha256':resource['file']['sha256']})
-        else: _fail('Models use the existing native model selection interface.')
-        return ScientificInputSet('library-' + entry['id'], entry['label'], inputs, h5ad_companion=kind == 'genome')
-
-    def choices(self):
-        result = []
-        for row in self.entries():
-            if row['kind'] in ('annotation', 'representation_model', 'seam', 'liftover_chain', 'gene_relationship', 'sequence_predictor', 'sequence_generator', 'motif_collection', 'gwas_catalog', 'msbio', 'cosmic_gene_census', 'cellmarker', 'identity_reference', 'unified_marker_reference', 'approved_hgnc', *go_resources.KINDS): continue
-            result.append(self.input_set(row))
-        return tuple(result)
-
 def install_private(resources, session_id, resource_id, *, shared_use):
     """Explicit shared-future-use action over a Session-owned scientific reference.
 
@@ -703,3 +710,189 @@ def install_private(resources, session_id, resource_id, *, shared_use):
     return resources.library.install(kind, resource, label=record.label, version=record.source_sha256,
         provenance=record.attribution, usage='Explicit user designation for shared future laboratory computation; reference bytes are not offered for download.',
         own_files=True)
+
+
+def object_member(entry):
+    """Resolve the same atomic file operand as an upload."""
+    obj = entry['resource']
+    return dict(resource_id=entry['id'], object_id=obj['object_id'], record_sha256=digest(entry), label=entry['label'],
+                source_path=obj['file']['path'], source_sha256=obj['file']['sha256'],
+                input_type=obj['input_type'], shared=True, companions=obj.get('companions', {}),
+                semantic_type=obj.get('semantic_type'))
+
+
+def registrations(library, session_id):
+    return {entry['resource']['object_id']: entry['id'] for entry in library.entries()
+            if entry['kind'] == 'object' and entry['provenance']['session'] == digest(session_id)}
+
+
+def sharing_view(state, library):
+    if library is None:
+        return ()
+    recommendations = {key: row['reuse'] for key, row in state.objects.items() if row.get('reuse')}
+    if not recommendations:
+        return ()
+    registered = registrations(library, state.session_id)
+    return tuple(dict(row, object_id=key, **({'status': 'registered', 'resource_id': registered[key]}
+                 if key in registered else {})) for key, row in recommendations.items())
+
+
+def result_files(sessions, state, identities):
+    """Resolve only file products of the named verified result groups."""
+    from .turn_context import result_groups, result_steps
+    from agent.orchestration.prior_outputs import bindings_for_outputs, source_port
+    app = sessions._application
+    selected = set(identities)
+    if not selected:
+        return
+    groups = result_groups({'dialogue': {'direct': True}}, state)
+    outputs = {out: g['handle'] for g in groups if g['handle'] in selected for out in g['outputs']}
+    accepted = result_steps(sessions, outputs)
+    seen = set()
+    for out, views in bindings_for_outputs(outputs, app.run_store, app.registry, accepted=accepted):
+        step = accepted[out.run_id, out.step_id][0]
+        for binding in views:
+            port = source_port(app.registry, step.tool_name, binding.source_port, result=step.result)
+            handle = outputs[out]
+            if handle in seen:
+                continue
+            seen.add(handle)
+            field = port.members[0].field_name
+            if field == 'manifest_path' and port.name == 'model':
+                from agent.tools.analysis.cell_representation import portable_model
+                exported = portable_model(step.tool_name, step.result)
+                if exported:
+                    yield handle, dict(label=step.step_id + ' · model', input_type='model', semantic_type=binding.semantic_type,
+                                       producer=step.tool_name, binding=binding, **exported)
+                continue
+            if not field.endswith('_path') or field == 'manifest_path':
+                continue
+            path = step.result[field]
+            sha = step.result.get(port.accepted_file_sha256_field or field.removesuffix('_path') + '_sha256')
+            if not sha:
+                continue
+            yield handle, dict(label=step.step_id + ' · ' + port.name if len(views) > 1 else out.name, input_type='h5ad' if path.endswith('.h5ad') else 'attachment',
+                               semantic_type=binding.semantic_type, producer=step.tool_name,
+                               path=path, sha=sha, binding=binding)
+
+
+def involved_objects(sessions, state, interaction, targets):
+    """This response's operands and products, with decisions from their owners."""
+    resources = getattr(sessions, '_reference_resources', None)
+    if not resources or not resources.library:
+        return []
+    prior = next(i for i in state.interactions if i.turn_id == interaction.turn_id)
+    admission = prior.admitted or {}
+    objects = {}
+    for arguments in admission.get('file_inputs', {}).values():
+        for pins in arguments.values():
+            for pin in pins:
+                if not pin.get('shared'):
+                    objects['source.' + pin['resource_id']] = dict(label=pin['label'], origin='upload')
+    selected = set(admission.get('input_results', ()))
+    from .turn_context import result_groups
+    named = {(t['revision_id'], t['output_name']) for t in targets if t}
+    if admission.get('kind') == 'execute' or (interaction.admitted or {}).get('completion_run_id'):
+        selected.update(o.identity for r in state.results if r.run_id == (interaction.admitted or {}).get('completion_run_id')
+                        for o in r.outputs if o.run_id == r.run_id)
+    if named:
+        for group in result_groups({'dialogue': {'direct': True}}, state):
+            if any((m['revision_id'], m['output_name']) in named for m in group['members']):
+                selected.add(group['handle'])
+    for key, item in result_files(sessions, state, selected):
+        objects[key] = {k: item[k] for k in ('label', 'producer', 'semantic_type')}
+    registered = registrations(resources.library, state.session_id)
+    return [dict(object_id=key, **row,
+                 status='registered' if key in registered else state.objects.get(key, {}).get('reuse', {}).get('status', 'none'))
+            for key, row in objects.items()]
+
+
+def recommend(sessions, session_id, turn_id, offered, recommendations):
+    from dataclasses import replace
+    from agent.orchestration.scientific_inputs import _unsafe_fact_value
+    choices = {row['object_id']: row['label'] for row in offered if row['status'] == 'none'}
+    if not choices or not isinstance(recommendations, list) or not recommendations:
+        return
+
+    def update(state):
+        objects = dict(state.objects)
+        for row in recommendations:
+            if not isinstance(row, dict):
+                continue
+            key, reason = row.get('object_id'), row.get('reason')
+            if (not isinstance(key, str) or key not in choices or objects.get(key, {}).get('reuse')
+                    or not isinstance(reason, str) or not reason.strip() or _unsafe_fact_value(reason)):
+                continue
+            objects[key] = dict(objects.get(key, {}), reuse=dict(turn_id=turn_id, status='pending',
+                                label=choices[key], reason=reason))
+        return replace(state, objects=objects)
+
+    sessions._store._update(session_id, update)
+
+
+def decide(sessions, resources, session_id, identity, action):
+    """Only an explicit share action releases bytes to the laboratory."""
+    from dataclasses import replace
+    library = resources.library
+    if not library:
+        _fail('A shared library is not configured.')
+    state = sessions.load(session_id)
+    registered = registrations(library, session_id)
+    if identity in registered:
+        return dict(status='registered', resource_id=registered[identity])
+    obj = state.objects.get(identity, {})
+    decision = obj.get('reuse')
+    if action in ('decline', 'reconsider'):
+        if not decision or decision['status'] != ('pending' if action == 'decline' else 'declined'):
+            _fail('This recommendation has changed.')
+        decision = dict(decision, status='pending' if action == 'reconsider' else 'declined')
+    elif action != 'share':
+        _fail('Choose a resource action.')
+    else:
+        provenance = dict(session=digest(session_id))
+        properties = dict(obj.get('facts', {}))
+        companions = {}
+        if identity.startswith('source.'):
+            record = resources.load(identity.removeprefix('source.'))
+            if record.session_id != session_id:
+                _fail('Only the owning Session may share this file.')
+            if record.reference_qualification or record.source_index:
+                _fail('Share the complete qualified reference with its required companion files.')
+            label, path, sha = record.label, record.source_path, record.source_sha256
+            kind = record.input_type
+            provenance.update(registration=record.record_sha256, attribution=record.attribution)
+        else:
+            from agent.orchestration.prior_outputs import validate_binding
+            item = dict(result_files(sessions, state, [identity])).get(identity)
+            if not item:
+                _fail('The selected result has no verified portable file.')
+            binding = item['binding']
+            app = sessions._application
+            validate_binding(binding, store=app.run_store, registry=app.registry, integrity=True)
+            provenance.update(binding=binding.to_dict())
+            properties.update(item.get('properties', {}), semantic_type=item['semantic_type'])
+            companions = item.get('companions', {})
+            label, path, sha, kind = (item[k] for k in ('label', 'path', 'sha', 'input_type'))
+        decision = dict(decision or dict(label=label, reason='', turn_id=None), status='pending', confirmed=True)
+
+    def update(live):
+        current = live.objects.get(identity, {})
+        if current.get('reuse') != obj.get('reuse'):
+            _fail('This recommendation has changed.')
+        return replace(live, objects={**live.objects, identity: dict(current, reuse=decision)})
+
+    sessions._store._update(session_id, update)
+    if action != 'share':
+        return dict(status=decision['status'])
+    try:
+        entry = library.register_object(identity, label, path, sha, kind,
+            purpose=decision['reason'] or label, provenance=provenance,
+            properties=properties, companions=companions)
+    except OSError as error:
+        import os
+        _fail(os.strerror(error.errno) if error.errno else 'The resource file could not be stored.')
+    # Keep the decision on the object. The catalog remains authoritative for publication.
+    obj = dict(obj, reuse=decision)
+    decision = dict(decision, status='registered', resource_id=entry['id'])
+    sessions._store._update(session_id, update)
+    return dict(status='registered', resource_id=entry['id'])

@@ -20,7 +20,7 @@ class StorageTest(unittest.TestCase):
         self.tool = {
             "id": new_id(), "name": "example.split", "summary": "拆分数据",
             "parameters": {"data": {"required": True}, "key": {"default": None}},
-            "outputs": {"parts": {"type": "array"}},
+            "outputs": {"return": {"description": "分组数组"}},
         }
         with connect(self.root) as db:
             catalog.insert_tools(db, [self.tool])
@@ -100,19 +100,23 @@ class StorageTest(unittest.TestCase):
         with connect(self.root) as db:
             obj = objects.create_object(db, self.cid, "A")
             a = conversations.append_message(db, self.cid, "user", "开始", obj["id"])
-            t = tasks.create_task(db, self.cid, a["id"], status="waiting")
-            other = tasks.create_task(db, self.cid, a["id"])
+            t = tasks.create_task(db, self.cid, a["id"], status="pending", summary="原需求")
+            other = tasks.create_task(db, self.cid, a["id"], status="completed")
             conversations.append_message(db, self.cid, "assistant", "请补充")
             b = conversations.append_message(db, self.cid, "user", "补充")
             tasks.add_task_messages(db, t, [b["id"], a["id"]])
             conversations.append_message(db, self.cid, "user", "无关消息")
-            self.assertEqual(tasks.list_tasks(db, self.cid, "waiting", a["id"]), [t])
+            self.assertEqual(tasks.list_tasks(db, self.cid, "pending", a["id"]), [t])
             self.assertEqual(conversations.read_messages(db, self.cid, task_id=t["id"]), [a, b])
             self.assertEqual(conversations.read_messages(db, self.cid, 1, 1, task_id=t["id"]), [a])
             self.assertEqual(conversations.read_messages(db, self.cid, task_id=other["id"]), [a])
             self.assertEqual(conversations.read_messages(db, self.other_chat(db), task_id=t["id"]), [])
             self.assertEqual(conversations.read_messages(db, self.cid, task_id=new_id()), [])
             self.assertEqual(len(conversations.read_messages(db, self.cid)), 4)
+            tasks.update_task(db, self.cid, t["id"], summary="补充后的需求")
+            self.assertEqual(tasks.get_task(db, self.cid, t["id"])["status"], "pending")
+            tasks.update_task(db, self.cid, t["id"], "completed")
+            self.assertEqual(tasks.get_task(db, self.cid, t["id"])["summary"], "补充后的需求")
 
     def test_catalog_overview_and_detail(self):
         resource = {

@@ -1,3 +1,5 @@
 {
-  "data_root": "/home/likeyi/program/agent-data"
+  "data_root": "/home/likeyi/program/agent-data",
+  "model": "gpt-6.2-sol",
+  "reasoning_effort": "medium"
 }

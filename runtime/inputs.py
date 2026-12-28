@@ -5,7 +5,7 @@ from storage.catalog import load_resources
 from storage.objects import load_objects
 
 
-def _is_reference(value):
+def is_reference(value):
     """判断是否为科研输入引用。"""
     return (
         isinstance(value, dict)
@@ -14,18 +14,18 @@ def _is_reference(value):
     )
 
 
-def _input_ids(value):
+def input_ids(value):
     """取得参数中引用的 UUID。"""
-    if _is_reference(value):
+    if is_reference(value):
         yield value["ref"]
 
     elif isinstance(value, list):
         for item in value:
-            yield from _input_ids(item)
+            yield from input_ids(item)
 
     elif isinstance(value, dict):
         for item in value.values():
-            yield from _input_ids(item)
+            yield from input_ids(item)
 
 
 def prepare_inputs(db, conversation_id, operations, objects, resources):
@@ -37,7 +37,7 @@ def prepare_inputs(db, conversation_id, operations, objects, resources):
         visited.add(operation["id"])
 
         for value in operation["parameters"].values():
-            pending.update(_input_ids(value))
+            pending.update(input_ids(value))
 
     pending -= visited
     missing_resources = []
@@ -63,7 +63,7 @@ def prepare_inputs(db, conversation_id, operations, objects, resources):
             if ref in objects:
                 content = objects[ref].get("content")
 
-                if _is_reference(content):
+                if is_reference(content):
                     parents.add(content["ref"])
 
             elif "path" not in resources.get(ref, {}):
@@ -82,6 +82,7 @@ def make_input_resolver(
     resources,
     loaded,
     operations,
+    preloaded=None,
 ):
     """为当前任务创建共用的科研输入解析函数。"""
     resources_dir = data_root / "resources"
@@ -153,12 +154,17 @@ def make_input_resolver(
         if ref in loaded:
             return loaded[ref]
 
+        if preloaded is not None and ref in preloaded:
+            loaded[ref] = preloaded[ref]
+            return loaded[ref]
+
         content = record.get("content")
 
-        if _is_reference(content):
+        if is_reference(content):
             return resolve_input(**content, definition=definition)
 
         if path is None:
+            loaded[ref] = content
             return content
 
         loaded[ref] = read_data(
@@ -172,25 +178,24 @@ def make_input_resolver(
     return resolve_input
 
 
+def map_references(value, transform):
+    """保持列表及字典结构，只替换引用。"""
+    if is_reference(value):
+        return transform(value)
+    if isinstance(value, list):
+        return [map_references(item, transform) for item in value]
+    if isinstance(value, dict):
+        return {key: map_references(item, transform) for key, item in value.items()}
+    return value
+
+
 def resolve_parameters(operation, tool, resolve_input):
     """将操作参数中的引用替换为原生函数需要的实际值。"""
-
-    def resolve(value, definition):
-        if _is_reference(value):
-            return resolve_input(**value, definition=definition)
-
-        if isinstance(value, list):
-            return [resolve(item, definition) for item in value]
-
-        if isinstance(value, dict):
-            return {
-                key: resolve(item, definition)
-                for key, item in value.items()
-            }
-
-        return value
+    def resolve(name, value):
+        definition = tool["parameters"].get(name)
+        return map_references(value, lambda ref: resolve_input(**ref, definition=definition))
 
     return {
-        name: resolve(value, tool["parameters"].get(name))
+        name: resolve(name, value)
         for name, value in operation["parameters"].items()
     }

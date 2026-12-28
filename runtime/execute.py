@@ -1,5 +1,8 @@
 """科研任务及操作执行。"""
 
+from pathlib import Path
+from threading import Lock
+
 from storage.catalog import load_tools
 from storage.conversations import conversation_dir
 from storage.database import connect, new_id, now
@@ -13,7 +16,28 @@ from .inputs import (
     resolve_parameters,
 )
 from .invoke import invoke
-from .output import prepare_output_paths, save_outputs
+from .output import inplace_refs, prepare_output_paths, save_outputs
+
+
+_scanpy_plot_lock = Lock()
+
+
+def _invoke(tool, parameters, output_dir):
+    """Scanpy 的 save 是文件名后缀，目录由进程共享的 figdir 指定。"""
+    if not tool["name"].startswith("scanpy.pl."):
+        return invoke(tool, parameters)
+
+    from scanpy import settings
+
+    with _scanpy_plot_lock:
+        if isinstance(parameters.get("save"), str):
+            parameters["save"] = Path(parameters["save"]).name
+        previous = settings.figdir
+        try:
+            settings.figdir = output_dir
+            return invoke(tool, parameters)
+        finally:
+            settings.figdir = previous
 
 
 def execute_task(
@@ -27,8 +51,10 @@ def execute_task(
     loaded,
     *,
     previous_outputs=(),
+    preloaded=None,
+    finalize=True,
 ):
-    """按照已有科研计划连续执行任务中的操作。"""
+    """按计划执行。成功后 preloaded 只保留按成果 UUID 索引的本批内存结果。"""
     conversation_id = conversation["id"]
     directory = conversation_dir(data_root, conversation).resolve()
 
@@ -37,6 +63,8 @@ def execute_task(
 
     running_id = None
     completed = {}
+    failure = None
+    unsafe_refs = ()
 
     with connect(data_root) as db:
         try:
@@ -64,6 +92,7 @@ def execute_task(
                 resources,
                 loaded,
                 completed,
+                preloaded,
             )
 
             if not update_task(db, conversation_id, task_id, "running"):
@@ -93,42 +122,37 @@ def execute_task(
 
                 tool = tools[operation["tool_id"]]
 
-                parameters = resolve_parameters(
-                    operation,
-                    tool,
-                    resolve_input,
-                )
+                invoking = False
+                try:
+                    parameters = resolve_parameters(operation, tool, resolve_input)
+                    operation_dir = output_dir / operation_id
+                    paths = prepare_output_paths(tool, parameters, directory, operation_dir)
+                    invoking = True
+                    loaded[operation_id] = _invoke(tool, parameters, operation_dir)
+                except Exception as error:
+                    failure = error
+                    if invoking:
+                        unsafe_refs = set(inplace_refs(operation, tool, objects, None))
+                    changes = {
+                        "status": "failed", "completed_at": now(),
+                        "error": f"{type(error).__name__}: {error}",
+                    }
+                else:
+                    changes = {"status": "completed", "completed_at": now(), "error": None}
+                    if paths:
+                        operation["parameters"].update(paths)
+                        changes["parameters"] = operation["parameters"]
 
-                paths = prepare_output_paths(
-                    tool,
-                    parameters,
-                    directory,
-                    output_dir / operation_id,
-                )
-
-                loaded[operation_id] = invoke(tool, parameters)
-
-                changes = {
-                    "status": "completed",
-                    "completed_at": now(),
-                }
-
-                if paths:
-                    operation["parameters"].update(paths)
-                    changes["parameters"] = operation["parameters"]
-
-                update_operation(
-                    db,
-                    task_id,
-                    operation_id,
-                    **changes,
-                )
-
-                completed[operation_id] = operation
+                update_operation(db, task_id, operation_id, **changes)
+                operation.update(changes)
                 running_id = None
+                if failure is not None:
+                    break
+                completed[operation_id] = operation
 
             db.commit()
 
+            output_cache = {}
             with db:
                 outputs, replaced = save_outputs(
                     db,
@@ -136,20 +160,18 @@ def execute_task(
                     output_dir,
                     conversation_id,
                     task_id,
-                    operations,
+                    completed.values(),
                     tools,
                     objects,
                     resources,
                     loaded,
                     previous_outputs,
+                    output_cache=output_cache,
+                    unsafe_refs=unsafe_refs,
                 )
 
-                update_task(
-                    db,
-                    conversation_id,
-                    task_id,
-                    "completed",
-                )
+                status = "completed" if finalize else "pending"
+                update_task(db, conversation_id, task_id, "failed" if failure is not None else status)
 
         except Exception as error:
             if running_id is not None:
@@ -167,10 +189,17 @@ def execute_task(
 
             raise
 
+        if preloaded is not None:
+            preloaded.clear()
+            preloaded.update(output_cache)
+
         for path in unused_paths(db, conversation_id, replaced):
             old_file = (directory / path).resolve()
 
             if old_file.is_relative_to(task_dir):
                 old_file.unlink(missing_ok=True)
 
+        # 独立调用保留原异常，Agent 根据操作状态和已登记成果生成回复。
+        if failure is not None and finalize:
+            raise failure
         return outputs

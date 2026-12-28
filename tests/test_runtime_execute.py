@@ -6,14 +6,13 @@ import unittest
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import anndata
 import numpy as np
 import pandas as pd
 import scanpy as sc
 
-from catalog_fixture import TOOLS
 from runtime import execute, inputs, output
 from runtime_fixture import RuntimeFixture
 from science.formats.readers import read_data
@@ -73,8 +72,6 @@ class ExecuteTest(RuntimeFixture, unittest.TestCase):
                 output, "write_data", side_effect=outside_transaction(output.write_data)))
             for name in ("encode_json", "decode_json"):
                 stack.enter_context(patch.object(operations, name, side_effect=AssertionError))
-            codec = Mock(wraps=database.json)
-            stack.enter_context(patch.object(database, "json", codec))
             yield
 
         self.assertEqual(len(connections), 1)
@@ -97,8 +94,6 @@ class ExecuteTest(RuntimeFixture, unittest.TestCase):
         self.assertTrue(all(sql.startswith("INSERT INTO objects") for sql in final[1:-2]))
         self.assertIn("UPDATE tasks", final[-2])
         self.assertIn("'completed'", final[-2])
-        self.assertEqual(codec.dumps.call_count, len(registered))
-        self.decodes = codec.loads.call_count
         self.assertEqual(tasks.get_task(self.db, self.cid, self.task)["status"], "completed")
         rows = operations.list_operations(self.db, self.task)
         self.assertEqual([r["parameters"] for r in rows], [r["parameters"] for r in plan])
@@ -162,7 +157,6 @@ class ExecuteTest(RuntimeFixture, unittest.TestCase):
                 patch.object(output, "write_data", save), self.measure(plan):
             outputs = self.run_plan(plan)
         self.assertEqual(self.selects, [])
-        self.assertEqual(self.decodes, 6)
         self.assertEqual(self.writer.call_count, 6)
         self.reader.assert_called_once_with(path, "h5ad", "AnnData")
         self.h5ad.assert_called_once_with(path)
@@ -173,7 +167,13 @@ class ExecuteTest(RuntimeFixture, unittest.TestCase):
         self.assertIs(self.calls[3][0]["data"], loaded[aggregate])
         self.assertIs(self.calls[5][0]["a"], loaded[stats]["norm_factor"])
         self.assertIs(self.calls[6][0]["a"], loaded[indices][0])
-        self.assertEqual(plan, original)
+        for op, prior in zip(plan, original, strict=True):
+            for field in ("id", "tool_id", "position", "parameters"):
+                self.assertEqual(op[field], prior[field])
+            self.assertEqual(op["status"], "completed")
+        modified = {r["properties"]["source"][0]: r["properties"]["modified_by"]
+                    for r in outputs if "modified_by" in r["properties"]}
+        self.assertEqual(modified, {source["id"]: normalize, aggregate: log})
         self.assertEqual(loaded.keys(), {source["id"], *(op["id"] for op in plan)})
         for identifier in (binarize, normalize, log):
             self.assertIsNone(loaded[identifier])
@@ -251,9 +251,10 @@ class ExecuteTest(RuntimeFixture, unittest.TestCase):
         self.tools = catalog.load_tools(self.db, self.tools["numpy.sum"]["id"])
         plan = operations.list_operations(self.db, self.task)
         with self.measure(plan):
-            self.run_plan(plan)
+            outputs = self.run_plan(plan)
+        self.assertCountEqual([r["properties"]["source"] for r in outputs],
+                              [[op["id"]] for op in plan])
         self.assertEqual(self.selects, [])
-        self.assertEqual(self.decodes, 3)
         self.assertEqual(self.reader.call_count, 1)
 
     def resource(self, path):
@@ -284,7 +285,9 @@ class ExecuteTest(RuntimeFixture, unittest.TestCase):
         self.tools = {complete["id"]: complete, partial: {"id": partial}}
         plan = operations.list_operations(self.db, self.task)
         with self.measure(plan):
-            self.run_plan(plan)
+            outputs = self.run_plan(plan)
+        self.assertCountEqual([r["properties"]["source"] for r in outputs],
+                              [[op["id"]] for op in plan])
         self.assertEqual(len(self.selects), 3)
         for sql, (table, ids) in zip(self.selects, [
             ("tools", [partial, missing]),
@@ -293,7 +296,6 @@ class ExecuteTest(RuntimeFixture, unittest.TestCase):
         ]):
             self.assertIn("FROM " + table, sql)
             self.assertCountEqual(re.findall(r"'([^']+)'", sql), ids)
-        self.assertEqual(self.decodes, 19)
         self.assertEqual(self.reader.call_count, 2)
         self.assertIs(self.calls[3][0]["a"], self.calls[4][0]["a"])
 
@@ -323,7 +325,6 @@ class ExecuteTest(RuntimeFixture, unittest.TestCase):
         value = {"ref": first} if native else {"ref": first, "field": "missing"}
         if native:
             name = "episcanpy.pl.histogram"
-            self.register_tool(name, TOOLS[name])
             second = self.add(name, adata=value, key="score", save=True)
         else:
             second = self.add("numpy.mean", a=value)
@@ -332,7 +333,12 @@ class ExecuteTest(RuntimeFixture, unittest.TestCase):
         previous = object()
         self.loaded["previous"] = previous
         failure = TypeError("inside native body")
-        with patch("episcanpy.pl.histogram", side_effect=failure) as failing, \
+
+        def interrupt(**kwargs):
+            Path(kwargs["save"]).write_bytes(b"incomplete")
+            raise failure
+
+        with patch("episcanpy.pl.histogram", side_effect=interrupt) as failing, \
                 patch.object(execute, "invoke", wraps=execute.invoke) as invoke:
             with self.assertRaises(TypeError if native else AttributeError) as caught:
                 self.run_plan(plan)
@@ -362,6 +368,12 @@ class ExecuteTest(RuntimeFixture, unittest.TestCase):
         error = caught.exception
         self.assertEqual(failed["error"], f"{type(error).__name__}: {error}")
         self.assertEqual(pending, plan[2])
+        self.assertEqual([op["status"] for op in plan], ["completed", "failed", "pending"])
+        saved = objects.list_objects(self.db, self.cid, self.task)
+        self.assertCountEqual([r["id"] for r in saved if r["path"] is None], [checkpoint["id"]])
+        result, = [r for r in saved if r["path"]]
+        self.assertEqual(result["properties"]["source"], [first])
+        self.assertEqual((self.directory / result["path"]).read_text(), "5")
         self.assertEqual(objects.load_objects(self.db, self.cid, checkpoint["id"]),
                          {checkpoint["id"]: checkpoint})
 

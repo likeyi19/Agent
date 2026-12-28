@@ -9,6 +9,31 @@ from snapatac2 import PyDNAMotif
 from science.formats.writers import file_info, write_data
 from storage.database import new_id
 from storage.objects import create_object, update_object
+from science.formats.properties import get_properties
+
+from .inputs import input_ids, is_reference
+
+
+def automatic_parameters(tool):
+    """由 runtime 直接提供的参数。"""
+    return {"out_dir"} if "out_dir" in tool["parameters"] else set()
+
+
+def planned_parameters(tool, parameters):
+    """复制计划时去掉执行目录，保留输出文件名及格式。"""
+    def filename(value):
+        if isinstance(value, list):
+            return [filename(item) for item in value]
+        return Path(value).name if isinstance(value, str) else value
+
+    result = parameters.copy()
+    for name in automatic_parameters(tool):
+        result.pop(name, None)
+    for output in tool["outputs"].get("file", {}).values():
+        name = output.get("path_parameter")
+        if name in result:
+            result[name] = filename(result[name])
+    return result
 
 
 def prepare_output_paths(tool, parameters, directory, output_dir):
@@ -48,7 +73,7 @@ def prepare_output_paths(tool, parameters, directory, output_dir):
 
         return path
 
-    for name, output in tool["outputs"].items():
+    for name, output in tool["outputs"].get("file", {}).items():
         parameter = output.get("path_parameter")
 
         if not parameter or parameter not in parameters:
@@ -77,9 +102,9 @@ def prepare_output_paths(tool, parameters, directory, output_dir):
             parameters[parameter] = path
             paths[parameter] = relative(path)
 
-    if "out_dir" in tool["parameters"]:
-        parameters["out_dir"] = str(output_dir)
-        paths["out_dir"] = relative(str(output_dir))
+    for name in automatic_parameters(tool):
+        parameters[name] = str(output_dir)
+        paths[name] = relative(str(output_dir))
 
     if paths:
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -125,42 +150,55 @@ def _output_items(value, keys=()):
     yield keys, value
 
 
-def _save_loaded(output_dir, loaded, operation_tools, objects, resources):
-    """保存任务内存中的实际科研对象。"""
-    saved = set()
+def inplace_refs(op, tool, objects, result):
+    """找出按本次调用约定可能被原地更新的输入。"""
+    params = op["parameters"]
+    for name, rule in tool["outputs"].get("inplace", {}).items():
+        when = rule.get("when", {})
+        if "return" in when and result is not None:
+            continue
+        if any(
+            params.get(k, tool["parameters"][k].get("default")) != v
+            for k, v in when.items() if k != "return"
+        ):
+            continue
+        for ref in input_ids(params.get(name)):
+            while is_reference(parent := objects.get(ref, {}).get("content")):
+                ref = parent["ref"]
+            yield ref
+
+
+def _output_sources(directory, operations, operation_tools, objects, loaded):
+    """内存来源 UUID → 最后产生或更新它的操作 UUID。"""
+    sources = {}
+    for op in operations:
+        oid = op["id"]
+        tool = operation_tools[oid]
+        params = op["parameters"]
+        outputs = tool["outputs"]
+        result = loaded.get(oid)
+        if result is not None and outputs.keys() != {"file"}:
+            # 原生函数已经写出同一返回值时，直接登记文件。
+            if not any(
+                file.get("same_as_return")
+                and (path := params.get(file["path_parameter"]))
+                and (directory / path).is_file()
+                for file in outputs.get("file", {}).values()
+            ):
+                sources[oid] = oid
+
+        for ref in inplace_refs(op, tool, objects, result):
+            sources[ref] = oid
+    return sources
+
+
+def _save_loaded(output_dir, loaded, operation_tools, sources, skip_ids):
+    """只保存实际返回值和声明过原地更新的输入。"""
     written = {}
 
-    for ref, value in loaded.items():
-        if value is None:
-            continue
-
-        if ref in objects:
-            record = objects[ref]
-
-            if record["format"] == "meme":
-                continue
-
-            name = record["name"]
-
-        elif ref in resources:
-            record = resources[ref]
-
-            if record["format"] == "meme":
-                continue
-
-            name = Path(record["path"]).stem
-
-        else:
-            tool = operation_tools[ref]
-            definitions = tool["outputs"]
-
-            if definitions and all(
-                output["type"] == "file"
-                for output in definitions.values()
-            ):
-                continue
-
-            name = tool["name"]
+    for ref, producer in sources.items():
+        value = loaded.get(ref)
+        name = operation_tools[producer]["name"]
 
         directory = output_dir / ref
         prepared = False
@@ -172,10 +210,10 @@ def _save_loaded(output_dir, loaded, operation_tools, objects, resources):
             ):
                 identity = id(data)
 
-                if identity in saved:
+                if identity in skip_ids:
                     continue
 
-                saved.add(identity)
+                skip_ids.add(identity)
 
             filename = getattr(data, "filename", None)
 
@@ -192,7 +230,7 @@ def _save_loaded(output_dir, loaded, operation_tools, objects, resources):
                 directory / new_id(),
             )
 
-            written[path] = {
+            written[path] = data, {
                 "name": ".".join(
                     [name, *(str(key) for key in keys)]
                 ),
@@ -200,6 +238,8 @@ def _save_loaded(output_dir, loaded, operation_tools, objects, resources):
                 "format": format,
                 "properties": {
                     "source": [ref, *keys],
+                    **({"modified_by": producer} if producer != ref else {}),
+                    **get_properties(data),
                 },
             }
 
@@ -218,6 +258,9 @@ def save_outputs(
     resources,
     loaded,
     previous_outputs=(),
+    *,
+    output_cache=None,
+    unsafe_refs=(),
 ):
     """保存内存对象，统一登记本次执行产生的科研文件。"""
     operation_tools = {
@@ -225,13 +268,18 @@ def save_outputs(
         for operation in operations
     }
 
-    written = _save_loaded(
-        output_dir,
-        loaded,
-        operation_tools,
-        objects,
-        resources,
-    )
+    sources = _output_sources(directory, operations, operation_tools, objects, loaded)
+    # 同一对象可能还以其他引用出现，backed 对象还可能直接写在输出目录里。
+    skip_ids = set()
+    unsafe_paths = set()
+    for ref in unsafe_refs:
+        sources.pop(ref, None)
+        for _, data in _output_items(loaded.get(ref)):
+            skip_ids.add(id(data))
+            filename = getattr(data, "filename", None)
+            if isinstance(filename, (str, Path)):
+                unsafe_paths.add(Path(filename).resolve())
+    written = _save_loaded(output_dir, loaded, operation_tools, sources, skip_ids)
 
     previous = {
         tuple(record["properties"]["source"]): record
@@ -247,19 +295,20 @@ def save_outputs(
         if path.is_symlink() or not path.is_file():
             continue
 
-        output = written.get(path)
+        data, output = written.get(path, (None, None))
 
         if output is None:
             relative = path.relative_to(output_dir)
             ref = relative.parts[0]
             filename = Path(*relative.parts[1:])
 
-            tool = operation_tools.get(ref)
-
+            # 只登记已完成操作的原生文件，跳过失败操作留下的半成品。
+            if ref not in operation_tools or path in unsafe_paths:
+                continue
+            tool = operation_tools[ref]
             is_html_figure = (
                 path.suffix.lower() == ".html"
-                and tool is not None
-                and "figure" in tool["outputs"]
+                and "figure" in tool["outputs"].get("file", {})
             )
 
             _, data_type, format = file_info(
@@ -288,6 +337,7 @@ def save_outputs(
                 db,
                 conversation_id,
                 existing["id"],
+                replace_properties=True,
                 **output,
             )
 
@@ -303,5 +353,7 @@ def save_outputs(
             )
 
         records.append(record)
+        if output_cache is not None and data is not None:
+            output_cache[record["id"]] = data
 
     return records, replaced

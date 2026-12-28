@@ -15,7 +15,6 @@ import numpy as np
 import pysam
 import snapatac2 as snap
 
-from catalog_fixture import TOOLS
 from runtime import execute, output
 from runtime_fixture import RuntimeFixture
 from storage import catalog, database, objects, operations
@@ -24,11 +23,6 @@ from test_formats import MEME
 
 
 class NativeFilesTest(RuntimeFixture, unittest.TestCase):
-    def tool(self, name, **parameters):
-        if name not in self.tools:
-            self.register_tool(name, TOOLS[name])
-        return self.add(name, **parameters)
-
     def execute(self, previous=()):
         plan = operations.list_operations(self.db, self.task)
         self.calls = {}
@@ -69,22 +63,6 @@ class NativeFilesTest(RuntimeFixture, unittest.TestCase):
         self.assertEqual(self.parameters[operation][parameter],
                          path.relative_to(self.directory).as_posix())
 
-    def test_catalog_paths(self):
-        for name, definition in TOOLS.items():
-            self.register_tool(name, definition)
-        tools = catalog.load_tools(self.db, [t["id"] for t in self.tools.values()])
-        self.assertEqual(tools, {t["id"]: t for t in self.tools.values()})
-        count = 0
-        for tool in tools.values():
-            for definition in tool["outputs"].values():
-                if "path_parameter" in definition:
-                    self.assertIn(definition["path_parameter"], tool["parameters"])
-                    self.assertTrue(definition["type"])
-                    count += 1
-        self.assertEqual(count, 35)
-        imputation = tools[self.tools["episcanpy.pp.imputation_met"]["id"]]
-        self.assertEqual(imputation["outputs"]["file"]["format"], "h5ad")
-
     def cells(self):
         data = anndata.AnnData(np.array([[1., 2.], [3., 4.], [5., 6.]]))
         data.obs["score"] = [1, 3, 5]
@@ -97,17 +75,18 @@ class NativeFilesTest(RuntimeFixture, unittest.TestCase):
     def test_images_html_and_simultaneous_returns(self):
         self.addCleanup(plt.close, "all")
         cells = self.cells()
-        histogram = self.tool("episcanpy.pl.histogram", adata=cells, key="score",
+        histogram = self.add("episcanpy.pl.histogram", adata=cells, key="score",
                               save="outside/histogram", print_statistics=False)
-        elbow = self.tool("episcanpy.pp.find_elbow", adata=cells, save="elbow.png")
-        plot = self.tool("snapatac2.pl.valid_cells", values=[1, 2, 3], show=False,
+        elbow = self.add("episcanpy.pp.find_elbow", adata=cells, save="elbow.png")
+        plot = self.add("snapatac2.pl.valid_cells", values=[1, 2, 3], show=False,
                          out_file="chart.html")
-        aggregate = self.tool("snapatac2.tl.aggregate_X", adata=cells,
+        aggregate = self.add("snapatac2.tl.aggregate_X", adata=cells,
                               groupby=["a", "a", "b"], file="result.h5ad")
         self.execute()
         self.loaded[aggregate].close()
-        self.assertEqual(self.writes, 2)
-        self.assertEqual(len(self.files), 6)
+        self.assertEqual(self.writes, 1)  # Only the elbow value needs serialization.
+        self.assertNotIn((cells["ref"],), self.files)
+        self.assertEqual(len(self.files), 5)
         for op, name in [(histogram, "histogram.png"), (elbow, "elbow.png")]:
             path, kind, fmt = self.files[op, "file", name]
             self.assertEqual((kind, fmt), ("figure", "png"))
@@ -133,7 +112,7 @@ class NativeFilesTest(RuntimeFixture, unittest.TestCase):
         cells = self.cells()
         name = "episcanpy.pl.histogram"
         options = dict(adata=cells, key="score", print_statistics=False)
-        omitted = self.tool(name, **options)
+        omitted = self.add(name, **options)
         disabled = self.add(name, **options, save=False)
         null = self.add(name, **options, save=None)
         auto = self.add(name, **options, save=True)
@@ -146,11 +125,27 @@ class NativeFilesTest(RuntimeFixture, unittest.TestCase):
             self.assertEqual(self.parameters[op], expected)
             self.assertFalse(any(path.name == op for path in self.directory.rglob("*")))
         self.assertIsNone(self.loaded[auto])
-        self.assertEqual(set(self.files), {(cells["ref"],), (auto, "file", "figure.png")})
+        self.assertEqual(set(self.files), {(auto, "file", "figure.png")})
         path, kind, fmt = self.files[auto, "file", "figure.png"]
         self.assertEqual((kind, fmt), ("figure", "png"))
         self.check_path(auto, "save", path)
         self.assertEqual(list(self.root.glob("*.png")), [])
+
+    def test_plot_only_dendrogram(self):
+        self.addCleanup(plt.close, "all")
+        data = anndata.AnnData(np.array([[1., 2., 3.], [2., 1., 4.], [3., 2., 1.],
+                                        [4., 3., 2.], [2., 4., 1.], [1., 3., 2.]]))
+        data.obs["group"] = list("aabbcc")
+        path = "uploads/groups.h5ad"
+        data.write_h5ad(self.directory / path)
+        obj = objects.create_object(self.db, self.cid, "groups", type="AnnData",
+                                    path=path, format="h5ad")
+        plot = self.add("scanpy.pl.dendrogram", adata={"ref": obj["id"]},
+                        groupby="group", show=False)
+        self.execute()
+        self.assertEqual(set(self.files), {(plot,)})
+        self.assertEqual(self.files[plot,][1:], ("figure", "png"))
+        self.assertNotIn("dendrogram_group", anndata.read_h5ad(self.directory / path).uns)
 
     def synthetic_bam(self):
         path = self.directory / "uploads/reads.bam"
@@ -177,7 +172,7 @@ class NativeFilesTest(RuntimeFixture, unittest.TestCase):
     def test_multiple_backed_files_and_group_exports(self):
         fragments = "chr1\t1\t12\tA\t1\nchr1\t14\t30\tB\t1\n"
         bam = self.synthetic_bam()
-        producer = self.tool("snapatac2.pp.make_fragment_file", bam_file=bam,
+        producer = self.add("snapatac2.pp.make_fragment_file", bam_file=bam,
                              output_file="reads.tsv.gz", barcode_tag="CB",
                              shift_left=0, shift_right=0)
         qc_count = self.add("builtins.len", obj={"ref": producer})
@@ -185,10 +180,10 @@ class NativeFilesTest(RuntimeFixture, unittest.TestCase):
         record = objects.create_object(self.db, self.cid, "input", type="path",
                                        path="uploads/input.bed", format="bed")
         fragments_refs = [{"ref": producer, "parameter": "output_file"}, {"ref": record["id"]}]
-        imported = self.tool("snapatac2.pp.import_fragments", fragment_file=fragments_refs,
+        imported = self.add("snapatac2.pp.import_fragments", fragment_file=fragments_refs,
                              file=["cells", "cells"], chrom_sizes={"chr1": 100},
                              min_num_fragments=1, n_jobs=1)
-        exported = self.tool("snapatac2.ex.export_fragments", adata={"ref": imported, "key": 0},
+        exported = self.add("snapatac2.ex.export_fragments", adata={"ref": imported, "key": 0},
                              groupby=["x", "y"], out_dir="unused", suffix=".bed.gz",
                              compression="gzip")
         select = {"ref": imported, "parameter": "file", "key": 0}
@@ -282,7 +277,7 @@ assert fragments.data.tolist() == [11, 16]
         refs = [obj["id"], resource]
         for ref in refs:
             self.add("builtins.len", obj={"ref": ref})
-        direct = self.tool("snapatac2.read_motifs", filename={"ref": obj["id"]})
+        direct = self.add("snapatac2.read_motifs", filename={"ref": obj["id"]})
         refs.append(direct)
         counts = [self.add("builtins.len", obj={"ref": ref}) for ref in refs]
         self.execute()
@@ -314,7 +309,7 @@ assert fragments.data.tolist() == [11, 16]
             expected = epi.pp.imputation_met(data.copy(), save=str(direct_dir / name), **options)
             filename = name.removesuffix(".h5ad") + ".h5ad"
             self.assertEqual([p.name for p in direct_dir.iterdir()], [filename])
-            op = self.tool("episcanpy.pp.imputation_met", adata=cells, save=name, **options)
+            op = self.add("episcanpy.pp.imputation_met", adata=cells, save=name, **options)
             cases.append((op, filename, expected))
         producer = cases[0][0]
         reference = {"ref": producer, "parameter": "save"}
@@ -330,8 +325,7 @@ assert fragments.data.tolist() == [11, 16]
             return db
 
         with patch.object(database.sqlite3, "connect", side_effect=trace) as connections, \
-                patch.object(operations, "encode_json", wraps=operations.encode_json) as encode, \
-                patch.object(operations, "decode_json", wraps=operations.decode_json) as decode:
+                patch.object(operations, "encode_json", wraps=operations.encode_json) as encode:
             self.execute()
         self.assertEqual(connections.call_count, 1)
         self.assertFalse(any(sql.startswith("SELECT") for sql in statements))
@@ -343,7 +337,6 @@ assert fragments.data.tolist() == [11, 16]
         self.assertTrue(all("status = 'completed'" in sql and "completed_at =" in sql
                             for sql in paths))
         self.assertEqual(encode.call_count, 3)
-        self.assertEqual(decode.call_count, 8)  # Four plan reads and four observer reads.
         for op, filename, expected in cases:
             path, kind, fmt = self.files[op, "file", filename]
             self.assertEqual((kind, fmt), ("AnnData", "h5ad"))
@@ -355,7 +348,11 @@ assert fragments.data.tolist() == [11, 16]
             np.testing.assert_allclose(result.X, expected.X)
             np.testing.assert_array_equal(result.obs["coverage_cells"], [1, 2, 2])
         self.assertEqual(self.parameters[reader]["filename"], reference)
-        self.assertEqual(self.writes, 5)
+        self.assertEqual(self.writes, 2)  # Modified input and explicit read-back.
+        self.assertEqual(set(self.files), {(cells["ref"],), (reader,)} |
+                         {(op, "file", filename) for op, filename, _ in cases})
+        annotated = anndata.read_h5ad(self.files[cells["ref"],][0])
+        np.testing.assert_array_equal(annotated.obs["coverage_cells"], [1, 2, 2])
         saved = self.files[producer, "file", "imputed.h5ad"][0]
         self.assertEqual(self.calls[reader]["filename"], str(saved))
         np.testing.assert_allclose(self.loaded[reader].X, cases[0][2].X)

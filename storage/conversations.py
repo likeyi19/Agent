@@ -88,7 +88,7 @@ def rename_conversation(db, user_id, conversation_id, title):
     return dict(row) if row is not None else None
 
 
-def append_message(db, conversation_id, role, content, attachments=None):
+def append_message(db, conversation_id, role, content, attachments=None, *, downloads=(), display=()):
     """添加用户或助手的实际消息及附件。"""
     row = db.execute(
         """
@@ -123,6 +123,16 @@ def append_message(db, conversation_id, role, content, attachments=None):
             ),
         )
 
+    if downloads or display:
+        positions = {key: i for i, key in enumerate(message["attachments"])}
+        for kind, choices in (("downloads", downloads), ("display", display)):
+            selected = [key for key in dict.fromkeys(choices) if key in positions]
+            if selected:
+                message[kind] = selected
+                db.executemany(
+                    "INSERT INTO message_presentation (message_id, position, kind, rank) VALUES (?, ?, ?, ?)",
+                    ((message["id"], positions[key], kind, i) for i, key in enumerate(selected)),
+                )
     return message
 
 
@@ -138,7 +148,13 @@ def read_messages(db, conversation_id, limit=None, offset=0, *, task_id=None):
                     WHERE message_id = m.id
                     ORDER BY position
                 )
-            ) AS attachments
+            ) AS attachments,
+            (SELECT json_group_array(json_array(kind, object_id)) FROM (
+                SELECT p.kind, a.object_id
+                FROM message_presentation p
+                JOIN message_attachments a USING (message_id, position)
+                WHERE p.message_id = m.id ORDER BY p.kind, p.rank
+            )) AS presentation
         FROM messages AS m
         WHERE m.conversation_id = ?
     """
@@ -159,6 +175,8 @@ def read_messages(db, conversation_id, limit=None, offset=0, *, task_id=None):
     for row in db.execute(query, params):
         message = dict(row)
         message["attachments"] = decode_json(message["attachments"])
+        for kind, key in decode_json(message.pop("presentation")):
+            message.setdefault(kind, []).append(key)
         messages.append(message)
 
     messages.reverse()

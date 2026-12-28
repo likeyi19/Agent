@@ -1,6 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from catalog_fixture import TOOLS
 from runtime import execute
 from storage import catalog, conversations, operations, tasks, users
 from storage.database import connect, initialize, new_id
@@ -28,10 +29,10 @@ class RuntimeFixture:
 
     def add(self, name, **parameters):
         if name not in self.tools:
-            definitions = {key: {} for key in parameters}
-            if name == "scanpy.pp.normalize_total":
-                definitions["inplace"] = {}
-            self.register_tool(name, dict(parameters=definitions, outputs={}))
+            definition = TOOLS.get(name)
+            if definition is None:
+                definition = {"parameters": {key: {} for key in parameters}, "outputs": {}}
+            self.register_tool(name, definition)
         return operations.create_operation(
             self.db, self.task, self.tools[name]["id"], parameters
         )["id"]

@@ -20,7 +20,7 @@ class OutputTest(RuntimeFixture, unittest.TestCase):
         empty, plain, items, composite, native = [
             self.add(name) for name in ("empty", "plain", "items", "mixed", "native")
         ]
-        self.tools["native"]["outputs"] = {"figure": {"type": "figure"}}
+        self.tools["native"]["outputs"] = {"file": {"figure": {"type": "figure"}}}
         tools = {tool["id"]: tool for tool in self.tools.values()}
         plan = operations.list_operations(self.db, self.task)
         task_dir = self.directory / "outputs" / self.task
@@ -44,6 +44,7 @@ class OutputTest(RuntimeFixture, unittest.TestCase):
             composite: {"data": [matrix, matrix, 0, 0]},
             native: backed,
         })
+        cache = {}
         with patch.object(output, "write_data", wraps=output.write_data) as writer, \
                 patch.object(output, "create_object", wraps=objects.create_object) as register, \
                 patch.object(readers, "read_data", side_effect=AssertionError), \
@@ -51,7 +52,8 @@ class OutputTest(RuntimeFixture, unittest.TestCase):
                 patch.object(h5py, "File", side_effect=AssertionError), \
                 patch.object(np, "load", side_effect=AssertionError):
             records, replaced = output.save_outputs(
-                self.db, self.directory, run, self.cid, self.task, plan, tools, {}, {}, self.loaded
+                self.db, self.directory, run, self.cid, self.task, plan, tools, {}, {}, self.loaded,
+                output_cache=cache,
             )
         self.assertEqual(replaced, set())
         self.assertEqual(writer.call_count, 5)
@@ -84,6 +86,12 @@ class OutputTest(RuntimeFixture, unittest.TestCase):
                 else:
                     self.assertEqual(actual, value)
         self.assertFalse(expected)
+        memory = {tuple(r["properties"]["source"]): cache[r["id"]]
+                  for r in records if r["id"] in cache}
+        self.assertEqual(set(memory), {(plain,), (items,), (composite, "data", 0),
+                                       (composite, "data", 2), (composite, "data", 3)})
+        self.assertIs(memory[composite, "data", 0], matrix)
+        self.assertIs(memory[plain,], self.loaded[plain])
         self.assertEqual(objects.load_objects(self.db, self.cid, [r["id"] for r in records]),
                          {r["id"]: r for r in records})
 

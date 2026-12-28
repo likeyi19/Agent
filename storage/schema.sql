@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     id              TEXT PRIMARY KEY NOT NULL,
     conversation_id TEXT NOT NULL REFERENCES conversations(id),
     status          TEXT NOT NULL DEFAULT 'pending',
-    created_at      TEXT NOT NULL
+    created_at      TEXT NOT NULL,
+    summary         TEXT
 );
 
 
@@ -108,7 +109,19 @@ CREATE TABLE IF NOT EXISTS message_attachments (
 );
 
 
--- 科研任务与用户消息的关联
+-- 成果呈现顺序。只引用本条消息已有的附件，未选择的附件自动折叠。
+CREATE TABLE IF NOT EXISTS message_presentation (
+    message_id      TEXT NOT NULL,
+    position        INTEGER NOT NULL,
+    kind            TEXT NOT NULL,
+    rank            INTEGER NOT NULL,
+    PRIMARY KEY (message_id, kind, rank),
+    FOREIGN KEY (message_id, position)
+        REFERENCES message_attachments(message_id, position) ON DELETE CASCADE
+);
+
+
+-- 科研任务与任务相关消息的关联
 
 CREATE TABLE IF NOT EXISTS task_messages (
     task_id         TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,

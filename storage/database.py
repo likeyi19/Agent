@@ -55,6 +55,9 @@ def initialize(data_root):
         db.executescript(schema)
         ensure_operation_save(db)
         ensure_reply_language(db)
+        if "workspace" not in {r[1] for r in db.execute("PRAGMA table_info(conversations)")}:
+            db.execute("ALTER TABLE conversations ADD COLUMN workspace TEXT NOT NULL DEFAULT 'research'")
+            db.execute("UPDATE conversations SET workspace='native' WHERE title='Native Functions'")
 
 
 def encode_json(value):

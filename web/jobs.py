@@ -20,7 +20,7 @@ def current_task(db, cid, after):
 
 
 class Job:
-    def __init__(self, root, chat, body, model):
+    def __init__(self, root, chat, body, model, *, api_key=None):
         self.root, self.cid = root, chat["id"]
         self.running = True
         self.cancelled = self.ready = False
@@ -34,7 +34,7 @@ class Job:
             ).fetchone())
         ctx = multiprocessing.get_context("spawn")
         reader, writer = ctx.Pipe(duplex=False)
-        self.process = ctx.Process(target=run, args=(root, chat, body, model, writer))
+        self.process = ctx.Process(target=run, args=(root, chat, body, model, writer, api_key))
         self.process.start()
         writer.close()
         Thread(target=self.wait, args=(reader,), daemon=True).start()

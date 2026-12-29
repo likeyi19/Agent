@@ -18,7 +18,7 @@ def create_agent(config_path=DEFAULT_CONFIG):
     from openai import OpenAI
 
     config = load_config(config_path)
-    client = OpenAI(base_url="https://api.openai.com/v1", max_retries=0)
+    client = OpenAI(base_url="https://api.openai.com/v1", api_key=config.get("openai_api_key") or None, max_retries=0)
     model = {
         "model": config["model"],
         "reasoning": {"effort": config["reasoning_effort"]},

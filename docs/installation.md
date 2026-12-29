@@ -10,20 +10,20 @@
 conda create -n agent -c conda-forge python=3.11 pip setuptools wheel
 conda activate agent
 python -m pip install -e .
-cp -n config.example.json config.json
-# 在此确认 data_root，默认 ../agent-data
-python -m scripts.initialize
-python -m web
+# 默认在仓库同级创建 agent-data。自定义目录可先复制并修改示例配置。
+agent init
+agent web
 ```
 
-本机访问 [http://127.0.0.1:8000](http://127.0.0.1:8000)。远程访问见 [Web 使用说明](../web/README.md)。初始化命令只依赖 Python 标准库。前端使用仓库中的静态文件。
+本机访问 [http://127.0.0.1:8000](http://127.0.0.1:8000)。远程访问见 [Web 使用说明](../web/README.md)。`agent init` 在配置缺失时生成仅本人可读写的文件。已有配置继续使用，不覆盖凭据。两条命令都接受 `--config /path/to/config.json`。原来的 `python -m scripts.initialize` 和 `python -m web` 入口继续可用。前端使用仓库中的静态文件。
 
 ## 按用途准备依赖
 
 | 范围 | 安装方式 |
 |---|---|
+| Online 注册和登录 | `python -m pip install -e '.[online]'`，已有 Web 环境仅需补装 `argon2-cffi>=23.1` |
 | Web 和普通文件上传 | `python -m pip install -e .` |
-| AI 规划、科研执行器和基础分析 | `python -m pip install -e '.[science]'`，AI 默认读取服务端的 `OPENAI_API_KEY` |
+| AI 规划、科研执行器和基础分析 | `python -m pip install -e '.[science]'`，AI 优先使用本地配置的 `openai_api_key`，留空时读取 `OPENAI_API_KEY` |
 | 完整 Python 模型环境 | 第 1 节，`requirements.txt` 已包含 Web 和基础分析 |
 | R 和外部程序 | 按需参照第 2、3 节。额外的包名入口需要 Linux Bubblewrap |
 | 工具和资源 | 第 4 节。登记工具不会自动安装依赖或下载数据 |
@@ -159,6 +159,8 @@ make install
 | 科研文件 | `data_root/resources/` 下按清单相对路径存放 |
 | 额外运行环境 | `data_root/runtimes/`，可用 `AGENT_RUNTIME_DIR` 指定绝对目录，每个服务进程使用一份配置 |
 | 数据库和工作目录 | `data_root/agent.sqlite` 和 `data_root/workspaces/`，首次初始化自动创建 |
+
+使用密钥时，将其填写在服务端私有配置文件中，执行 `chmod 600 config.json`。请勿将含密钥的文件提交、同步或分享。各自部署的用户可以通过 `--config` 选择自己的配置文件。Local 单人使用。Online 的账号、文件和部署边界见 [Web 使用说明](../web/README.md)。
 
 ### 首次安装与后续更新
 

@@ -14,16 +14,16 @@ def conversation_dir(data_root, conversation):
     )
 
 
-def create_conversation(db, data_root, user_id, title):
+def create_conversation(db, data_root, user_id, title, workspace="research"):
     """创建对话及其工作目录。"""
     row = db.execute(
         """
         INSERT INTO conversations (
-            id, user_id, title, created_at
-        ) VALUES (?, ?, ?, ?)
+            id, user_id, title, created_at, workspace
+        ) VALUES (?, ?, ?, ?, ?)
         RETURNING *
         """,
-        (new_id(), user_id, title, now()),
+        (new_id(), user_id, title, now(), workspace),
     ).fetchone()
 
     conversation = dict(row)
@@ -58,13 +58,9 @@ def list_conversations(db, user_id):
         SELECT c.*
         FROM conversations AS c
         WHERE c.user_id = ?
-        ORDER BY COALESCE(
-            (
-                SELECT MAX(m.timestamp)
-                FROM messages AS m
-                WHERE m.conversation_id = c.id
-            ),
-            c.created_at
+        ORDER BY MAX(
+            COALESCE((SELECT MAX(timestamp) FROM messages WHERE conversation_id=c.id), c.created_at),
+            COALESCE((SELECT MAX(created_at) FROM tasks WHERE conversation_id=c.id), c.created_at)
         ) DESC, c.rowid DESC
         """,
         (user_id,),
@@ -181,3 +177,14 @@ def read_messages(db, conversation_id, limit=None, offset=0, *, task_id=None):
 
     messages.reverse()
     return messages
+
+
+def delete_conversation(db, user_id, cid):
+    """删除当前用户的对话。已独立分享的资源保留，解除对象关联。"""
+    if not get_conversation(db, user_id, cid):
+        return False
+    db.execute("DELETE FROM operations WHERE task_id IN (SELECT id FROM tasks WHERE conversation_id=?)", (cid,))
+    for table in ("objects", "tasks", "messages"):
+        db.execute(f"DELETE FROM {table} WHERE conversation_id=?", (cid,))
+    db.execute("DELETE FROM conversations WHERE user_id=? AND id=?", (user_id, cid))
+    return True

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
-DEFAULT_CONFIG = PROJECT / "config.json"
+DEFAULT_CONFIG = (PROJECT if (PROJECT / "pyproject.toml").is_file() else Path.cwd()) / "config.json"
 
 
 def load_config(path=DEFAULT_CONFIG):

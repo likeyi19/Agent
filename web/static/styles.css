@@ -103,7 +103,7 @@ body:not([data-mode="native"]) #native-new { display: none; }
 #native-new { margin-inline-start: auto; }
 .language-picker { position: relative; flex: none; }
 .toolbar-action .menu-chevron { width: 11px; height: 11px; }
-:where(#language-menu, #model-menu, #selection-menu, .recent-content) {
+:where(#language-menu, #model-menu, #selection-menu) {
   position: absolute; z-index: 1; inset-block-start: calc(100% + 6px); inset-inline-end: 0;
   width: max-content; max-width: calc(100vw - 24px);
   max-height: calc(100dvh - var(--toolbar-height) - 12px); overflow-y: auto; overscroll-behavior: contain;
@@ -111,14 +111,14 @@ body:not([data-mode="native"]) #native-new { display: none; }
   background: var(--paper); box-shadow: var(--overlay-shadow);
 }
 #language-menu { min-width: 160px; }
-:is(#language-menu, #model-options, #selection-menu, #recent-sessions) button {
+:is(#language-menu, #model-options, #selection-menu) button {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   width: 100%; min-height: 34px; padding: 5px 10px; border: 0; text-align: start;
   background: transparent; color: var(--ink); font-weight: 500;
 }
-:is(#language-menu, #model-options, #selection-menu, #recent-sessions) button:is(:hover:enabled, :focus-visible) { background: var(--hover); }
-:is(#language-menu, #model-options, #selection-menu, #recent-sessions) button:focus-visible { outline-offset: -2px; }
-:is(#language-menu, #model-options, #selection-menu, #recent-sessions) [aria-checked="true"]::after {
+:is(#language-menu, #model-options, #selection-menu) button:is(:hover:enabled, :focus-visible) { background: var(--hover); }
+:is(#language-menu, #model-options, #selection-menu) button:focus-visible { outline-offset: -2px; }
+:is(#language-menu, #model-options, #selection-menu) [aria-checked="true"]::after {
   content: ""; flex: none; width: 5px; height: 10px; border: solid currentColor;
   border-width: 0 2px 2px 0; transform: rotate(45deg);
 }
@@ -126,7 +126,7 @@ body:not([data-mode="native"]) #native-new { display: none; }
 .model-provider { display: block; padding: 4px 10px 2px; color: var(--muted); font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
 #model-options button { white-space: normal; overflow-wrap: anywhere; }
 #model-options button::after { content: ""; flex: none; width: 7px; }
-:is(#model-options, #selection-menu, #recent-sessions) button[aria-checked="true"] { background: var(--selected); }
+:is(#model-options, #selection-menu) button[aria-checked="true"] { background: var(--selected); }
 #selection-menu { position: fixed; inset: auto; margin: 0; max-height: min(var(--available, 100dvh), var(--selection-height)); }
 select:has(+ .selection-trigger) { display: none !important; }
 #selection-menu:popover-open:has(> input) { display: flex; flex-direction: column; gap: 5px; overflow: hidden; }
@@ -163,32 +163,6 @@ select:has(+ .selection-trigger) { display: none !important; }
 }
 #model-efforts button:focus-visible { outline-offset: -2px; }
 .model-default { color: var(--muted); font-size: 12px; }
-.conversation-navigation { position: relative; }
-/* Keep the anchored menu available when the trigger opens it by keyboard. */
-#recent-menu::details-content { content-visibility: visible; }
-.recent-content {
-  width: min(330px, calc(100vw - 24px)); display: flex; flex-direction: column;
-  max-height: min(430px, calc(100dvh - var(--toolbar-height) - 12px));
-  visibility: hidden; opacity: 0;
-}
-#recent-menu[open] .recent-content { visibility: visible; opacity: 1; }
-@media (prefers-reduced-motion: no-preference) {
-  #recent-menu .recent-content { transition: opacity 145ms ease-in, visibility 0s 145ms; }
-  #recent-menu[open] .recent-content { transition: opacity 175ms ease-out; }
-}
-#recent-sessions { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-#recent-sessions button { min-height: 42px; }
-#recent-sessions .recent-details { min-width: 0; display: grid; gap: 1px; }
-.recent-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.recent-details code { color: var(--muted); font-size: 11px; }
-#recent-empty { padding: 7px 9px; margin: 0; }
-.recent-actions { flex: none; margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
-#recent-by-id > summary, #clear-recent-sessions { display: flex; align-items: center; min-height: 34px; padding: 5px 9px; font-size: 12px; }
-#recent-by-id > summary { cursor: pointer; border-radius: 7px; }
-#recent-by-id > summary:hover { background: var(--hover); }
-.reopen-form { padding: 4px 6px 7px; flex-wrap: nowrap; }
-.reopen-form input { flex: 1; min-width: 0; }
-@media (pointer: coarse) { #recent-sessions button, #recent-by-id > summary, #clear-recent-sessions { min-height: 44px; } }
 h2 { margin: 0 0 12px; font-size: 17px; font-weight: 650; }
 h3 { margin: 16px 0 8px; font-size: 14px; font-weight: 650; }
 p { margin: 4px 0 12px; }
@@ -319,22 +293,22 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: .
 .revision-summary dd { margin: 0; overflow-wrap: anywhere; font: 13px/1.5 var(--mono); }
 .scientific-state details { padding-top: 10px; margin-top: 12px; }
 summary { cursor: pointer; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
-:where(details:not(#recent-menu)) > summary {
+:where(details) > summary {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   min-height: 32px; padding: 4px; border-radius: 5px; list-style: none;
 }
 summary::-webkit-details-marker { display: none; }
-:where(details:not(#recent-menu)) > summary:hover { background: var(--hover); }
-:where(details:not(#recent-menu)) > summary::after {
+:where(details) > summary:hover { background: var(--hover); }
+:where(details) > summary::after {
   content: ""; flex: none; width: 7px; height: 7px; margin-inline: auto 6px;
   border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
 }
-:where(details[open]:not(#recent-menu)) > summary::after { transform: rotate(45deg); }
+:where(details[open]) > summary::after { transform: rotate(45deg); }
 @media (prefers-reduced-motion: no-preference) {
-  details:where(:not(#recent-menu))::details-content {
+  details::details-content {
     opacity: 0; transition: opacity 145ms ease-in, content-visibility 0s 145ms allow-discrete;
   }
-  details[open]:where(:not(#recent-menu))::details-content { opacity: 1; transition: opacity 155ms ease-out; }
+  details[open]::details-content { opacity: 1; transition: opacity 155ms ease-out; }
   summary::after { transition: transform 130ms cubic-bezier(.2,.75,.2,1); }
 }
 .identity-details { margin-top: 12px; }
@@ -499,12 +473,10 @@ summary::-webkit-details-marker { display: none; }
   #context-full { display: none; }
   #context-short { display: inline; }
   #session-context { margin: 0 5px; font-size: 11px; }
-  .conversation-navigation { position: static; }
   .language-picker { position: static; }
   #language-toggle { min-width: 44px; min-height: 44px; }
   #language-menu { inset-block-start: 100%; inset-inline-end: 52px; }
   :is(#language-menu, #model-options, #selection-menu) button, .selection-trigger { min-height: 44px; }
-  .recent-content { inset-block-start: calc(100% + 2px); inset-inline-end: 12px; }
   /* Give the second row its own flexible model width alongside both mode names. */
   .page-header::after { content: ""; order: 1; flex-basis: 100%; }
   .mode-switch { order: 2; }
@@ -1121,3 +1093,21 @@ body[data-mode=native] .research-only, body[data-mode=native] .workspace-switch,
 #upload-selection progress { display: block; width: 100%; height: 6px; }
 .execution-steps { margin-top: 12px; }
 #turn-records li { overflow-wrap: anywhere; }
+
+body.starting > :not(.workspace-dialog) { visibility: hidden; }
+.workspace-dialog { width: min(35rem, calc(100vw - 24px)); padding: 0; }
+.workspace-dialog .dialog-body, .workspace-dialog label, .workspace-list { display: grid; gap: 10px; }
+.workspace-dialog .dialog-body { grid-template-columns: minmax(0,1fr); }
+.workspace-dialog label { gap: 4px; }
+.workspace-dialog input { width: 100%; min-width: 0; }
+.workspace-dialog .dialog-actions { flex-wrap: wrap; }
+.workspace-dialog .dialog-actions > :first-child { margin-right: auto; }
+.workspace-error:not(:empty) { padding: 8px 20px; color: var(--danger, #c45144); overflow-wrap: anywhere; }
+.workspace-list { gap: 2px; max-height: 45dvh; overflow-y: auto; }
+.workspace-list button { justify-content: flex-start; text-align: start; overflow-wrap: anywhere; white-space: normal; }
+.workspace-row { display: flex; align-items: center; border-top: 1px solid var(--line); padding: 5px 0; }
+.workspace-row > :first-child { flex: 1; display: grid; gap: 3px; min-width: 0; }
+.workspace-row > :last-child { color: var(--danger, #c45144); }
+@media (max-width: 1220px) {
+  :is(#recent-toggle,#local-files,#account) .action-label { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; }
+}

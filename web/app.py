@@ -1,21 +1,23 @@
-"""Local, single-user Web transport. No second store of scientific state."""
+"""Shared Web transport. No second store of scientific state."""
 import json
 import os
+import shutil
+from typing import Annotated
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from catalog import tools as tool_index
 from runtime.functions import standalone
-from storage import catalog, conversations, objects, tasks, users
+from storage import catalog, conversations, objects, tasks
 from storage.database import connect, initialize, new_id
-from . import native, views
+from . import access, native, views
 from .jobs import Job
 
 STATIC = Path(__file__).with_name("static")
@@ -56,10 +58,6 @@ def create_app(config):
     os.environ.setdefault("AGENT_RUNTIME_DIR", str(root / "runtimes"))
     models = profiles(config)
     jobs = {}
-    with connect(root) as db:
-        name = config.get("web_user", "local")
-        user = users.get_user_by_username(db, name) or users.create_user(db, name, "!")
-        uid = user["id"]
 
     @asynccontextmanager
     async def lifespan(app):
@@ -84,15 +82,23 @@ def create_app(config):
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         return response
 
-    def conversation(db, cid):
-        chat = conversations.get_conversation(db, uid, cid)
+    current = access.configure(app, root, config)
+    User = Annotated[dict, Depends(current)]
+    api = APIRouter(dependencies=[Depends(current)])
+    local = config.get("mode", "local") == "local"
+
+    def conversation(cid: str, user: User):
+        with connect(root) as db:
+            chat = conversations.get_conversation(db, user["id"], cid)
         if chat is None:
             raise HTTPException(404, "Conversation not found")
         return chat
 
-    def get_file(cid, oid):
+    Chat = Annotated[dict, Depends(conversation)]
+
+    def get_file(chat, oid):
+        cid = chat["id"]
         with connect(root) as db:
-            chat = conversation(db, cid)
             obj = objects.load_objects(db, cid, oid).get(oid)
         if not obj:
             raise HTTPException(404, "Object not found")
@@ -100,7 +106,8 @@ def create_app(config):
             return obj, None
         folder = conversations.conversation_dir(root, chat)
         path = (folder / obj["path"]).resolve()
-        if not path.is_relative_to(folder) or not path.is_file():
+        external = local and obj["task_id"] is None and Path(obj["path"]).is_absolute()
+        if not (external or path.is_relative_to(folder)) or not path.is_file():
             raise HTTPException(404, "File not found")
         return obj, path
 
@@ -108,7 +115,7 @@ def create_app(config):
     def home():
         return FileResponse(STATIC / "index.html")
 
-    @app.get("/api/config")
+    @api.get("/api/config")
     def settings():
         with connect(root) as db:
             resources = [dict(row) for row in db.execute("""
@@ -124,7 +131,7 @@ def create_app(config):
                     tools.append(tool | {"group": entry.get("group")})
             return dict(models=models, resources=resources, tools=tools, packages=native.PACKAGES)
 
-    @app.get("/api/native/{package}")
+    @api.get("/api/native/{package}")
     def installed(package: str):
         if package not in native.PACKAGES:
             raise HTTPException(404)
@@ -133,7 +140,7 @@ def create_app(config):
         except (RuntimeError, OSError) as error:
             raise HTTPException(503, str(error)) from error
 
-    @app.get("/api/tools/{key}")
+    @api.get("/api/tools/{key}")
     def tool(key: str):
         with connect(root) as db:
             try:
@@ -144,20 +151,54 @@ def create_app(config):
                 raise HTTPException(404)
             return item
 
-    @app.post("/api/chats")
-    def create(body: dict):
+    @api.post("/api/chats")
+    def create(body: dict, user: User):
+        workspace = body.get("workspace", "research")
+        if workspace not in ("native", "research"):
+            raise HTTPException(400)
         with connect(root) as db:
-            return conversations.create_conversation(db, root, uid, body.get("title", ""))
+            return conversations.create_conversation(db, root, user["id"], body.get("title", ""), workspace)
 
-    @app.get("/api/chats/{cid}")
-    def read(cid: str):
+    @api.get("/api/chats")
+    def history(user: User):
         with connect(root) as db:
-            return views.view(db, conversation(db, cid), jobs.get(cid), root)
+            return conversations.list_conversations(db, user["id"])
 
-    @app.get("/api/chats/{cid}/tasks/{tid}")
-    def details(cid: str, tid: str, download: bool = False):
+    @api.post("/api/chats/{cid}/rename")
+    def rename(chat: Chat, body: dict):
+        title = str(body.get("title") or "").strip()
+        if not title:
+            raise HTTPException(400)
         with connect(root) as db:
-            conversation(db, cid)
+            return conversations.rename_conversation(db, chat["user_id"], chat["id"], title)
+
+    @api.post("/api/chats/{cid}/delete")
+    def delete(chat: Chat):
+        from .worker import exclusive
+        cid = chat["id"]
+        folder = conversations.conversation_dir(root, chat)
+        if cid in jobs and jobs[cid].running:
+            raise HTTPException(409, "Conversation busy")
+        try:
+            with exclusive(folder):
+                with connect(root) as db:
+                    conversations.delete_conversation(db, chat["user_id"], cid)
+                jobs.pop(cid, None)
+                shutil.rmtree(folder)
+        except BlockingIOError:
+            raise HTTPException(409, "Conversation busy")
+        return {}
+
+    @api.get("/api/chats/{cid}")
+    def read(chat: Chat):
+        cid = chat["id"]
+        with connect(root) as db:
+            return views.view(db, chat, jobs.get(cid), root)
+
+    @api.get("/api/chats/{cid}/tasks/{tid}")
+    def details(chat: Chat, tid: str, download: bool = False):
+        cid = chat["id"]
+        with connect(root) as db:
             if not tasks.get_task(db, cid, tid):
                 raise HTTPException(404)
             data = views.record(db, cid, tid)
@@ -165,11 +206,11 @@ def create_app(config):
                 return JSONResponse(data, headers={"Content-Disposition": 'attachment; filename="evidence-report.json"'})
             return data
 
-    @app.get("/api/chats/{cid}/tasks/{tid}/archive")
-    def archive(cid: str, tid: str):
+    @api.get("/api/chats/{cid}/tasks/{tid}/archive")
+    def archive(chat: Chat, tid: str):
+        cid = chat["id"]
         from .downloads import archive
         with connect(root) as db:
-            chat = conversation(db, cid)
             rows = objects.list_objects(db, cid, task_id=tid)
             if not rows:
                 raise HTTPException(404)
@@ -179,14 +220,14 @@ def create_app(config):
                                  media_type="application/zip",
                                  headers={"Content-Disposition": f'attachment; filename="Agent-{tid}.zip"'})
 
-    @app.post("/api/chats/{cid}/recover")
-    def recover(cid: str, body: dict):
+    @api.post("/api/chats/{cid}/recover")
+    def recover(chat: Chat, body: dict):
+        cid = chat["id"]
         from runtime.output import save_outputs
         from storage.database import now
         from storage.operations import list_operations, update_operation
         tid = body["task_id"]
         with connect(root) as db:
-            chat = conversation(db, cid)
             folder = conversations.conversation_dir(root, chat).resolve()
             task = tasks.get_task(db, cid, tid)
             if not task or task["status"] not in ("running", "failed", "canceled") or (cid in jobs and jobs[cid].running):
@@ -212,11 +253,9 @@ def create_app(config):
                 raise HTTPException(409, "Conversation busy") from exc
         return {}
 
-    @app.post("/api/chats/{cid}/upload")
-    async def upload(cid: str, request: Request, name: str, metadata: str = "{}"):
-        from science.formats import file_info
-        with connect(root) as db:
-            chat = conversation(db, cid)
+    @api.post("/api/chats/{cid}/upload")
+    async def upload(chat: Chat, request: Request, name: str, metadata: str = "{}"):
+        cid = chat["id"]
         folder = conversations.conversation_dir(root, chat)
         meta = json.loads(metadata)
         filename = Path(name).name
@@ -231,33 +270,24 @@ def create_app(config):
             path = folder / "uploads" / group / relative
         else:
             path = folder / "uploads" / new_id() / filename
-        props = {k: v for k, v in meta.items()
-                 if k in ("kind","library","layout","lane","chunk","role","compression","taxon_id","upload_order")}
-        roles = {"fasta":"genome", "go_ontology":"ontology", "go_annotation":"go_annotations",
-                 "gene_annotation":"gene_annotation", "go_gene_mapping":"gene_info", "chain":"liftover_chain"}
-        if meta.get("kind") in roles:
-            props["role"] = roles[meta["kind"]]
         path.parent.mkdir(parents=True, exist_ok=True)
         stream = path.open("xb")
         try:
             with stream:
                 async for chunk in request.stream():
                     stream.write(chunk)
-            _, kind, fmt = file_info(path)
             with connect(root) as db:
-                obj = objects.create_object(db, cid, path.name[:-len(fmt)-1] if fmt else path.name,
-                                            type=kind, format=fmt, path=path.relative_to(folder), properties=props)
+                return views.register_input(db, cid, path, path.relative_to(folder), meta)
         except BaseException:
             path.unlink(missing_ok=True)
             if "group" not in meta:
                 path.parent.rmdir()
             raise
-        return dict(id=obj["id"], task_id=None, name=path.name, type=kind, format=fmt, registration=props, file=True)
 
-    @app.post("/api/chats/{cid}/fastq")
-    def fastq(cid: str, body: dict):
+    @api.post("/api/chats/{cid}/fastq")
+    def fastq(chat: Chat, body: dict):
+        cid = chat["id"]
         with connect(root) as db:
-            conversation(db, cid)
             files = objects.load_objects(db, cid, body["ids"])
             groups = {}
             library = layout = None
@@ -282,10 +312,10 @@ def create_app(config):
             )
             return dict(id=group["id"], name=group["name"], members=body["ids"])
 
-    @app.post("/api/chats/{cid}/folder")
-    def folder_input(cid: str, body: dict):
+    @api.post("/api/chats/{cid}/folder")
+    def folder_input(chat: Chat, body: dict):
+        cid = chat["id"]
         with connect(root) as db:
-            conversation(db, cid)
             member = objects.load_objects(db, cid, body["member"]).get(body["member"])
             parts = Path(member["path"]).parts if member and member["path"] else ()
             if len(parts) < 4 or parts[0] != "uploads":
@@ -294,9 +324,9 @@ def create_app(config):
                                            path=Path(*parts[:3]))
             return dict(id=record["id"],task_id=None,name=parts[2],format="directory",type="path",file=False)
 
-    @app.get("/api/chats/{cid}/objects/{oid}")
-    def file(cid: str, oid: str, preview: bool = False, offset: int = 0):
-        obj, path = get_file(cid, oid)
+    @api.get("/api/chats/{cid}/objects/{oid}")
+    def file(chat: Chat, oid: str, preview: bool = False, offset: int = 0):
+        obj, path = get_file(chat, oid)
         if path is None:
             return JSONResponse(obj["content"], headers={} if preview else {
                 "Content-Disposition": 'attachment; filename="value.json"'})
@@ -313,10 +343,10 @@ def create_app(config):
         return FileResponse(path, filename=views.filename(obj), headers=headers,
                             content_disposition_type="inline" if inline else "attachment")
 
-    @app.get("/api/chats/{cid}/objects/{oid}/sequence")
-    def sequence(cid: str, oid: str, dna: str | None = None, target: str | None = None):
+    @api.get("/api/chats/{cid}/objects/{oid}/sequence")
+    def sequence(chat: Chat, oid: str, dna: str | None = None, target: str | None = None):
         import polars as pl
-        obj, path = get_file(cid, oid)
+        obj, path = get_file(chat, oid)
         if not path or not {"sequence_id","target"}.issubset(obj["properties"].get("columns", [])):
             raise HTTPException(404)
         table = (pl.scan_parquet(path) if obj["format"] == "parquet" else
@@ -329,9 +359,12 @@ def create_app(config):
             table = table.filter(pl.col("target") == target)
         return table.collect().to_dicts()
 
-    @app.post("/api/chats/{cid}/objects/{oid}/share")
-    def share(cid: str, oid: str, body: dict):
-        obj, path = get_file(cid, oid)
+    @api.post("/api/chats/{cid}/objects/{oid}/share")
+    def share(chat: Chat, oid: str, body: dict):
+        cid = chat["id"]
+        if not local:
+            raise HTTPException(403)
+        obj, path = get_file(chat, oid)
         if not path:
             raise HTTPException(400)
         with connect(root) as db:
@@ -348,7 +381,10 @@ def create_app(config):
                             summary=body["summary"], properties=obj["properties"], source={},
                             object_id=oid, path=str(target.relative_to(root / "resources")))
             try:
-                os.link(path, target)
+                if Path(obj["path"]).is_absolute():
+                    shutil.copyfile(path, target)
+                else:
+                    os.link(path, target)
                 catalog.insert_resources(db, [resource])
                 objects.update_object(db, cid, oid, shared=True)
                 db.commit()
@@ -358,14 +394,16 @@ def create_app(config):
                 raise
             return resource
 
-    @app.post("/api/chats/{cid}/run", status_code=202)
-    async def submit(cid: str, body: dict):
+    @api.post("/api/chats/{cid}/run", status_code=202)
+    async def submit(chat: Chat, body: dict):
+        cid = chat["id"]
         previous = jobs.get(cid)
         if previous and previous.id == body["request_id"]:
             return {"id": previous.id}
         if previous and previous.running:
             raise HTTPException(409, "Conversation busy")
         model = {}
+        api_key = None
         if "tool_id" not in body and "native" not in body:
             choice = next((m for m in models if m["profile_id"] == body.get("profile_id")), None)
             if not choice:
@@ -377,33 +415,39 @@ def create_app(config):
             if effort:
                 model["reasoning"] = dict(effort=effort)
             provider = choice["provider_id"]
-            if provider != "openai":
+            if provider == "openai":
+                api_key = config.get("openai_api_key") or None
+            else:
                 endpoint = config.get("web_providers", {}).get(provider)
                 if not endpoint:
                     raise HTTPException(400, "Configure web_providers." + provider)
-                model["_provider"] = dict(base_url=endpoint["base_url"], key_env=endpoint["key_env"])
-        with connect(root) as db:
-            chat = conversation(db, cid)
-            if not chat["title"] and body.get("content"):
-                conversations.rename_conversation(db, uid, cid, body["content"].splitlines()[0][:90])
-        jobs[cid] = Job(root, chat, body, model)
+                api_key = endpoint.get("api_key") or os.environ.get(endpoint.get("key_env") or "")
+                if not api_key:
+                    raise HTTPException(400, "Missing API key for " + provider)
+                model["_provider"] = endpoint["base_url"]
+        if not chat["title"] and body.get("content"):
+            with connect(root) as db:
+                conversations.rename_conversation(db, chat["user_id"], cid, body["content"].splitlines()[0][:90])
+        jobs[cid] = Job(root, chat, body, model, api_key=api_key)
         return {"id": body["request_id"]}
 
-    @app.get("/api/chats/{cid}/status")
-    def status(cid: str, operation: str = "", cursor: int = 0):
+    @api.get("/api/chats/{cid}/status")
+    def status(chat: Chat, operation: str = "", cursor: int = 0):
+        cid = chat["id"]
         with connect(root) as db:
-            return views.running(db, conversation(db, cid), jobs.get(cid), root, cursor, operation)
+            return views.running(db, chat, jobs.get(cid), root, cursor, operation)
 
-    @app.post("/api/chats/{cid}/cancel")
-    def cancel(cid: str, body: dict):
+    @api.post("/api/chats/{cid}/cancel")
+    def cancel(chat: Chat, body: dict):
+        cid = chat["id"]
         job = jobs.get(cid)
         if job and job.id == body.get("id"):
             job.cancel()
         return {}
 
-    def training_dir(cid, op_id):
+    def training_dir(chat, op_id):
+        cid = chat["id"]
         with connect(root) as db:
-            chat = conversation(db, cid)
             row = db.execute("""SELECT json_extract(o.parameters,'$.out_dir') FROM operations o
                               JOIN tasks t ON t.id=o.task_id WHERE o.id=? AND t.conversation_id=?""",
                              (op_id, cid)).fetchone()
@@ -412,24 +456,24 @@ def create_app(config):
             raise HTTPException(404)
         return (folder / row[0]).resolve()
 
-    @app.get("/api/chats/{cid}/training/{op_id}")
-    def training(cid: str, op_id: str):
+    @api.get("/api/chats/{cid}/training/{op_id}")
+    def training(chat: Chat, op_id: str):
         from science.models.history import read_training
-        return read_training(training_dir(cid, op_id))
+        return read_training(training_dir(chat, op_id))
 
-    @app.get("/api/chats/{cid}/training/{op_id}/{name}")
-    def checkpoint(cid: str, op_id: str, name: str):
+    @api.get("/api/chats/{cid}/training/{op_id}/{name}")
+    def checkpoint(chat: Chat, op_id: str, name: str):
         from .downloads import checkpoints
-        directory = training_dir(cid, op_id)
+        directory = training_dir(chat, op_id)
         if not any(name in group["files"] for group in checkpoints(directory)):
             raise HTTPException(404)
         return FileResponse(directory / "completed" / name, filename=name)
 
-    @app.post("/api/chats/{cid}/finish")
-    def finish(cid: str, body: dict):
+    @api.post("/api/chats/{cid}/finish")
+    def finish(chat: Chat, body: dict):
+        cid = chat["id"]
         from science.models.history import request_finish
         with connect(root) as db:
-            chat = conversation(db, cid)
             op = db.execute("""SELECT json_extract(o.parameters,'$.out_dir') FROM operations o
                               JOIN tasks t ON t.id=o.task_id WHERE o.id=? AND o.status='running'
                               AND t.conversation_id=?""", (body["operation"], cid)).fetchone()
@@ -442,10 +486,10 @@ def create_app(config):
             request_finish(path)
         return {}
 
-    @app.post("/api/chats/{cid}/withdraw")
-    def withdraw(cid: str, body: dict):
+    @api.post("/api/chats/{cid}/withdraw")
+    def withdraw(chat: Chat, body: dict):
+        cid = chat["id"]
         with connect(root) as db:
-            conversation(db, cid)
             tid = body["task_id"]
             task = tasks.get_task(db, cid, tid)
             if not task or task["status"] != "pending" or (cid in jobs and jobs[cid].running):
@@ -460,4 +504,8 @@ def create_app(config):
                                (SELECT 1 FROM task_messages WHERE message_id=messages.id)""", [(m,) for m in messages])
         return {}
 
+    if local:
+        from .local_files import mount
+        mount(api, root, Chat, get_file)
+    app.include_router(api)
     return app

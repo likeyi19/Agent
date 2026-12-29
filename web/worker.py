@@ -45,7 +45,7 @@ def native(root, chat, body):
     execute_task(root, chat, task["id"], [op], tools, inputs, resources, {})
 
 
-def run(root, chat, body, model, channel):
+def run(root, chat, body, model, channel, api_key=None):
     os.setsid()
 
     def interrupt(*_):
@@ -63,10 +63,8 @@ def run(root, chat, body, model, channel):
             from agent import handle_message
 
             provider = model.pop("_provider", None)
-            options = dict(base_url="https://api.openai.com/v1")
-            if provider:
-                options = dict(base_url=provider["base_url"], api_key=os.environ[provider["key_env"]])
-            with OpenAI(**options, max_retries=0) as connection:
+            base_url = provider or "https://api.openai.com/v1"
+            with OpenAI(base_url=base_url, api_key=api_key, max_retries=0) as connection:
                 if provider:
                     from llm.providers import ChatProvider
                     client = ChatProvider(connection)

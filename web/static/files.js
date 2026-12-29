@@ -27,11 +27,13 @@ function report(error, target = document.body.dataset.mode === "native" ? "nativ
 
 window.addEventListener("unhandledrejection", event => report(event.reason));
 async function api(path, body) {
-  const response = await fetch(path, body === undefined ? {} : {
-    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+  const headers = state.user ? {"X-Agent-User":state.user.id} : {};
+  const response = await fetch(path, body === undefined ? {headers} : {
+    method: "POST", headers: {...headers,"Content-Type": "application/json"}, body: JSON.stringify(body)
   });
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
+    if (response.status===401 && state.user && error.detail!=="credentials") location.reload();
     throw new Error(error.detail || response.statusText);
   }
   return response.json();
@@ -42,6 +44,7 @@ function upload(chat, file, metadata = {}, progress) {
     const request = new XMLHttpRequest();
     const query = new URLSearchParams({name:file.name, metadata:JSON.stringify(metadata)});
     request.open("POST", pathFor(chat) + "/upload?" + query);
+    request.setRequestHeader("X-Agent-User",state.user.id);
     request.responseType = "json";
     request.upload.onprogress = e => {
       if (progress && e.lengthComputable) progress.value = e.loaded / e.total;
@@ -271,7 +274,7 @@ function pickFiles(chat, files, onPick) {
       confirm.disabled = !chosen.length;
     };
     row.append(box, local(node("span"), locale => fileName(chat, obj, locale)));
-    if (!obj.file) return row;
+    if (!obj.file || state.deployment==="online") return row;
     const outer = node("div","web-file-row");
     const share = node("details");
     const heading = label(node("summary"),obj.shared ? "resource.registered" : obj.shared===false ? "resource.reconsider":"resource.share");

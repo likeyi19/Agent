@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     id              TEXT PRIMARY KEY NOT NULL,
     user_id         TEXT NOT NULL REFERENCES users(id),
     title           TEXT NOT NULL,
+    workspace       TEXT NOT NULL DEFAULT 'research',
     created_at      TEXT NOT NULL
 );
 
@@ -154,3 +155,11 @@ CREATE INDEX IF NOT EXISTS idx_objects_conversation_task
 
 CREATE INDEX IF NOT EXISTS idx_task_messages_message
     ON task_messages(message_id);
+
+-- 登录会话与科研对话相互独立，服务端仅保留随机令牌的摘要。
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash BLOB PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);

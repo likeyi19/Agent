@@ -409,7 +409,7 @@ function bindSaveInputs(fields) {
 }
 
 function nativeRefreshSource({source, upload, browse}) {
-  const resources = [...state.native.objects.filter(o=>o.file), ...state.resources];
+  const resources = [...state.native.objects.filter(o=>o.file || o.format==="directory"), ...state.resources];
   source.hidden = browse.hidden || upload.multiple || !resources.length;
   if (source.hidden) return;
   const value = source.value;

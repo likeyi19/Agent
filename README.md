@@ -8,6 +8,13 @@ Agent 是面向单细胞表观基因组研究的科研助手。目标是让研�
 - **Native Functions** 由用户直接选择函数、输入与参数，无需模型凭据。Python 函数与 AI 共用签名解析、参数绑定和常用科研格式读写。隔离进程继续负责原生包调用，所有入口共用任务、操作和成果登记。
 - 两个工作区各自维护对话。可以查看执行步骤、训练进度、结果与原文件，也可以继续使用已保存的成果。Python 调用仍可直接提交执行计划。
 
+## 部署方式
+
+同一套 Web 和科研执行器支持两种部署。在私有 `config.json` 中设置 `mode`，更改后重启服务。
+
+- `local`（默认）供一人自部署，直接使用自己的 API 和运行主机上的文件。支持文件上传、下载和另存为。
+- `online` 提供注册登录、按账号管理的对话和平台配置的模型。研究者通过网页上传和下载。当前适合可信团队内测，科研执行器仍使用服务进程权限，请勿直接开放到公网。
+
 ## 启动
 
 已有环境和数据库时，在仓库根目录执行以下命令。
@@ -17,7 +24,7 @@ conda activate agent
 python -m web
 ```
 
-默认地址为 [http://127.0.0.1:8000](http://127.0.0.1:8000)。远程使用 SSH 转发，见 [Web 使用说明](web/README.md)。Native Functions 无需模型凭据，AI Research 默认使用服务器环境变量 `OPENAI_API_KEY`。
+默认地址为 [http://127.0.0.1:8000](http://127.0.0.1:8000)。远程使用 SSH 转发，见 [Web 使用说明](web/README.md)。Native Functions 无需模型凭据，AI Research 优先使用服务器本地 `config.json` 的 `openai_api_key`，留空时使用 `OPENAI_API_KEY`。请勿提交或分享含密钥的配置文件。
 
 ## 首次部署
 
@@ -25,10 +32,9 @@ python -m web
 
 ```bash
 python -m pip install -e .
-cp -n config.example.json config.json
-# 需要自定义数据目录时，先编辑 config.json
-python -m scripts.initialize
-python -m web
+# 首次初始化会生成配置。已有配置保持不变。
+agent init
+agent web
 ```
 
 - [示例配置](config.example.json) 默认将数据放在仓库同级的 `agent-data/`。相对路径以配置文件所在目录为基准。初始化和启动均支持 `--config /path/to/config.json`。

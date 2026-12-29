@@ -13,7 +13,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default=DEFAULT_CONFIG, help="配置文件路径")
     args = parser.parse_args()
-    root = load_config(args.config)["data_root"]
+    initialize_catalog(args.config)
+
+
+def initialize_catalog(path):
+    root = load_config(path)["data_root"]
     tools = registered()
     folder = root / "resources"
     manifest = folder / "resources.json"

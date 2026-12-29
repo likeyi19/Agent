@@ -1,11 +1,11 @@
 "use strict";
 
 function stored(key, fallback) {
-  try {return JSON.parse(sessionStorage.getItem("agent.web."+key)) ?? fallback;}
+  try {return JSON.parse(sessionStorage.getItem("agent.web."+state.user.id+"."+key)) ?? fallback;}
   catch {return fallback;}
 }
 function keep(key,value) {
-  try {sessionStorage.setItem("agent.web."+key,JSON.stringify(value));} catch {}
+  try {sessionStorage.setItem("agent.web."+state.user.id+"."+key,JSON.stringify(value));} catch {}
 }
 function saveConveniences() {
   if (!state.chat || state.opening) return;
@@ -18,6 +18,9 @@ function saveConveniences() {
 
 function controls() {
   const busy = state.opening || state.posting || state.chat?.running;
+  element("recent-toggle").disabled = !!(state.opening || state.posting || state.nativePosting || state.uploading);
+  element("local-files").disabled = document.body.dataset.mode==="native"
+    ? !state.native || state.native.running || state.nativePosting : !state.chat || busy || state.uploading;
   element("utterance").disabled = !state.chat || state.opening;
   element("new-session").disabled = state.opening || state.posting || state.uploading;
   for (const id of ["attach-chat-files","choose-uploads"]) element(id).disabled = !state.chat || busy || state.uploading;
@@ -107,6 +110,11 @@ element("open-history").onclick = () => {
   openConversationDialog(element("turn-history-dialog"));
 };
 
+function refreshNativeSources() {
+  for (const field of nativeView.fields) field.files.forEach(nativeRefreshSource);
+  for (const select of document.querySelectorAll("#native-form select[data-objects]")) select.refresh();
+}
+
 async function openSession(id,native=false,finished=false) {
   if (!native) {
     if (state.opening || state.posting || (!finished && state.uploading)) return;
@@ -121,12 +129,11 @@ async function openSession(id,native=false,finished=false) {
     if (native) {
       if (state.native?.id === chat.id) Object.assign(state.native,chat);
       else state.native = chat;
-      state.call = finished ? null : stored("call",null);
+      state.call = finished ? null : stored("call."+chat.id,null);
       renderNativeResults();
       report(chat.error,"native-error");
       activity(state.native,true);
-      for (const field of nativeView.fields) field.files.forEach(nativeRefreshSource);
-      for (const select of document.querySelectorAll("#native-form select[data-objects]")) select.refresh();
+      refreshNativeSources();
     } else {
       state.chat = chat;
       element("retry-turn").hidden = true;
@@ -141,7 +148,6 @@ async function openSession(id,native=false,finished=false) {
       element("context-full").textContent = chat.title || "";
       element("context-short").textContent = chat.id.slice(0,8);
       element("session-context").title = chat.id;
-      rememberSession(chat,true);
       renderAttachments();
       renderHistory();
       const previous = chat.results.find(t=>t.id===prefs.result);
@@ -173,17 +179,14 @@ async function openSession(id,native=false,finished=false) {
 }
 
 async function createSession(native=false) {
-  const chat = await api("/api/chats",{title:native?"Native Functions":""});
+  const chat = await api("/api/chats",{workspace:native?"native":"research",title:native?"Native Functions":""});
+  state.history.unshift(chat);
   if (native) {
     packageMenu.value = ""; packageMenu.dispatchEvent(new Event("change")); nativePane("config");
   }
   await openSession(chat.id,native);
 }
 element("native-new").onclick = () => createSession(true);
-element("reopen-form").onsubmit = event => {
-  event.preventDefault(); dismissRecent(true); openSession(element("session-input").value.trim());
-};
-
 async function submitJob(chat,body,native) {
   const flag = native?"nativePosting":"posting";
   if (state[flag] || chat.running) return;
@@ -241,7 +244,7 @@ element("turn-form").onsubmit = e => {e.preventDefault();sendMessage();};
 
 async function mode(name) {
   const native = name === "native";
-  dismissRecent(false); closeModelMenu(false);
+  closeModelMenu(false);
   document.body.dataset.mode = name;
   element("mode-native").setAttribute("aria-pressed",String(native));
   element("mode-research").setAttribute("aria-pressed",String(!native));
@@ -249,27 +252,39 @@ async function mode(name) {
   keep("mode",name);
   fadeIn(element(native?"native-workspace":"research-layout"),175);
   if (native && !state.native) {await restore(true); populateNative();}
+  controls();
 }
 element("mode-research").onclick = () => mode("research");
 element("mode-native").onclick = () => mode("native");
 
 async function restore(native) {
+  const key = native?"native":"research";
+  const rows = state.history.filter(c=>c.workspace === key);
   const previous = stored(native?"native":"conversation","");
-  if (previous) {
-    try {return await openSession(previous,native);}
-    catch (error) {if (error.message !== "Conversation not found") throw error;}
-  }
-  return createSession(native);
+  const current = rows.find(c=>c.id === previous) || rows[0];
+  return current ? openSession(current.id,native) : createSession(native);
 }
 async function initialize() {
   const compact = matchMedia("(max-width: 900px)");
   placePaneControls(compact.matches);
   compact.addEventListener("change",event=>placePaneControls(event.matches));
   refreshLocalePreference();
+  const {mode: deployment, user} = await api("/api/session");
+  state.deployment = deployment;
+  state.user = user;
+  if (!user) return accountDialog("login");
+  element("account").hidden = deployment !== "online";
+  element("local-files").hidden = deployment !== "local";
+  element("recent-toggle").hidden = false;
   Object.assign(state,await api("/api/config"));
+  state.history = await api("/api/chats");
   state.reasoningEfforts = new Map(Object.entries(stored("efforts",{})));
   renderModelChoices(stored("model",null));
   await restore(false);
   await mode(stored("mode","research"));
+  document.body.classList.remove("starting");
 }
-initialize();
+initialize().catch(error=>{
+  document.body.classList.remove("starting");
+  report(error);
+});

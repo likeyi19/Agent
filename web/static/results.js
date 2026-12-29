@@ -155,6 +155,8 @@ function resultContent(chat,task,figures,inventory,methods) {
   function add(parent, obj) {
     const li = node("li");
     li.append(download(chat,obj));
+    if (state.deployment==="local" && obj.format!=="directory")
+      li.append(action("access.saveAs",()=>localDialog(chat,obj),"ghost small"));
     if (!display.includes(obj) && (!obj.file || obj.type==="figure" || ["csv","tsv","parquet","json"].includes(obj.format))) {
       const detail = fold("web.inspect");
       detail.ontoggle = () => {
@@ -244,7 +246,7 @@ function renderNativeResults() {
   if (!task) return;
   history.value = task.id;
   state.call = task.id;
-  keep("call",task.id);
+  keep("call."+state.native.id,task.id);
   const figures = node("div"), files = node("ul","compact-list"), methods = node("ol","compact-list");
   const details = fold("native.callDetails");
   details.append(methods);

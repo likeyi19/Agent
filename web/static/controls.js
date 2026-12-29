@@ -11,7 +11,6 @@ const element = (id) => document.getElementById(id);
 const inlineActivity = element("inline-activity");
 
 const state = {language: navigator.language, models: [], reasoningEfforts: new Map()};
-const RECENT_SESSIONS_KEY = "agent.web.recent-conversations";
 const nativeLanguage = () => state.language;
 function refreshLocalePreference() {
   localizeChrome(state.language, true);
@@ -19,65 +18,6 @@ function refreshLocalePreference() {
     option.setAttribute('aria-checked', String(option.value === (manualLocale || '')));
   }
 }
-function recentSessions() {
-  try {
-    const rows = JSON.parse(localStorage.getItem(RECENT_SESSIONS_KEY) || "[]");
-    return Array.isArray(rows) ? rows.filter((r) => r && typeof r.id === "string"
-      && r.id.length > 0 && typeof r.label === "string") : [];
-  } catch (_) { return []; }
-}
-
-function writeRecentSessions(rows) {
-  try { localStorage.setItem(RECENT_SESSIONS_KEY, JSON.stringify(rows)); } catch (_) {}
-}
-
-function rememberSession(view, add) {
-  const rows = recentSessions();
-  const previous = rows.find((r) => r.id === view.id);
-  if (!view.title && previous) {
-    writeRecentSessions(rows.filter((r) => r.id !== view.id));
-  } else if (view.title && (previous || add)) {
-    const row = {id: view.id, label: view.title};
-    if (add) writeRecentSessions([row, ...rows.filter((r) => r.id !== row.id)]);
-    else if (previous.label !== row.label) writeRecentSessions(rows.map((r) => r === previous ? row : r));
-  }
-  renderRecentSessions();
-}
-
-function renderRecentSessions() {
-  const rows = recentSessions();
-  const list = element("recent-sessions");
-  const current = state.chat?.id;
-  const key = JSON.stringify([rows, current]);
-  if (list.renderKey !== key) {
-    const focused = list.contains(document.activeElement) ? document.activeElement.value : null;
-    const entry = rows.find(row => row.id === current) || rows[0];
-    list.replaceChildren(...rows.map(row => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.value = row.id;
-      button.tabIndex = row === entry ? 0 : -1;
-      button.setAttribute("role", "menuitemradio");
-      button.setAttribute("aria-checked", String(row.id === current));
-      button.disabled = false;
-      button.title = row.label;
-      const details = document.createElement("span"); details.className = "recent-details";
-      const title = document.createElement("span"); title.className = "recent-title";
-      title.textContent = row.label; title.lang = "";
-      const identity = document.createElement("code"); identity.textContent = row.id.slice(0, 8);
-      identity.title = row.id;
-      details.append(title, identity);
-      button.append(details);
-      return button;
-    }));
-    if (focused) Array.from(list.children).find(button => button.value === focused)?.focus({preventScroll: true});
-    list.renderKey = key;
-  }
-  list.hidden = !rows.length;
-  element("recent-empty").hidden = !!rows.length;
-  element("clear-recent-sessions").disabled = !rows.length;
-}
-
 function assistantText(text, language) {
   const body = document.createElement("div");
   body.className = "message-text";
@@ -819,7 +759,6 @@ function closeModelMenu(restoreFocus) {
 }
 
 function openModelMenu(key) {
-  dismissRecent(false);
   closeLanguageMenu(false);
   modelMenu.hidden = false;
   modelChoice.setAttribute("aria-expanded", "true");
@@ -930,7 +869,6 @@ function installSelectionMenus() {
 
   function open(control, key) {
     close();
-    dismissRecent(false);
     closeLanguageMenu(false);
     closeModelMenu(false);
     const {select, trigger} = control;
@@ -1132,7 +1070,6 @@ function closeLanguageMenu(restoreFocus) {
   if (restoreFocus) languageToggle.focus({preventScroll: true});
 }
 function openLanguageMenu() {
-  dismissRecent(false);
   closeModelMenu(false);
   languageMenu.hidden = false;
   languageToggle.setAttribute("aria-expanded", "true");
@@ -1179,71 +1116,11 @@ document.addEventListener("click", event => {
   }
 });
 
-const recentMenu = element("recent-menu");
-const recentContent = recentMenu.querySelector(".recent-content");
-const recentToggle = element("recent-toggle");
-const recentList = element("recent-sessions");
-recentMenu.addEventListener("toggle", () => {
-  recentContent.inert = !recentMenu.open;
-  if (recentMenu.open) {
-    closeModelMenu(false);
-    closeLanguageMenu(false);
-    positionToolbarPopover(recentContent);
-  } else element("recent-by-id").open = false;
-});
-function dismissRecent(returnFocus) {
-  if (!recentMenu.open) return;
-  recentMenu.open = false;
-  recentContent.inert = true;
-  if (returnFocus) recentToggle.focus({ preventScroll: true });
-}
-recentToggle.addEventListener("keydown", event => {
-  if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
-  event.preventDefault();
-  recentMenu.open = true;
-  recentContent.inert = false;
-  const rows = recentList.querySelectorAll("button:enabled");
-  (event.key === "ArrowDown" ? rows[0] : rows[rows.length - 1])?.focus();
-});
-recentList.addEventListener("keydown", event => navigateToolbarMenu(event, dismissRecent));
-recentList.addEventListener("focusin", event => {
-  for (const button of recentList.children) button.tabIndex = button === event.target ? 0 : -1;
-});
-window.addEventListener("resize", () => {
-  if (recentMenu.open) positionToolbarPopover(recentContent);
-});
 document.addEventListener("pointerdown", event => {
   if (!languageToggle.parentElement.contains(event.target) && !languageMenu.hidden) closeLanguageMenu(false);
-  if (!recentMenu.contains(event.target)) dismissRecent(false);
 });
-recentMenu.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && recentMenu.open) {
-    event.preventDefault();
-    dismissRecent(true);
-  }
-});
-document.addEventListener("click", (event) => {
-  if (!recentMenu.contains(event.target)) dismissRecent(document.activeElement === document.body || recentMenu.contains(document.activeElement));
-});
-recentMenu.addEventListener("focusout", (event) => {
-  if (event.relatedTarget && !recentMenu.contains(event.relatedTarget)) dismissRecent(false);
-});
-
 element("new-session").addEventListener("click", () => createSession());
-recentList.addEventListener("click", event => {
-  const option = event.target.closest('[role="menuitemradio"]');
-  if (option && !option.disabled) {
-    dismissRecent(true);
-    if (option.value !== state.chat?.id) openSession(option.value);
-  }
-});
-element("clear-recent-sessions").addEventListener("click", () => {
-  dismissRecent(true);
-  writeRecentSessions([]);
-  renderRecentSessions();
-});
 window.addEventListener("storage", (event) => {
-  if (event.key === RECENT_SESSIONS_KEY || event.key === null) renderRecentSessions();
   if (event.key === UI_LOCALE_KEY || event.key === null) {
     const saved = readLocalePreference();
     if (saved !== manualLocale) {

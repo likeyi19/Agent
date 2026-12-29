@@ -8,7 +8,11 @@ version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = ["fastapi", "uvicorn"]
 
+[project.scripts]
+agent = "scripts.cli:main"
+
 [project.optional-dependencies]
+online = ["argon2-cffi>=23.1"]
 science = [
     "openai", "pydantic>=2,<3", "typing-extensions",
     "numpy==2.4.6", "pandas==2.3.3", "scipy==1.17.1",

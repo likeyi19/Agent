@@ -218,3 +218,22 @@ def record(db, cid, tid):
     inputs = [o for o in objects.list_objects(db, cid) if o["id"] in ids]
     resources = list(catalog.load_resources(db, ids).values())
     return dict(task=task, operations=plan, inputs=inputs, resources=resources, outputs=outputs)
+
+
+def register_input(db, cid, path, stored_path, meta):
+    """Uploads and local references use identical format and registration metadata."""
+    from science.formats import file_info
+    props = {k: v for k, v in meta.items()
+             if k in ("kind","library","layout","lane","chunk","role","compression","taxon_id","upload_order")}
+    roles = {"fasta":"genome", "go_ontology":"ontology", "go_annotation":"go_annotations",
+             "gene_annotation":"gene_annotation", "go_gene_mapping":"gene_info", "chain":"liftover_chain"}
+    if meta.get("kind") in roles:
+        props["role"] = roles[meta["kind"]]
+    if path.is_dir():
+        kind, fmt = "path", "directory"
+    else:
+        _, kind, fmt = file_info(path)
+    name = path.name[:-len(fmt)-1] if fmt and fmt != "directory" else path.name
+    obj = objects.create_object(db, cid, name, type=kind, format=fmt, path=stored_path, properties=props)
+    return dict(id=obj["id"], task_id=None, name=path.name, type=kind, format=fmt,
+                registration=props, file=fmt != "directory")

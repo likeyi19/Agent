@@ -6,7 +6,15 @@
 python -m web --config /path/to/config.json --port 8000
 ```
 
-默认配置为仓库根目录的 `config.json`。首次部署先按[安装指南](../docs/installation.md)运行 `python -m scripts.initialize`，指定其他配置时两条命令使用同一个 `--config`。Web 会创建缺少的表和工作目录，不导入清单。配置中的 `web_user` 默认为 `local`。首次打开会创建或复用本地用户，对话、上传和结果均写入该数据目录。隔离验收请使用独立的 `data_root`。
+默认配置为仓库根目录的 `config.json`。首次部署先按[安装指南](../docs/installation.md)运行 `python -m scripts.initialize`，指定其他配置时两条命令使用同一个 `--config`。Web 会创建缺少的表和工作目录，不导入清单。隔离验收请使用独立的 `data_root`。
+
+## 选择部署方式
+
+部署者在私有配置中选择 `"mode": "local"` 或 `"mode": "online"`。两种方式共用 Web、SQLite、任务、工具、模型配置和科研产物。用户名和密码不需要写进配置。
+
+- **Local** 为默认值。旧配置中如有 `web_user`，继续使用该本地身份，默认名为 `local`。打开网页直接进入工作区。点击“本地文件”选择运行 Agent 的主机上的文件或目录，也可以输入绝对路径或以 `~/` 开头的路径。通过 SSH 访问 Lab 时这里浏览的是 Lab。AI Research 会附加该对象，Native Functions 可在已有输入里选择。Agent 登记原路径，移动或修改源文件会影响后续使用。上传和下载仍可用。结果列表的“另存为”可以写到已有目录或新文件路径，保留已有同名文件。直接选择目录时请确认其中的内容均可供分析使用。
+- **Online** 需要 `python -m pip install 'argon2-cffi>=23.1'`。注册时填写用户名、至少 8 位的密码及可选邮箱。密码以 Argon2id 哈希保存。登录有效期 14 天。账号菜单支持修改用户名、邮箱和密码，修改密码会撤销其他登录。退出当前登录后，正在运行的任务继续执行。平台凭据由部署者配置，网页没有用户 API Key 或本地路径入口。用户文件经上传与下载传输，关闭个人对象分享入口。
+- 服务以用户 UUID 确定会话和文件归属。切换部署模式不会将旧 Local 对话分配给首个注册账号。切回原配置可重新访问。首次启动会补充登录表和工作区字段，旧版标题恰为 `Native Functions` 的对话归入原生函数工作区，其他归入 AI Research。复用现有数据库无需重新登记清单。
 
 在服务器本机打开 [http://127.0.0.1:8000](http://127.0.0.1:8000)。远程使用时在自己的电脑上执行以下命令，将 `Lab` 换成目标主机的 SSH 别名。
 
@@ -14,9 +22,9 @@ python -m web --config /path/to/config.json --port 8000
 ssh -N -L 18000:127.0.0.1:8000 Lab
 ```
 
-保持隧道连接，在本机浏览器打开 [http://127.0.0.1:18000](http://127.0.0.1:18000)。启动和上传无需模型凭据，AI Research 默认使用服务端环境变量 `OPENAI_API_KEY`。
+保持隧道连接，在本机浏览器打开 [http://127.0.0.1:18000](http://127.0.0.1:18000)。启动和上传无需模型凭据，AI Research 优先读取服务端 `config.json` 的 `openai_api_key`，留空时使用环境变量 `OPENAI_API_KEY`。
 
-仅供可信单用户在回环地址和 SSH 隧道中使用。AI Research 和新版清单入口使用启动用户的权限。Native 按包调用的入口在 Bubblewrap 内执行。服务没有网络账号认证。勿将服务端口对外开放或接收不可信输入。保持单个 Web 服务进程。关闭前先结束正在运行的任务。
+**部署边界**　服务只监听本机，保留单进程和 SSH 隧道。Local 允许访问启动用户可读写的文件。Online 按账号检查 Web 请求和文件访问，AI Research 和清单函数仍使用启动用户的系统权限。部分原生包入口使用 Linux Bubblewrap。完整的进程、文件系统及资源隔离尚未实现。Online 目前仅供可信团队内测，请勿向不可信用户开放注册或直接暴露公网。停止服务前先结束运行中的任务。
 
 ## 两个工作区
 
@@ -29,7 +37,7 @@ ssh -N -L 18000:127.0.0.1:8000 Lab
 - Native 的 Pandas 方法可以在 self 选择表格、单列或 JSON 数据。Series 和 Index 需要一列或一维数据。复用已保存的 Index 时选择表格输入，系统根据对象记录恢复列名和编号。分组对象仅用于 AI 同批操作，单步菜单不列出需要 GroupBy 的方法。
 - Native 中的 bedtools 区间命令成功后，标准输出保存为 `stdout.txt`。零条记录时仍可下载和复用这个空文件。
 - R 函数可序列化的非空返回对象保存为 `return.rds`。在同一 Native 对话中，后续函数可选择 RDS 输入并直接选取已有对象。若导出失败，请查看返回值区域的提示，类型摘要无法代替对象。
-- SQLite 和工作目录保存任务及成果。当前浏览器保存草稿、偏好、最近对话和查看位置。清空最近对话列表会保留正式记录。
+- 历史记录从服务端读取，可按标题、工作区或 ID 搜索、打开和重命名。浏览器按用户保存草稿和查看位置。删除对话会一并删除其消息、任务、上传和托管结果，外部原件和另存的文件保留。运行中的工作区需等待任务结束或取消后再删除。
 
 ## 上传、选择与结果
 
@@ -52,4 +60,4 @@ ssh -N -L 18000:127.0.0.1:8000 Lab
 ## 运行环境与模型
 
 - Python、R 和命令行包入口在 Bubblewrap 内运行，只读挂载选中输入和依赖。Rscript 优先使用 `AGENT_<包名大写>_RSCRIPT`，其次使用 `<运行环境目录>/<环境名>/env/bin/Rscript`，最后查找 PATH。运行环境目录默认为 `data_root/runtimes`，可用 `AGENT_RUNTIME_DIR` 覆盖。使用软链接时，原生 R 入口按实际解释器位置挂载环境。MACS3 可设置 `AGENT_MACS3_EXECUTABLE`。
-- 默认模型读取 `config.json`。可通过 `web_models` 配置 `model`、`label`、`effort`、`efforts`。OpenAI 使用 Responses 的原生工具调用，按需查阅和执行，已有信息足够时可直接回复。其他支持结构化 Chat Completions 的服务可设置 `provider` 并在 `web_providers` 同名项中设置 `base_url` 和 `key_env`。密钥来自服务端环境变量，不自动切换服务商。
+- 默认模型读取 `config.json`。可通过 `web_models` 配置 `model`、`label`、`effort`、`efforts`。OpenAI 使用 Responses 的原生工具调用，按需查阅和执行，已有信息足够时可直接回复。其他支持结构化 Chat Completions 的服务可设置 `provider` 并在 `web_providers` 同名项中设置 `base_url` 和 `api_key`。也可通过 `key_env` 指定环境变量名。各服务商分别使用自己的凭据。

@@ -3,12 +3,12 @@ import json
 import os
 import shutil
 from typing import Annotated
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -83,7 +83,7 @@ def create_app(config):
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         return response
 
-    current = access.configure(app, root, config)
+    current, confirmed_account = access.configure(app, root, config)
     User = Annotated[dict, Depends(current)]
     api = APIRouter(dependencies=[Depends(current)])
     local = config.get("mode", "local") == "local"
@@ -173,22 +173,56 @@ def create_app(config):
         with connect(root) as db:
             return conversations.rename_conversation(db, chat["user_id"], chat["id"], title)
 
-    @api.post("/api/chats/{cid}/delete")
-    def delete(chat: Chat):
+    @contextmanager
+    def idle_chat(chat, *, missing_ok=False):
         from .worker import exclusive
         cid = chat["id"]
         folder = conversations.conversation_dir(root, chat)
         if cid in jobs and jobs[cid].running:
-            raise HTTPException(409, "Conversation busy")
+            raise HTTPException(409, "busy")
         try:
-            with exclusive(folder):
-                with connect(root) as db:
-                    conversations.delete_conversation(db, chat["user_id"], cid)
-                jobs.pop(cid, None)
-                shutil.rmtree(folder)
-        except BlockingIOError:
-            raise HTTPException(409, "Conversation busy")
+            if missing_ok and not folder.exists():
+                yield folder
+            else:
+                with exclusive(folder):
+                    yield folder
+        except BlockingIOError as error:
+            raise HTTPException(409, "busy") from error
+
+    @api.post("/api/chats/{cid}/delete")
+    def delete(chat: Chat):
+        cid = chat["id"]
+        with idle_chat(chat) as folder:
+            with connect(root) as db:
+                conversations.delete_conversation(db, chat["user_id"], cid)
+            jobs.pop(cid, None)
+            shutil.rmtree(folder)
         return {}
+
+    if not local:
+        @api.post("/api/account/delete")
+        async def delete_account(request: Request, response: Response, user=Depends(confirmed_account)):
+            uid = user["id"]
+            folder = root / "workspaces" / uid
+            if not uid or Path(uid).name != uid or uid == ".." or folder.is_symlink():
+                raise HTTPException(409, "cleanup")
+            try:
+                with ExitStack() as locks, connect(root) as db:
+                    access.consume_session(db, request, uid)
+                    chats = conversations.list_conversations(db, uid)
+                    for chat in chats:
+                        locks.enter_context(idle_chat(chat, missing_ok=True))
+                    for chat in chats:
+                        conversations.delete_conversation(db, uid, chat["id"])
+                    db.execute("DELETE FROM users WHERE id=?", (uid,))
+                    if folder.exists():
+                        shutil.rmtree(folder)
+            except OSError as error:
+                raise HTTPException(500, "cleanup") from error
+            for chat in chats:
+                jobs.pop(chat["id"], None)
+            response.delete_cookie(access.COOKIE)
+            return {}
 
     @api.get("/api/chats/{cid}")
     def read(chat: Chat):
@@ -271,24 +305,63 @@ def create_app(config):
             path = folder / "uploads" / group / relative
         else:
             path = folder / "uploads" / new_id() / filename
-        path.parent.mkdir(parents=True, exist_ok=True)
-        stream = path.open("xb")
+        # Concurrent transfers share a lock. Deletion and workers require exclusive access.
+        from .worker import conversation_lock
         try:
-            with stream:
-                async for chunk in request.stream():
-                    stream.write(chunk)
-            with connect(root) as db:
-                return views.register_input(db, cid, path, path.relative_to(folder), meta)
-        except BaseException:
+            with conversation_lock(folder, shared=True):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                stream = path.open("xb")
+                try:
+                    with stream:
+                        async for chunk in request.stream():
+                            stream.write(chunk)
+                    with connect(root) as db:
+                        return views.register_input(db, cid, path, path.relative_to(folder), meta)
+                except BaseException:
+                    path.unlink(missing_ok=True)
+                    if "group" not in meta:
+                        path.parent.rmdir()
+                    raise
+        except BlockingIOError as error:
+            raise HTTPException(409, "busy") from error
+        except FileNotFoundError as error:
+            raise HTTPException(404, "Conversation not found") from error
+
+    @api.post("/api/chats/{cid}/objects/{oid}/delete")
+    async def discard_upload(chat: Chat, oid: str):
+        cid = chat["id"]
+        with idle_chat(chat) as folder, connect(root) as db:
+            db.execute("BEGIN IMMEDIATE")
+            obj = db.execute("SELECT task_id,format,path,shared,properties FROM objects "
+                             "WHERE conversation_id=? AND id=?", (cid, oid)).fetchone()
+            if not obj:
+                raise HTTPException(404, "Object not found")
+            if not views.is_upload(obj):
+                raise HTTPException(409, "inUse")
+            path = folder / obj["path"]
+            if path.resolve() != path:
+                raise HTTPException(409, "inUse")
+            used = db.execute("""
+                SELECT EXISTS(SELECT 1 FROM message_attachments WHERE object_id=:id)
+                    OR EXISTS(SELECT 1 FROM resources WHERE object_id=:id)
+                    OR EXISTS(SELECT 1 FROM operations o JOIN tasks t ON o.task_id=t.id
+                              WHERE t.conversation_id=:cid AND instr(o.parameters,:id))
+                    OR EXISTS(SELECT 1 FROM objects WHERE conversation_id=:cid AND id!=:id
+                              AND (path=:path OR (type='collection' AND instr(properties,:id))))
+                """, dict(id=oid, cid=cid, path=obj["path"])).fetchone()[0]
+            if used or obj["shared"] or json.loads(obj["properties"]).get("collection"):
+                raise HTTPException(409, "inUse")
+            objects.remove_object(db, cid, oid)
             path.unlink(missing_ok=True)
-            if "group" not in meta:
+            if path.parent.is_dir() and not any(path.parent.iterdir()):
                 path.parent.rmdir()
-            raise
+        return {}
 
     @api.post("/api/chats/{cid}/fastq")
     def fastq(chat: Chat, body: dict):
         cid = chat["id"]
         with connect(root) as db:
+            db.execute("BEGIN IMMEDIATE")
             files = objects.load_objects(db, cid, body["ids"])
             groups = {}
             library = layout = None
@@ -398,6 +471,8 @@ def create_app(config):
     @api.post("/api/chats/{cid}/run", status_code=202)
     async def submit(chat: Chat, body: dict):
         cid = chat["id"]
+        if not conversations.conversation_dir(root, chat).is_dir():
+            raise HTTPException(404, "Conversation not found")
         previous = jobs.get(cid)
         if previous and previous.id == body["request_id"]:
             return {"id": previous.id}

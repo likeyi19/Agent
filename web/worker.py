@@ -10,12 +10,17 @@ from storage import catalog, conversations, operations, tasks
 from storage.database import connect
 
 
-@contextmanager
 def exclusive(folder):
+    return conversation_lock(folder)
+
+
+@contextmanager
+def conversation_lock(folder, *, shared=False):
     """After a server restart a surviving worker still owns the conversation."""
     descriptor = os.open(folder, os.O_RDONLY)
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
         yield
     finally:
         os.close(descriptor)

@@ -46,9 +46,19 @@ function upload(chat, file, metadata = {}, progress) {
     request.open("POST", pathFor(chat) + "/upload?" + query);
     request.setRequestHeader("X-Agent-User",state.user.id);
     request.responseType = "json";
-    request.upload.onprogress = e => {
-      if (progress && e.lengthComputable) progress.value = e.loaded / e.total;
-    };
+    if (progress) {
+      const {bar,status} = progress;
+      const waiting = () => {
+        bar.removeAttribute("value");
+        label(status,"attachment.waiting");
+      };
+      request.upload.onprogress = e => {
+        if (!e.lengthComputable) return;
+        if (e.loaded >= e.total) waiting();
+        else bar.value = e.loaded / e.total;
+      };
+      request.upload.onload = waiting;
+    }
     request.onerror = request.onabort = () => reject(new Error(word("attachment.uploadFailed")));
     request.onload = () => {
       if (request.status !== 200) return reject(new Error(request.response?.detail || request.statusText));
@@ -65,16 +75,40 @@ function resultNumber(chat, taskId) {
 function fileName(chat, obj, locale) {
   return (obj.label || obj.name) + (obj.task_id ? " · " + uiMessage(locale, "results.item") + " " + resultNumber(chat, obj.task_id) : "");
 }
+async function deleteUpload(chat, obj) {
+  await api(fileUrl(chat,obj)+"/delete",{});
+  chat.objects = chat.objects.filter(o=>o.id!==obj.id);
+}
+
+async function removeAttachment(index) {
+  const obj = state.attachments[index];
+  if (obj.draft && !state.attachments.some((o,i)=>i!==index && o.id===obj.id)) {
+    state.removing = true;
+    controls();
+    try {
+      await deleteUpload(state.chat,obj);
+    } catch (error) {
+      // Another tab may already have used this upload.
+      if (error.message!=="inUse") {
+        report(error.message==="busy" ? word("access.error.busy") : error);
+        return;
+      }
+    } finally {
+      state.removing = false;
+      controls();
+    }
+  }
+  state.attachments.splice(index,1);
+  renderAttachments();
+}
+
 function renderAttachments() {
   element("chat-attachments").replaceChildren(...state.attachments.map((obj, index) => {
     const row = node("li", "attachment");
     const title = local(node("strong"), locale => fileName(state.chat, obj, locale));
     const wrap = node("span");
     wrap.append(title);
-    row.append(wrap, action("attachment.remove", () => {
-      state.attachments.splice(index, 1);
-      renderAttachments();
-    }, "ghost"));
+    row.append(wrap, action(obj.draft ? "attachment.discard" : "attachment.remove",()=>removeAttachment(index),"ghost"));
     return row;
   }));
   saveConveniences();
@@ -83,8 +117,6 @@ function renderAttachments() {
 
 let queue = [];
 function selectedFiles() {
-  element("clear-upload-index").hidden=!queue.some(q=>q.metadata.kind==="index");
-  element("clear-upload").hidden=!queue.some(q=>q.metadata.kind && q.metadata.kind!=="index");
   element("upload-selection").replaceChildren(...queue.map((item, i) => {
     const row = node("li", "file-actions");
     row.append(node("span", "", [item.file.name,formatBytes(item.file.size),item.metadata.library,item.metadata.role,item.metadata.lane,item.metadata.chunk].filter(Boolean).join(" · ")));
@@ -94,8 +126,6 @@ function selectedFiles() {
   }));
   element("upload-file-button").disabled = !queue.length;
 }
-element("clear-upload-index").onclick=()=>{queue=queue.filter(q=>q.metadata.kind!=="index");selectedFiles();};
-element("clear-upload").onclick=()=>{queue=queue.filter(q=>!q.metadata.kind || q.metadata.kind==="index");selectedFiles();};
 function addFiles(files, metadata = {}) {
   let order=0;
   if (metadata.kind==="fastq") {
@@ -117,25 +147,11 @@ function attachCollection(items) {
   renderAttachments();
 }
 function openUploads() {
-  fastqMembers();
-  const configured=element("input-choice");
-  const objects=new Map(state.chat.objects.map(o=>[o.id,o]));
-  const choices=state.chat.collections.map(group=>({
-    name:[group.name,group.members.length,group.id?.slice(0,8)].filter(Boolean).join(" · "),
-    items:group.members.map(id=>objects.get(id))
-  }));
-  choices.push(...state.resources.map(r=>({name:r.summary,items:[{resource:true,id:r.id,name:r.summary}]})));
-  configured.replaceChildren(label(new Option("",""),"attachment.noStructuredInputs"),
-    ...choices.map((c,i)=>new Option(c.name,String(i))));
-  element("scientific-input-settings").hidden=configured.disabled=!choices.length;
-  configured.onchange=()=>{
-    if (configured.value==="") return;
-    attachCollection(choices[Number(configured.value)].items);
-    configured.value="";
-    if (!queue.length) closeConversationDialog(element("attachment-dialog"));
-  };
+  if (!state.uploading) {
+    fastqMembers();
+    selectedFiles();
+  }
   openConversationDialog(element("attachment-dialog"));
-  selectedFiles();
 }
 element("attach-chat-files").onclick = openUploads;
 element("close-attachments").onclick = () => closeConversationDialog(element("attachment-dialog"));
@@ -145,17 +161,15 @@ const declared = node("input");
 declared.type = "file";
 element("browse-declared-file").onclick = () => declared.click();
 const fileType = element("upload-type");
-const referenceUploadKinds = {
-  genome: ["fasta", "attachment.addAReferenceGenome", "attachment.chooseFasta", "attachment.uploadReusableReferenceFasta"],
-  liftover_chain: ["chain", "attachment.addAReusableLiftoverChain", "attachment.chooseChain", "attachment.uploadReusableLiftoverChain"],
-  gene_annotation: ["gene_annotation", "attachment.addReusableGeneAnnotation", "attachment.chooseGtfOrGff", "attachment.uploadReusableGeneAnnotation"],
-  go_ontology: ["go_ontology", "attachment.addGoOntology", "attachment.chooseOboFile", "attachment.uploadGoOntology"],
-  go_annotation: ["go_annotation", "attachment.addGoAnnotations", "attachment.chooseGene2GoFile", "attachment.uploadGoAnnotations"],
-  go_gene_mapping: ["go_gene_mapping", "attachment.addGeneIdentifierMapping", "attachment.chooseMappingFile", "attachment.uploadGeneIdentifierMapping"],
-  gene_relationship: ["gene_relationship", "attachment.addReusableGeneRelationships", "attachment.chooseRelationshipsTsv", "attachment.uploadReusableGeneRelationships"],
-};
-
-for (const [value,key] of Object.values(referenceUploadKinds)) fileType.append(label(new Option("",value),key));
+for (const [value,key] of [
+  ["fasta", "attachment.addAReferenceGenome"],
+  ["chain", "attachment.addAReusableLiftoverChain"],
+  ["gene_annotation", "attachment.addReusableGeneAnnotation"],
+  ["go_ontology", "attachment.addGoOntology"],
+  ["go_annotation", "attachment.addGoAnnotations"],
+  ["go_gene_mapping", "attachment.addGeneIdentifierMapping"],
+  ["gene_relationship", "attachment.addReusableGeneRelationships"],
+]) fileType.append(label(new Option("",value),key));
 const fastqSubmit = element("complete-fastq-collection");
 const memberLabel = element("fastq-collection-label");
 function fastqMembers() {
@@ -171,7 +185,7 @@ function fastqMembers() {
     }
   }
   list.replaceChildren(...files.map(o=>{
-    const m=o.registration, row=node("label"), box=node("input");
+    const m=o.registration, row=node("label","fastq-member"), box=node("input");
     box.type="checkbox";
     box.value=o.id;
     box.checked=!memberships.has(o.id) && (!element("fastq-library").value || m.library===element("fastq-library").value);
@@ -200,19 +214,16 @@ fastqSubmit.onclick=async()=>{
   } catch(error) {status.textContent=error.message;fastqSubmit.disabled=false;}
 };
 fileType.onchange = () => {
+  element("browse-declared-file").disabled = !fileType.value;
   const fastq = fileType.value === "fastq";
-  const index = fileType.value === "external_fragments";
   const taxon = ["fasta","gene_annotation","go_annotation","go_gene_mapping","gene_relationship"].includes(fileType.value);
   element("fastq-fields").hidden = element("fastq-collection-fields").hidden = !fastq;
   memberLabel.disabled=!fastq;
-  element("declared-transfer").hidden=!(taxon||index);
-  element("upload-index-fields").hidden = element("upload-index").disabled = !index;
   element("reference-taxon-field").hidden=element("reference-taxon").disabled=!taxon;
   for (const el of element("fastq-fields").querySelectorAll("input,select")) el.disabled = !fastq;
   if (fastq) fastqMembers();
 };
 fileType.dispatchEvent(new Event("change"));
-element("upload-index").onchange = e => {addFiles(e.target.files, {kind:"index"}); e.target.value = "";};
 declared.onchange = () => {
   const meta = {kind:fileType.value};
   const taxon=element("reference-taxon");
@@ -238,20 +249,36 @@ element("upload-file-button").onclick = async () => {
   const list = element("upload-selection");
   list.replaceChildren();
   element("upload-file-button").disabled = true;
-  state.uploading = true;
+  const browse = element("browse-chat-files");
+  const advanced = element("advanced-uploads");
+  state.uploading = browse.disabled = advanced.inert = true;
   controls();
   const results = await Promise.all(batch.map(async item => {
     const row = node("li", "", item.file.name);
     const bar = node("progress");
-    row.append(bar);
+    const status = node("span","small muted");
+    status.setAttribute("role","status");
+    bar.setAttribute("aria-label",item.file.name);
+    bar.value = 0;
+    row.append(bar,status);
     list.append(row);
-    try {return await upload(chat, item.file, item.metadata, bar);}
-    catch (error) {item.error = error.message; return null;}
+    try {
+      const obj = await upload(chat,item.file,item.metadata,{bar,status});
+      bar.value = 1;
+      label(status,"attachment.received");
+      return obj;
+    } catch (error) {
+      item.error = error.message==="busy" ? word("access.error.busy") : error.message;
+      bar.remove();
+      label(status,"attachment.uploadFailed");
+      return null;
+    }
   }));
+  browse.disabled = advanced.inert = false;
   queue.unshift(...batch.filter((item,i) => !results[i]));
   state.uploading = false;
   if (state.chat.id === chat.id) {
-    state.attachments.push(...results.filter(o=>o && o.registration?.kind!=="fastq"));
+    state.attachments.push(...results.filter(o=>o && o.registration?.kind!=="fastq").map(o=>({...o,draft:true})));
     renderAttachments();
   }
   selectedFiles();
@@ -264,7 +291,7 @@ function pickFiles(chat, files, onPick) {
   const confirm = element("add-uploaded");
   confirm.disabled = true;
   const list = element("uploaded-choices");
-  list.replaceChildren(...files.map(obj => {
+  function choice(obj) {
     const row = node("label","selection-row");
     const box = node("input");
     box.type = "checkbox";
@@ -274,8 +301,28 @@ function pickFiles(chat, files, onPick) {
       confirm.disabled = !chosen.length;
     };
     row.append(box, local(node("span"), locale => fileName(chat, obj, locale)));
-    if (!obj.file || state.deployment==="online") return row;
+    return row;
+  }
+  list.replaceChildren(...files.map(obj => {
+    const row = choice(obj);
     const outer = node("div","web-file-row");
+    const line = node("div","file-actions");
+    line.append(row);
+    outer.append(line);
+    if (obj.uploaded && chat===state.chat && !obj.shared) {
+      const remove = action("access.delete",()=>confirmDeletion(remove,"deleteFile",
+          word("attachment.deleteFile",{name:obj.name}),async ()=>{
+        await deleteUpload(chat,obj);
+        const index = chosen.indexOf(obj);
+        if (index!==-1) chosen.splice(index,1);
+        confirm.disabled = !chosen.length;
+        state.attachments = state.attachments.filter(o=>o.id!==obj.id);
+        renderAttachments();
+        outer.remove();
+      }),"ghost small destructive");
+      line.append(remove);
+    }
+    if (!obj.file || state.deployment==="online") return outer;
     const share = node("details");
     const heading = label(node("summary"),obj.shared ? "resource.registered" : obj.shared===false ? "resource.reconsider":"resource.share");
     share.append(heading);
@@ -292,26 +339,55 @@ function pickFiles(chat, files, onPick) {
         });
         label(heading,yes?"resource.registered":"resource.reconsider");
         share.open = false;
-        if (yes) share.replaceChildren(heading);
+        if (yes) {
+          share.replaceChildren(heading);
+          line.querySelector(".destructive")?.remove();
+          showResources();
+          search.oninput();
+        }
       };
       share.append(label(node("p","muted small"),"web.shareHelp"),type,summary,
         action("resource.share",()=>decide(true)),action("resource.decline",()=>decide(false)));
     }
-    outer.append(row,share);
+    outer.append(share);
     return outer;
   }));
-  const resource = element("resource-choice");
-  resource.disabled = false;
-  resource.replaceChildren(label(new Option("",""), "native.choose"),
-    ...state.resources.map(r => new Option(r.summary, r.id)));
-  resource.onchange = () => { element("add-scientific-input").disabled = !resource.value; };
-  resource.dispatchEvent(new Event("change"));
-  element("add-scientific-input").onclick = () => {
-    const r = state.resources.find(item => item.id === resource.value);
-    chosen.push({id:r.id, name:r.summary, resource:true});
-    list.append(node("p","small",r.summary));
-    confirm.disabled = false;
+  if (chat===state.chat) {
+    const byId = new Map(files.map(o=>[o.id,o]));
+    for (const group of chat.collections) {
+      const items = group.members.map(id=>byId.get(id));
+      if (!items.every(Boolean)) continue;
+      const title = ["FASTQ",group.name,items.length,group.id?.slice(0,8)].filter(Boolean).join(" · ");
+      const button = node("button","secondary small",title);
+      button.type = "button";
+      button.onclick = ()=>{
+        const ids = new Set(items.map(o=>o.id));
+        onPick([...chosen.filter(o=>!ids.has(o.id)),...items]);
+        closeConversationDialog(element("uploaded-dialog"));
+      };
+      list.append(button);
+    }
+  }
+  const resources = element("public-resources");
+  const search = element("resource-search");
+  const options = element("resource-options");
+  const available = new Set();
+  function showResources() {
+    resources.hidden = !state.resources.length;
+    for (const r of state.resources) {
+      if (available.has(r.id)) continue;
+      available.add(r.id);
+      options.append(choice({id:r.id,name:r.summary,resource:true}));
+    }
+  }
+  search.value = "";
+  search.oninput = ()=>{
+    const query = search.value.trim().toLowerCase();
+    for (const row of options.children) row.hidden = !row.textContent.toLowerCase().includes(query);
   };
+  resources.open = false;
+  options.replaceChildren();
+  showResources();
   confirm.onclick = () => {
     onPick(chosen);
     closeConversationDialog(element("uploaded-dialog"));
@@ -319,8 +395,7 @@ function pickFiles(chat, files, onPick) {
   openConversationDialog(element("uploaded-dialog"));
 }
 function attach(files) {
-  state.attachments.push(...files);
-  renderAttachments();
+  attachCollection(files);
   showWorkspacePanel("conversation");
   element("utterance").focus();
 }

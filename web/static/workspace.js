@@ -58,7 +58,17 @@ function workspaceView(dialog,title,cancel) {
 }
 
 const accountChanges = typeof BroadcastChannel === "function" ? new BroadcastChannel("agent.account") : null;
-if (accountChanges) accountChanges.onmessage = ()=>{
+function clearSession(uid) {
+  for (const k of Object.keys(sessionStorage))
+    if (k.startsWith("agent.web."+uid+".")) sessionStorage.removeItem(k);
+}
+function leaveAccount() {
+  clearSession(state.user.id);
+  accountChanges?.postMessage({leave:state.user.id});
+  location.reload();
+}
+if (accountChanges) accountChanges.onmessage = ({data})=>{
+  if (data?.leave) clearSession(data.leave);
   if (state.deployment==="online") location.reload();
 };
 
@@ -98,7 +108,8 @@ function accountDialog(page) {
     notice.setAttribute("role","status");
     const change = action("access.change",()=>passwordView(dialog,notice),"secondary small change-password");
     const row = node("div","password-actions");
-    row.append(change,notice);
+    const remove = action("access.erase",()=>deleteAccountView(dialog),"ghost small destructive delete-account");
+    row.append(change,notice,remove);
     form.append(row);
     save.disabled = true;
     form.oninput = ()=>{
@@ -106,10 +117,7 @@ function accountDialog(page) {
     };
     actions.prepend(action("access.logout",run(async ()=>{
       await api("/api/logout",{});
-      accountChanges?.postMessage("logout");
-      for (const k of Object.keys(sessionStorage))
-        if (k.startsWith("agent.web."+state.user.id+".")) sessionStorage.removeItem(k);
-      location.reload();
+      leaveAccount();
     }),"ghost"));
   } else {
     const other = login ? "register" : "login";
@@ -121,20 +129,67 @@ function accountDialog(page) {
   dialog.showModal();
 }
 
-function passwordView(dialog,notice) {
-  // Swap only the contents. The modal, backdrop and unsubmitted profile stay intact.
-  const profile = Array.from(dialog.children);
+function workspaceSubview(dialog,title,trigger) {
+  // Keep the same modal and backdrop, including unsaved fields and file selections.
+  const previous = Array.from(dialog.children);
+  const cancel = dialog.oncancel;
+  const body = dialog.querySelector(".dialog-body");
+  const scroll = body.scrollTop;
   function back() {
-    dialog.oncancel = null;
-    dialog.replaceChildren(...profile);
-    requestAnimationFrame(()=>dialog.querySelector(".change-password")?.focus());
+    dialog.oncancel = cancel;
+    dialog.replaceChildren(...previous);
+    body.scrollTop = scroll;
+    requestAnimationFrame(()=>{
+      const focus = trigger.isConnected ? trigger : dialog.querySelector("header button,.section-heading button");
+      focus?.focus({preventScroll:true});
+    });
   }
-  const {form,field,submit} = workspaceView(dialog,"change",back);
-  const password = passwordFields(field,"change");
+  const view = workspaceView(dialog,title,back);
   dialog.oncancel = event=>{
     event.preventDefault();
     if (!dialog.inert) back();
   };
+  return {...view,back};
+}
+
+function confirmDeletion(trigger,title,message,remove) {
+  const dialog = trigger.closest("dialog");
+  const {form,submit,back} = workspaceSubview(dialog,title,trigger);
+  form.append(node("p","deletion-warning",message));
+  const button = submit("delete",async ()=>{
+    await remove();
+    back();
+  });
+  button.classList.add("erase-confirm");
+  dialog.querySelector("header button").focus();
+}
+
+function deleteAccountView(dialog) {
+  const {form,field,submit} = workspaceSubview(dialog,"erase",dialog.querySelector(".delete-account"));
+  form.append(label(node("p","deletion-warning"),"access.permanent",{name:state.user.username}));
+  const password = field("current","password","current-password");
+  password.required = true;
+  const button = submit("erase",async ()=>{
+    try {
+      await api("/api/account/delete",{password:password.value});
+    } catch (error) {
+      if (error.message==="credentials") throw new Error("incorrectPassword");
+      throw error;
+    } finally {
+      password.value = "";
+      button.disabled = true;
+    }
+    leaveAccount();
+  });
+  button.classList.add("erase-confirm");
+  button.disabled = true;
+  password.oninput = ()=>{button.disabled = !password.value;};
+  password.focus();
+}
+
+function passwordView(dialog,notice) {
+  const {form,field,submit,back} = workspaceSubview(dialog,"change",dialog.querySelector(".change-password"));
+  const password = passwordFields(field,"change");
   submit("save",async ()=>{
     await api("/api/account/password",{password:password()});
     label(notice,"access.changed");
@@ -175,19 +230,29 @@ element("recent-toggle").onclick = async ()=>{
         await mode(chat.workspace);
         dialog.close();
       });
-      const rename = action("access.rename",run(async ()=>{
-        const title = prompt(word("access.rename"),chat.title)?.trim();
-        if (!title) return;
-        await api(pathFor(chat)+"/rename",{title});
-        chat.title = title;
-        if (state.chat.id===chat.id) {
-          state.chat.title=title;
-          element("context-full").textContent=title;
-        }
-        refresh();
-      }),"ghost small");
-      const remove = action("access.delete",run(async ()=>{
-        if (!confirm(title+"\n"+word("access.warning"))) return;
+      const rename = action("access.rename",()=>{
+        const view = workspaceSubview(dialog,"rename",rename);
+        const name = view.field("title");
+        name.value = chat.title;
+        name.required = true;
+        const save = view.submit("save",async ()=>{
+          const title = name.value.trim();
+          if (!title) return;
+          await api(pathFor(chat)+"/rename",{title});
+          chat.title = title;
+          if (state.chat.id===chat.id) {
+            state.chat.title=title;
+            element("context-full").textContent=title;
+          }
+          refresh();
+          view.back();
+        });
+        name.oninput = ()=>{save.disabled = !name.value.trim();};
+        name.oninput();
+        name.select();
+      },"ghost small");
+      const remove = action("access.delete",()=>confirmDeletion(remove,"delete",
+          title+"\n"+word("access.warning"),async ()=>{
         await api(pathFor(chat)+"/delete",{});
         state.history = state.history.filter(c=>c.id!==chat.id);
         if (chat.id === (native ? state.native : state.chat)?.id) {
@@ -241,7 +306,10 @@ function localDialog(chat,obj) {
   submit(obj?"save":"add",async ()=>{
     if (obj) {
       const saved = await api(fileUrl(chat,obj)+"/save",{path:path.value});
-      alert(word("access.saved")+"\n"+saved.path);
+      const view = workspaceView(dialog,"saved",null);
+      view.form.append(node("p","saved-path",saved.path));
+      view.actions.append(action("action.done",()=>dialog.close(),"primary"));
+      return;
     } else {
       const file = await api(pathFor(chat)+"/local",{path:path.value});
       chat.objects.push(file);

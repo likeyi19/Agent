@@ -3,9 +3,17 @@ from collections import Counter
 import csv
 import json
 from itertools import islice
+from pathlib import Path
 
 from storage import catalog, conversations, objects, operations, tasks
 from .jobs import current_task
+
+
+def is_upload(obj):
+    """Only standalone files managed by this conversation can be discarded."""
+    parts = Path(obj["path"]).parts if obj["path"] else ()
+    return (not obj["task_id"] and obj["format"] != "directory" and
+            len(parts) == 3 and parts[0] == "uploads" and ".." not in parts)
 
 
 def filename(obj):
@@ -134,7 +142,7 @@ def view(db, chat, job, root):
         if r["task_id"] and r["path"]:
             registered.add(r["path"])
         files.append(dict(id=r["id"], task_id=r["task_id"], name=filename(r), type=r["type"],
-                  producer=r["producer"], format=r["format"], sequence=r["sequence"], registration=registration, shared=r["shared"], training=r["training"], file=r["path"] is not None and r["format"] != "directory"))
+                  uploaded=is_upload(r), producer=r["producer"], format=r["format"], sequence=r["sequence"], registration=registration, shared=r["shared"], training=r["training"], file=r["path"] is not None and r["format"] != "directory"))
 
     for group in legacy.values():
         group.sort(key=lambda item: item[0].get("position", 0))
@@ -236,4 +244,4 @@ def register_input(db, cid, path, stored_path, meta):
     name = path.name[:-len(fmt)-1] if fmt and fmt != "directory" else path.name
     obj = objects.create_object(db, cid, name, type=kind, format=fmt, path=stored_path, properties=props)
     return dict(id=obj["id"], task_id=None, name=path.name, type=kind, format=fmt,
-                registration=props, file=fmt != "directory")
+                registration=props, uploaded=is_upload(obj), file=fmt != "directory")

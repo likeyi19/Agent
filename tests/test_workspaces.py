@@ -23,6 +23,116 @@ class Workspaces(unittest.TestCase):
         app = create_app(dict(data_root=self.root, **settings))
         return self.enterContext(TestClient(app))
 
+    def test_discard_upload_and_protect_references(self):
+        from storage.operations import create_operation
+        client = self.client()
+        self.assertEqual(client.post("/api/account/delete", json={"username":"local"}).status_code, 404)
+        chat = client.post("/api/chats", json={}).json()
+        cid = chat["id"]
+        url = "/api/chats/" + cid
+        folder = conversations.conversation_dir(self.root, chat)
+        def upload():
+            return client.post(url+"/upload?name=data.tsv.gz", content=b"test").json()
+        def remove(obj):
+            return client.post(url+"/objects/"+obj["id"]+"/delete", json={}).status_code
+
+        draft, sent, planned = upload(), upload(), upload()
+        self.assertTrue(draft["uploaded"])
+        self.assertTrue(all(item["uploaded"] for item in client.get(url).json()["objects"]))
+        with connect(self.root) as db:
+            path = folder / objects.load_objects(db, cid, draft["id"])[draft["id"]]["path"]
+            conversations.append_message(db, cid, "user", "use file", [sent["id"]])
+            task = tasks.create_task(db, cid)
+            db.execute("INSERT INTO tools(id,name,summary) VALUES('test','test','test')")
+            create_operation(db, task["id"], "test", {"input":{"ref":planned["id"]}})
+            result = objects.create_object(db, cid, "result", task_id=task["id"], path="outputs/result.tsv")
+        source = self.base / "source.tsv"
+        source.write_text("keep")
+        external = client.post(url+"/local", json={"path":str(source)}).json()
+        self.assertFalse(external["uploaded"])
+        for item in (sent, planned, result, external):
+            self.assertEqual(remove(item), 409)
+        self.assertEqual(source.read_text(), "keep")
+        with exclusive(folder):
+            self.assertEqual(remove(draft), 409)
+        self.assertTrue(path.exists())
+        self.assertEqual(remove(draft), 200)
+        self.assertFalse(path.parent.exists())
+        self.assertEqual(remove(draft), 404)
+        self.assertEqual(len(list((folder/"uploads").glob("*/data.tsv.gz"))), 2)
+
+    def test_protect_library_members_and_shared_uploads(self):
+        import json
+        client = self.client()
+        chat = client.post("/api/chats", json={}).json()
+        url = "/api/chats/"+chat["id"]
+        ids = []
+        for role in ("R1","R2","R3"):
+            meta = dict(kind="fastq",library="a",role=role,layout="tenx-atac-r1-r2-r3.v1")
+            ids.append(client.post(url+"/upload",params=dict(name=role+".fastq",metadata=json.dumps(meta)),
+                                   content=b"test").json()["id"])
+        self.assertEqual(client.post(url+"/fastq",json=dict(ids=ids,label="a")).json()["members"],ids)
+        shared = client.post(url+"/upload?name=reference.bed",content=b"a").json()
+        link = url+"/objects/"+shared["id"]
+        self.assertEqual(client.post(link+"/share",json=dict(share=True,type="references",summary="ref")).status_code,200)
+        for key in [*ids,shared["id"]]:
+            self.assertEqual(client.post(url+"/objects/"+key+"/delete",json={}).status_code,409)
+        self.assertEqual(client.get(url).json()["collections"][0]["members"],ids)
+
+    @unittest.skipUnless(find_spec("argon2"), "install the online extra")
+    def test_delete_only_current_online_account(self):
+        from web.worker import conversation_lock
+        owner = self.client(mode="online")
+        second = self.enterContext(TestClient(owner.app))
+        other = self.enterContext(TestClient(owner.app))
+        login = dict(username="owner",password="password")
+        uid = owner.post("/api/register",json=login).json()["id"]
+        second.post("/api/login",json=login)
+        other.post("/api/register",json=dict(username="other",password="other password"))
+        other_chat = other.post("/api/chats",json={}).json()
+        other_dir = conversations.conversation_dir(self.root, other_chat)
+        account = self.root/"workspaces"/uid
+        shared = self.root/"resources"
+        shared.mkdir(exist_ok=True)
+        (shared/"keep.txt").write_text("keep")
+        for workspace in ("research","native"):
+            chat = owner.post("/api/chats",json=dict(workspace=workspace)).json()
+            route = "/api/chats/"+chat["id"]
+            obj = owner.post(route+"/upload?name=test.tsv",content=b"data").json()
+            folder = conversations.conversation_dir(self.root,chat)
+            (folder/"outputs"/"result").write_text("output")
+            with connect(self.root) as db:
+                message = conversations.append_message(db,chat["id"],"user","test",[obj["id"]])
+                tasks.create_task(db,chat["id"],[message["id"]])
+        (account/"orphan").mkdir()
+        (account/"link").symlink_to(shared,target_is_directory=True)
+        self.assertEqual(other.post(route+"/objects/"+obj["id"]+"/delete",json={}).status_code,404)
+        url = "/api/account/delete"
+        body = dict(password=login["password"])
+        self.assertEqual(other.post(url,json=body).status_code,401)
+        for invalid in ({}, {"username":"owner"}, {"password":""}, {"password":"other password"}):
+            response = owner.post(url,json=invalid)
+            self.assertEqual((response.status_code,response.json()["detail"]), (401,"credentials"))
+        self.assertEqual(owner.get("/api/session").json()["user"]["id"],uid)
+        self.assertEqual(owner.get(route+"/objects/"+obj["id"]).content,b"data")
+        with conversation_lock(folder,shared=True), conversation_lock(folder,shared=True):
+            self.assertEqual(owner.post(url,json=body).status_code,409)
+        self.assertEqual(len(owner.get("/api/chats").json()),2)
+        self.assertTrue((folder/"outputs"/"result").exists())
+        self.assertEqual(owner.post(url,json=body).status_code,200)
+        self.assertFalse(account.exists())
+        self.assertTrue(other_dir.is_dir())
+        self.assertEqual((shared/"keep.txt").read_text(),"keep")
+        self.assertEqual(other.get("/api/chats").json()[0]["id"],other_chat["id"])
+        for client in (owner,second):
+            self.assertEqual(client.get("/api/chats").status_code,401)
+        self.assertEqual(owner.post("/api/login",json=login).status_code,401)
+        with connect(self.root) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM users WHERE id=?",(uid,)).fetchone())
+            for table in ("tasks","messages","objects","message_attachments","task_messages"):
+                self.assertIsNone(db.execute("SELECT 1 FROM "+table).fetchone())
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+
     def test_model_choices_reach_job(self):
         client = self.client(openai_api_key="test-key")
         choices = client.get("/api/config").json()["models"]

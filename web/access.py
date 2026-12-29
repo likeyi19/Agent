@@ -17,6 +17,14 @@ def digest(token):
     return hashlib.sha256(token.encode()).digest()
 
 
+def consume_session(db, request, uid):
+    """Reject stale sessions inside the same transaction as the account change."""
+    active = db.execute("DELETE FROM sessions WHERE user_id=? AND token_hash=? AND expires_at>?",
+                        (uid, digest(request.cookies[COOKIE]), int(time.time())))
+    if not active.rowcount:
+        raise HTTPException(401, "Sign in again")
+
+
 def configure(app, root, config):
     mode = config.get("mode", "local")
     if mode not in ("local", "online"):
@@ -51,7 +59,7 @@ def configure(app, root, config):
         return dict(mode=mode, user=user)
 
     if local:
-        return current
+        return current, None
 
     try:
         from argon2 import PasswordHasher
@@ -132,13 +140,16 @@ def configure(app, root, config):
         uid = user["id"]
         value = hashed(body.get("password"))
         with connect(root) as db:
-            # Consume the active session in the same transaction as the change.
-            active = db.execute("DELETE FROM sessions WHERE user_id=? AND token_hash=? AND expires_at>?",
-                                (uid, digest(request.cookies[COOKIE]), int(time.time())))
-            if not active.rowcount:
-                raise HTTPException(401, "Sign in again")
+            consume_session(db, request, uid)
             users.update_user(db, uid, password_hash=value)
             db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
             return sign_in(db, request, response, uid)
 
-    return current
+    def confirmed_account(body: dict, user=Depends(current)):
+        # Verify the signed-in identity before taking a write lock for deletion.
+        with connect(root) as db:
+            row = db.execute("SELECT password_hash FROM users WHERE id=?", (user["id"],)).fetchone()
+        verify(row, body.get("password"))
+        return user
+
+    return current, confirmed_account

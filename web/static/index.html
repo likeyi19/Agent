@@ -213,10 +213,6 @@
       <form id="turn-form">
         <div class="composer-inputs">
           <ul id="chat-attachments" class="chat-attachments" aria-label="Message attachments" aria-live="polite" data-presentation-label="workspace.messageAttachments"></ul>
-          <p id="chat-attachment-status" class="muted small" role="status"></p>
-          <p id="selected-input-context" class="muted small" hidden></p>
-          <ul id="selected-result-inputs" class="selected-scientific-inputs" hidden></ul>
-          <ol id="selected-scientific-inputs" class="selected-scientific-inputs" aria-label="Selected input order" hidden data-presentation-label="workspace.selectedInputOrder"></ol>
         </div>
         <div class="composer-field">
           <label for="utterance" class="visually-hidden" data-presentation-text="workspace.askAgent">Ask Agent</label>
@@ -249,18 +245,17 @@
           <button id="upload-file-button" type="button" disabled data-presentation-text="attachment.upload">Upload</button>
           </div>
           <ul id="upload-selection" class="compact-list"></ul>
-          <p id="upload-limit" class="muted small"></p>
         <details id="advanced-uploads" class="attachment-controls">
-          <summary data-presentation-text="workspace.advancedFileRegistration">Advanced file registration</summary>
-          <label for="upload-type" data-presentation-text="attachment.fileTypeToRegister">File type to register</label>
-          <select id="upload-type">
-            <option value="h5ad" data-presentation-text="attachment.h5adMatrix">H5AD matrix</option>
+          <summary data-presentation-text="attachment.fileRole">File purpose</summary>
+          <select id="upload-type" aria-label="File purpose" data-presentation-label="attachment.fileRole">
+            <option value="" data-presentation-text="native.choose">Choose…</option>
             <option value="groups" data-presentation-text="attachment.cellGroupingTsvCellIdGroup">Cell grouping TSV (cell_id, group)</option>
             <option value="external_fragments" data-presentation-text="attachment.externalFragments">External fragments</option>
             <option value="bam" data-presentation-text="attachment.scatacSeqBam">scATAC-seq BAM</option>
             <option value="fastq" data-presentation-text="attachment.scatacSeqFastqLibrary">scATAC-seq FASTQ library</option>
           </select>
-          <button id="browse-declared-file" type="button" class="secondary" data-presentation-text="attachment.chooseFileToRegister">Choose file to register</button>
+          <label id="reference-taxon-field" hidden><span data-presentation-text="attachment.ncbiTaxonomyIdForANewSpecies">NCBI taxonomy ID for a new species</span> <input id="reference-taxon" type="number" min="1"></label>
+          <button id="browse-declared-file" type="button" class="secondary" data-presentation-text="attachment.choose">Choose files</button>
           <div id="fastq-fields" hidden>
             <div class="fastq-attribution">
               <div><label for="fastq-library" data-presentation-text="attachment.libraryName">Library name</label><input id="fastq-library" placeholder="One explicitly declared library" disabled data-presentation-placeholder="workspace.oneExplicitlyDeclaredLibrary"></div>
@@ -281,29 +276,6 @@
             <p id="fastq-collection-status" class="muted small" role="status" aria-live="polite"></p>
           </div>
         </details>
-        <div id="declared-transfer" hidden>
-          <label id="reference-taxon-field" hidden><span data-presentation-text="attachment.ncbiTaxonomyIdForANewSpecies">NCBI taxonomy ID for a new species</span> <input id="reference-taxon" type="number" min="1"></label>
-          <div id="upload-index-fields" class="attachment-upload" hidden>
-            <div class="attachment-file">
-              <label for="upload-index" data-presentation-text="attachment.pairedTbiIndexOptional">Paired TBI index (optional)</label>
-              <input id="upload-index" type="file" accept=".tbi" disabled aria-describedby="upload-status">
-            </div>
-            <button id="clear-upload-index" class="secondary" type="button" hidden data-presentation-text="attachment.removeIndex">Remove index</button>
-          </div>
-          <div class="attachment-upload">
-            <button id="clear-upload" class="secondary" type="button" hidden data-presentation-text="attachment.removeFile">Remove file</button>
-          </div>
-          <progress id="upload-progress" max="100" value="0" aria-label="File transfer progress" hidden data-presentation-label="workspace.fileTransferProgress"></progress>
-          <p id="upload-status" class="muted small" role="status" aria-live="polite"></p>
-        </div>
-        <details id="scientific-input-settings" class="composer-disclosure" hidden>
-          <summary data-presentation-text="workspace.configuredResources">Configured resources</summary>
-          <div id="configured-input-controls">
-            <label for="input-choice" data-presentation-text="workspace.inputsAndDeclarations">Inputs and declarations</label>
-            <select id="input-choice" disabled><option value="" data-presentation-text="attachment.noStructuredInputs">No structured inputs</option></select>
-            <p id="input-choice-help" class="muted small" data-presentation-text="attachment.configuredHint">Choose configured inputs or declarations for an uploaded source.</p>
-          </div>
-        </details>
           </div>
         </dialog>
       </form>
@@ -322,15 +294,14 @@
   <div class="section-heading"><h2 id="uploaded-heading" data-presentation-text="attachment.chooseUploaded">Choose uploaded files</h2><button type="button" class="secondary" data-close-dialog data-presentation-text="action.done">Done</button></div>
   <div class="dialog-body">
     <div id="uploaded-choices"></div>
-    <details id="typed-upload-choices" class="attachment-controls">
-      <summary data-presentation-text="workspace.useRegisteredInputs">Use registered inputs</summary>
-      <label for="resource-choice" data-presentation-text="workspace.registeredInput">Registered input</label>
-      <select id="resource-choice" disabled><option value="" data-presentation-text="attachment.noUploadedInputSelected">No uploaded input selected</option></select>
-      <button id="add-scientific-input" class="secondary" type="button" disabled data-presentation-text="workspace.addAnotherInput">Add another input</button>
-      <p class="muted small" data-presentation-text="attachment.orderedInputs">Select inputs in order, then describe their roles in your message. Selecting inputs does not start an analysis.</p>
+    <details id="public-resources" class="attachment-controls">
+      <summary data-presentation-text="resource.public">Shared resources</summary>
+      <p class="muted small" data-presentation-text="resource.help">Choose reference genomes, databases or models provided by Agent. No upload needed.</p>
+      <input id="resource-search" type="search" aria-label="Search resources" placeholder="Search resources" data-presentation-label="resource.search" data-presentation-placeholder="resource.search">
+      <div id="resource-options"></div>
     </details>
   </div>
-  <div class="dialog-actions"><button id="add-uploaded" type="button" disabled data-presentation-text="attachment.addSelected">Add selected files</button></div>
+  <div class="dialog-actions"><button id="add-uploaded" type="button" disabled data-presentation-text="attachment.addSelected">Add selection</button></div>
 </dialog>
 <dialog id="parameter-dialog" class="form-dialog" aria-labelledby="parameter-heading">
   <form id="parameter-form">

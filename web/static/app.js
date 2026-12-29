@@ -13,17 +13,20 @@ function saveConveniences() {
   keep("efforts",Object.fromEntries(state.reasoningEfforts));
   keep(state.chat.id, {text:element("utterance").value, result:state.result,
     panel:element("research-layout").dataset.panel,
+    drafts:state.attachments.filter(o=>o.draft).map(o=>o.id),
     selected:state.attachments.map(o=>o.id)});
 }
 
 function controls() {
-  const busy = state.opening || state.posting || state.chat?.running;
-  element("recent-toggle").disabled = !!(state.opening || state.posting || state.nativePosting || state.uploading);
+  const busy = state.opening || state.posting || state.chat?.running || state.removing;
+  element("chat-attachments").inert = !!(busy || state.uploading);
+  element("recent-toggle").disabled = !!(state.opening || state.posting || state.nativePosting || state.uploading || state.removing);
   element("local-files").disabled = document.body.dataset.mode==="native"
     ? !state.native || state.native.running || state.nativePosting : !state.chat || busy || state.uploading;
   element("utterance").disabled = !state.chat || state.opening;
-  element("new-session").disabled = state.opening || state.posting || state.uploading;
-  for (const id of ["attach-chat-files","choose-uploads"]) element(id).disabled = !state.chat || busy || state.uploading;
+  element("new-session").disabled = state.opening || state.posting || state.uploading || state.removing;
+  element("attach-chat-files").disabled = !state.chat || busy;
+  element("choose-uploads").disabled = !state.chat || busy || state.uploading;
   element("submit-turn").disabled = !state.chat || busy || state.uploading ||
       !(element("utterance").value.trim() || state.attachments.length);
   element("native-run").disabled = !state.native || state.native.running || !nativeRead || state.nativePosting || !!document.querySelector("#native-form input[type=file][disabled]");
@@ -143,6 +146,7 @@ async function openSession(id,native=false,finished=false) {
       state.language = recent?.reply_language || chat.tasks.findLast(t=>t.reply_language)?.reply_language || navigator.language;
       state.attachments = (prefs.selected||[]).map(key => chat.objects.find(o=>o.id===key) ||
         state.resources.filter(r=>r.id===key).map(r=>({id:r.id,name:r.summary,resource:true}))[0]).filter(Boolean);
+      state.attachments = state.attachments.map(o=>o.uploaded && prefs.drafts?.includes(o.id) ? {...o,draft:true} : o);
       setComposerDraft(prefs.text || "");
       showWorkspacePanel(prefs.panel || "conversation");
       element("context-full").textContent = chat.title || "";
@@ -207,7 +211,7 @@ async function submitJob(chat,body,native) {
 
 async function sendMessage(extra={}, fixed) {
   const chat = state.chat;
-  if (chat.running || state.posting) return;
+  if (chat.running || state.posting || state.uploading || state.removing) return;
   const attachments = fixed ? [] : state.attachments;
   const text = fixed ?? element("utterance").value;
   const resources = attachments.filter(o=>o.resource).map(r=>r.name+" · "+r.id);

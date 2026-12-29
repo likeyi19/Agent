@@ -29,6 +29,22 @@ def connect(data_root):
             yield db
 
 
+def ensure_operation_save(db):
+    """保留旧操作的返回值、原地更新与文件保存行为。"""
+    columns = {r[1] for r in db.execute("PRAGMA table_info(operations)")}
+    if "save" not in columns:
+        db.execute("ALTER TABLE operations ADD COLUMN save INTEGER NOT NULL DEFAULT 1")
+    for name in ("save_inputs", "outputs"):
+        if name not in columns:
+            db.execute(f"ALTER TABLE operations ADD COLUMN {name} TEXT")
+
+
+def ensure_reply_language(db):
+    """旧任务没有记录语言时保留空值。"""
+    if "reply_language" not in {row[1] for row in db.execute("PRAGMA table_info(tasks)")}:
+        db.execute("ALTER TABLE tasks ADD COLUMN reply_language TEXT")
+
+
 def initialize(data_root):
     """初始化工作目录、数据库及数据表。"""
     (data_root / "workspaces").mkdir(parents=True, exist_ok=True)
@@ -37,6 +53,8 @@ def initialize(data_root):
 
     with connect(data_root) as db:
         db.executescript(schema)
+        ensure_operation_save(db)
+        ensure_reply_language(db)
 
 
 def encode_json(value):

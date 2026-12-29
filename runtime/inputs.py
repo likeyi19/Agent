@@ -1,5 +1,6 @@
 """科研操作的输入记录准备及参数解析。"""
 
+from science.formats.h5ad import can_read_member, read_member
 from science.formats.readers import read_data
 from storage.catalog import load_resources
 from storage.objects import load_objects
@@ -10,69 +11,52 @@ def is_reference(value):
     return (
         isinstance(value, dict)
         and isinstance(value.get("ref"), str)
-        and value.keys() <= {"ref", "field", "key", "parameter"}
+        and value.keys() <= {"ref", "field", "key", "parameter", "as_path"}
     )
+
+
+def references(value):
+    if is_reference(value):
+        yield value
+    elif isinstance(value, (list, dict)):
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from references(item)
 
 
 def input_ids(value):
     """取得参数中引用的 UUID。"""
-    if is_reference(value):
-        yield value["ref"]
-
-    elif isinstance(value, list):
-        for item in value:
-            yield from input_ids(item)
-
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from input_ids(item)
+    for ref in references(value):
+        yield ref["ref"]
 
 
 def prepare_inputs(db, conversation_id, operations, objects, resources):
     """复用已有清单记录，批量补充缺失的对象和资源信息。"""
-    pending = set()
-    visited = set()
-
-    for operation in operations:
-        visited.add(operation["id"])
-
-        for value in operation["parameters"].values():
+    pending, visited = set(), set()
+    for op in operations:
+        visited.add(op["id"])
+        for value in op["parameters"].values():
             pending.update(input_ids(value))
-
     pending -= visited
     missing_resources = []
-
     while pending:
         visited.update(pending)
-
-        missing_objects = [
-            ref for ref in pending
-            if ref not in resources
+        missing = [
+            ref for ref in pending if ref not in resources
             and objects.get(ref, {}).get("path") is None
             and "content" not in objects.get(ref, {})
         ]
-
-        if missing_objects:
-            objects.update(
-                load_objects(db, conversation_id, missing_objects)
-            )
-
+        objects.update(load_objects(db, conversation_id, missing))
         parents = set()
-
         for ref in pending:
             if ref in objects:
                 content = objects[ref].get("content")
-
                 if is_reference(content):
                     parents.add(content["ref"])
-
             elif "path" not in resources.get(ref, {}):
                 missing_resources.append(ref)
-
         pending = parents - visited
 
-    if missing_resources:
-        resources.update(load_resources(db, missing_resources))
+    resources.update(load_resources(db, missing_resources))
 
 
 def make_input_resolver(
@@ -83,9 +67,11 @@ def make_input_resolver(
     loaded,
     operations,
     preloaded=None,
+    *, whole=None,
 ):
     """为当前任务创建共用的科研输入解析函数。"""
     resources_dir = data_root / "resources"
+    members = {}
 
     def resolve_input(
         ref,
@@ -94,6 +80,7 @@ def make_input_resolver(
         field=None,
         key=None,
         parameter=None,
+        as_path=False,
     ):
         """取得实际科研对象、文件路径或内部成员。"""
         if parameter is not None:
@@ -115,7 +102,18 @@ def make_input_resolver(
 
             return value
 
+        record = objects.get(ref) or resources.get(ref)
+        root = directory if ref in objects else resources_dir
+
+        if as_path:
+            if not record or not record.get("path") or field is not None or key is not None:
+                raise ValueError("文件路径需要已有文件对象或资源")
+            return str(root / record["path"])
+
         if field is not None or key is not None:
+            if (whole is not None and ref not in whole and ref not in loaded
+                    and ref not in (preloaded or {}) and can_read_member(record, field, key)):
+                return read_member(root / record["path"], field, key, members.setdefault(ref, {}))
             value = resolve_input(ref)
 
             if field is not None:
@@ -126,15 +124,7 @@ def make_input_resolver(
 
             return value
 
-        if ref in objects:
-            record = objects[ref]
-            root = directory
-
-        elif ref in resources:
-            record = resources[ref]
-            root = resources_dir
-
-        else:
+        if record is None:
             return loaded[ref]
 
         path = record["path"]
@@ -167,11 +157,9 @@ def make_input_resolver(
             loaded[ref] = content
             return content
 
-        loaded[ref] = read_data(
-            root / path,
-            record["format"],
-            record["type"],
-        )
+        props = record.get("properties", {})
+        options = {k: props[k] for k in ("csv_schema", "csv_axes") if k in props}
+        loaded[ref] = read_data(root / path, record["format"], record["type"], **options)
 
         return loaded[ref]
 

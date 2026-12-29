@@ -2,7 +2,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from transformers import BertConfig
-from flash_attn.models.bert import BertEncoder
 from torch_geometric.nn import SGConv
 
 class EpiAgent(nn.Module):
@@ -51,6 +50,7 @@ class EpiAgent(nn.Module):
             max_position_embeddings=max_rank_embeddings,
             use_flash_attn=use_flash_attn
         )
+        from flash_attn.models.bert import BertEncoder
         self.EpiAgent_transformer = BertEncoder(self.config)
 
         # Replacing Language Modeling (RLM) components
@@ -312,6 +312,7 @@ class EpiAgent_supervised(nn.Module):
         )
 
         # Transformer encoder
+        from flash_attn.models.bert import BertEncoder
         self.EpiAgent_transformer = BertEncoder(self.config)
 
         # Classifier module
@@ -501,6 +502,7 @@ class EpiAgent_BC(EpiAgent):
             max_position_embeddings=max_rank_embeddings,
             use_flash_attn=use_flash_attn
         )
+        from flash_attn.models.bert import BertEncoder
         self.EpiAgent_transformer = BertEncoder(self.config)
 
         # Replacing Language Modeling (RLM) components

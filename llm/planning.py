@@ -4,8 +4,7 @@ from typing import Literal
 
 from typing_extensions import TypeAliasType
 
-from .prompts.plan import PLAN
-from .selection import Details, Model, ask
+from .selection import Details, Model
 
 
 class Reference(Model):
@@ -13,6 +12,7 @@ class Reference(Model):
     field: str | None
     key: str | int | None
     parameter: str | None
+    as_path: bool | None = None
 
 
 class MappingValue(Model):
@@ -38,24 +38,54 @@ MappingValue.model_rebuild()
 
 class Ask(Model):
     ask: Literal[True]
+    question: str | None = None
 
 
 class Argument(Parameter):
     value: Value | Ask
 
 
+class Output(Model):
+    parameter: str
+    directory: bool
+
+
 class Operation(Model):
     id: str | None
     tool: str
     parameters: list[Argument] | None
+    save: bool | None = None
+    save_inputs: list[str] | None = None
+    outputs: list[Output] | None = None
 
 
-class Plan(Model):
+class Intent(Model):
+    action: Literal["new", "continue", "ask", "present"] | None = None
+    task_id: str | None = None
+    reply_language: str | None = None
+    task_summary: str | None = None
+
+
+class Inspect(Intent):
+    more: Details
+
+
+class Execute(Intent):
+    operations: list[Operation]
+
+
+class Answer(Intent):
+    message: str
+    task_complete: bool
+    downloads: list[str]
+    display: list[str]
+
+
+class Plan(Intent):
     message: str | None
     operations: list[Operation]
     more: Details | None
     task_complete: bool
-    task_summary: str | None
     downloads: list[str]
     display: list[str]
 
@@ -65,12 +95,16 @@ def parameter_values(parameters, operation_ids, definitions=None, objects=None):
 
     def convert(value):
         if isinstance(value, Ask):
-            return value.model_dump()
+            return value.model_dump(exclude_none=True)
 
         if isinstance(value, Reference):
             reference = value.model_dump(exclude_none=True)
 
+            if not value.as_path:
+                reference.pop("as_path", None)
             if isinstance(value.ref, int):
+                if value.ref not in operation_ids:
+                    raise ValueError("同批引用必须指向排在前面的操作")
                 reference["ref"] = operation_ids[value.ref]
 
             return reference
@@ -101,11 +135,3 @@ def parameter_values(parameters, operation_ids, definitions=None, objects=None):
 
     return result
 
-
-def plan(client, model, information):
-    """根据详细科研信息回答用户或制定操作计划。"""
-
-    result = ask(client, model, PLAN, information, Plan)
-    if sum((result.message is not None, bool(result.operations), result.more is not None)) != 1:
-        raise ValueError("应返回回复、科研计划或进一步的信息选择")
-    return result

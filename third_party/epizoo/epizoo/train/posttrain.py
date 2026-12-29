@@ -5,15 +5,14 @@ from __future__ import annotations
 import csv
 import os
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Dict, Literal, Optional
 
-import numpy as np
 import torch
 import torch.nn as nn
 from torch import amp
 from torch.optim.lr_scheduler import LambdaLR
 
+from ._checkpoint import save_checkpoint
 from epizoo.metrics import compute_cca_metrics
 from epizoo.models.lora import freeze_module
 
@@ -242,21 +241,7 @@ class EpiZooXPostTrainer:
         }
 
     def save_checkpoint(self, name: Optional[str] = None):
-        if name is None:
-            timestamp = datetime.now().strftime("%Y%m%d%H%M")
-            name = f"{timestamp}_{self.global_step}.pth"
-
-        path = os.path.join(self.cfg.output_dir, name)
-        torch.save(self.model.state_dict(), path)
-
-        self.recent_ckpts.append(path)
-
-        while len(self.recent_ckpts) > self.cfg.keep_last:
-            old_path = self.recent_ckpts.pop(0)
-            if os.path.exists(old_path):
-                os.remove(old_path)
-
-        print(f"Checkpoint saved to {path}")
+        save_checkpoint(self, name)
 
     def _build_optimizer(self):
         params = [

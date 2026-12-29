@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 from matplotlib.axes import Axes
-from snapatac2 import PyDNAMotif
+from science.formats.portable import instance, native_files, saved_plot
 
 from science.formats.writers import file_info, write_data
 from storage.database import new_id
@@ -19,7 +19,7 @@ def automatic_parameters(tool):
     return {"out_dir"} if "out_dir" in tool["parameters"] else set()
 
 
-def planned_parameters(tool, parameters):
+def planned_parameters(tool, parameters, outputs=()):
     """复制计划时去掉执行目录，保留输出文件名及格式。"""
     def filename(value):
         if isinstance(value, list):
@@ -29,14 +29,14 @@ def planned_parameters(tool, parameters):
     result = parameters.copy()
     for name in automatic_parameters(tool):
         result.pop(name, None)
-    for output in tool["outputs"].get("file", {}).values():
-        name = output.get("path_parameter")
+    for output in (*tool["outputs"].get("file", {}).values(), *outputs):
+        name = output.get("path_parameter") or output.get("parameter")
         if name in result:
             result[name] = filename(result[name])
     return result
 
 
-def prepare_output_paths(tool, parameters, directory, output_dir):
+def prepare_output_paths(tool, parameters, directory, output_dir, outputs=()):
     """安排原生函数的输出位置，返回需要记录的相对路径。"""
     paths = {}
 
@@ -45,6 +45,8 @@ def prepare_output_paths(tool, parameters, directory, output_dir):
             return value
 
         name = Path(value).name
+        if name in ("", ".", ".."):
+            raise ValueError("请提供输出文件名")
 
         if output.get("format"):
             suffix = "." + output["format"]
@@ -65,7 +67,10 @@ def prepare_output_paths(tool, parameters, directory, output_dir):
             if not name.startswith(prefix):
                 name = prefix + name
 
-        return str(output_dir / name)
+        path = output_dir / name
+        if output.get("directory"):
+            path.mkdir(parents=True, exist_ok=True)
+        return str(path)
 
     def relative(path):
         if isinstance(path, str) and path:
@@ -73,7 +78,14 @@ def prepare_output_paths(tool, parameters, directory, output_dir):
 
         return path
 
-    for name, output in tool["outputs"].get("file", {}).items():
+    files = dict(tool["outputs"].get("file", {}))
+    known = {f.get("path_parameter") for f in files.values()}
+    for item in outputs:
+        key = item["parameter"]
+        if key not in known:
+            files[("explicit", key)] = {"path_parameter": key, "type": "file",
+                                         "directory": item["directory"]}
+    for name, output in files.items():
         parameter = output.get("path_parameter")
 
         if not parameter or parameter not in parameters:
@@ -128,7 +140,7 @@ def _is_plain_data(value):
 
 def _output_items(value, keys=()):
     """逐个取得需要独立保存的科研对象。"""
-    if value is None or isinstance(value, (Path, PyDNAMotif)):
+    if value is None or isinstance(value, Path) or instance(value, "snapatac2", "PyDNAMotif"):
         return
 
     if isinstance(value, Axes):
@@ -150,15 +162,20 @@ def _output_items(value, keys=()):
     yield keys, value
 
 
-def inplace_refs(op, tool, objects, result):
+def inplace_refs(op, tool, objects, result, *, potential=False):
     """找出按本次调用约定可能被原地更新的输入。"""
     params = op["parameters"]
-    for name, rule in tool["outputs"].get("inplace", {}).items():
+    rules = tool["outputs"].get("inplace", {})
+    # 读入宿主和失败清理使用所有可能被修改的输入。成功保存尊重显式选择。
+    if "save_inputs" in op:
+        explicit = dict.fromkeys(op["save_inputs"], {})
+        rules = rules | explicit if potential else explicit
+    for name, rule in rules.items():
         when = rule.get("when", {})
         if "return" in when and result is not None:
             continue
         if any(
-            params.get(k, tool["parameters"][k].get("default")) != v
+            params.get(k, tool["parameters"].get(k, {}).get("default")) != v
             for k, v in when.items() if k != "return"
         ):
             continue
@@ -177,7 +194,7 @@ def _output_sources(directory, operations, operation_tools, objects, loaded):
         params = op["parameters"]
         outputs = tool["outputs"]
         result = loaded.get(oid)
-        if result is not None and outputs.keys() != {"file"}:
+        if op.get("save", True) and result is not None and outputs.keys() != {"file"}:
             # 原生函数已经写出同一返回值时，直接登记文件。
             if not any(
                 file.get("same_as_return")
@@ -192,13 +209,14 @@ def _output_sources(directory, operations, operation_tools, objects, loaded):
     return sources
 
 
-def _save_loaded(output_dir, loaded, operation_tools, sources, skip_ids):
+def _save_loaded(output_dir, loaded, operation_tools, sources, skip_ids, errors, ignored):
     """只保存实际返回值和声明过原地更新的输入。"""
     written = {}
 
     for ref, producer in sources.items():
         value = loaded.get(ref)
-        name = operation_tools[producer]["name"]
+        tool = operation_tools[producer]
+        name = tool["name"]
 
         directory = output_dir / ref
         prepared = False
@@ -225,21 +243,30 @@ def _save_loaded(output_dir, loaded, operation_tools, sources, skip_ids):
                 directory.mkdir(parents=True, exist_ok=True)
                 prepared = True
 
-            path, data_type, format = write_data(
-                data,
-                directory / new_id(),
-            )
+            # 单一返回值可在清单中给出文件名；组合返回值仍各自保存。
+            filename = None
+            if not keys and ref == producer:
+                filename = (tool["outputs"].get("return") or {}).get("filename")
+            base = directory / (Path(filename).name if filename else new_id())
+            try:
+                properties = get_properties(data, saved=True)
+                path, data_type, format = write_data(data, base)
+            except (TypeError, ValueError) as error:
+                if errors is None:
+                    raise
+                # 某一项无法表示时保留其他独立成果，不把未写完的文件当作原生输出。
+                errors[producer] = f"Output export failed ({type(data).__name__}): {error}"
+                ignored.update(f for f in directory.iterdir() if f.stem == base.stem)
+                continue
 
             written[path] = data, {
-                "name": ".".join(
-                    [name, *(str(key) for key in keys)]
-                ),
+                "name": path.stem if filename else ".".join([name, *(str(key) for key in keys)]),
                 "type": data_type,
                 "format": format,
                 "properties": {
                     "source": [ref, *keys],
                     **({"modified_by": producer} if producer != ref else {}),
-                    **get_properties(data),
+                    **properties,
                 },
             }
 
@@ -261,6 +288,8 @@ def save_outputs(
     *,
     output_cache=None,
     unsafe_refs=(),
+    output_files=None,
+    export_errors=None,
 ):
     """保存内存对象，统一登记本次执行产生的科研文件。"""
     operation_tools = {
@@ -271,6 +300,12 @@ def save_outputs(
     sources = _output_sources(directory, operations, operation_tools, objects, loaded)
     # 同一对象可能还以其他引用出现，backed 对象还可能直接写在输出目录里。
     skip_ids = set()
+    for op in operations:
+        oid = op["id"]
+        if oid in sources and operation_tools[oid]["name"].startswith("scanpy.pl."):
+            plot = saved_plot(loaded.get(oid), output_dir / oid, op["parameters"].get("save"))
+            if plot:
+                skip_ids.add(id(plot[0]))
     unsafe_paths = set()
     for ref in unsafe_refs:
         sources.pop(ref, None)
@@ -279,7 +314,7 @@ def save_outputs(
             filename = getattr(data, "filename", None)
             if isinstance(filename, (str, Path)):
                 unsafe_paths.add(Path(filename).resolve())
-    written = _save_loaded(output_dir, loaded, operation_tools, sources, skip_ids)
+    written = _save_loaded(output_dir, loaded, operation_tools, sources, skip_ids, export_errors, unsafe_paths)
 
     previous = {
         tuple(record["properties"]["source"]): record
@@ -290,8 +325,12 @@ def save_outputs(
 
     records = []
     replaced = set()
+    native = {}
+    for oid, tool in operation_tools.items():
+        if tool["name"] == "web.native.call":
+            native.update(native_files(output_dir / oid))
 
-    for path in output_dir.rglob("*"):
+    for path in output_dir.rglob("*") if output_files is None else output_files:
         if path.is_symlink() or not path.is_file():
             continue
 
@@ -302,19 +341,24 @@ def save_outputs(
             ref = relative.parts[0]
             filename = Path(*relative.parts[1:])
 
-            # 只登记已完成操作的原生文件，跳过失败操作留下的半成品。
-            if ref not in operation_tools or path in unsafe_paths:
+            # 训练收尾与请求可能交错。只排除该操作的控制文件，保留普通空文件。
+            if filename.parts == ("finish.request",) and (path.parent / "completed/training_summary.json").is_file():
                 continue
-            tool = operation_tools[ref]
+
+            # 长任务可将已独立完成的文件放入 completed，保留中断前的产物。
+            finished = filename.parts[0] == "completed"
+            if path in unsafe_paths or (finished and path.suffix == ".part"):
+                continue
+            if ref not in operation_tools and not finished:
+                continue
+            tool = operation_tools.get(ref, {"outputs": {}})
             is_html_figure = (
                 path.suffix.lower() == ".html"
                 and "figure" in tool["outputs"].get("file", {})
             )
 
-            _, data_type, format = file_info(
-                path,
-                "figure" if is_html_figure else None,
-            )
+            kind, properties = native.get(path, (None, {}))
+            _, data_type, format = file_info(path, "figure" if is_html_figure else kind)
 
             output = {
                 "name": filename.name.removesuffix(
@@ -323,7 +367,7 @@ def save_outputs(
                 "type": data_type,
                 "format": format,
                 "properties": {
-                    "source": [ref, "file", filename.as_posix()],
+                    **properties, "source": [ref, "file", filename.as_posix()],
                 },
             }
 

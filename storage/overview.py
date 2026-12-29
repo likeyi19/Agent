@@ -55,7 +55,8 @@ def read_history(db, conversation_id):
     )
     for row in rows:
         message = dict(row)
-        for task_id in decode_json(message.pop("task_ids")):
+        message["task_ids"] = decode_json(message["task_ids"])
+        for task_id in message["task_ids"]:
             task = tasks[task_id]
             task["messages"].append(message["id"])
             # 旧任务首次被概览时沿用原需求，不额外调用模型补写。

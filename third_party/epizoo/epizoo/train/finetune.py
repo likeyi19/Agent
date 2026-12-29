@@ -6,7 +6,6 @@ import csv
 import os
 import time
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Dict, Literal, Optional
 
 import torch
@@ -14,6 +13,7 @@ import torch.nn as nn
 from torch import amp
 from torch.optim.lr_scheduler import LambdaLR
 
+from ._checkpoint import save_checkpoint
 from epizoo.metrics import compute_cca_metrics
 from epizoo.models.lora import (
     apply_lora_to_decoder,
@@ -121,7 +121,8 @@ class EpiZooFinetuneTrainer:
             enabled=self.cfg.use_amp and self.device.type == "cuda",
         )
 
-        self._init_log_file()
+        if self.cfg.log_file is not None:
+            self._init_log_file()
 
     def train(self):
         self.model.train()
@@ -216,6 +217,7 @@ class EpiZooFinetuneTrainer:
                 self.cfg.grad_clip,
             )
 
+        self._iteration_lr = self.optimizer.param_groups[0]["lr"]
         self.scaler.step(self.optimizer)
         self.scaler.update()
         self.scheduler.step()
@@ -353,21 +355,7 @@ class EpiZooFinetuneTrainer:
         return LambdaLR(self.optimizer, lr_lambda=lr_lambda)
 
     def save_checkpoint(self, name: Optional[str] = None):
-        if name is None:
-            timestamp = datetime.now().strftime("%Y%m%d%H%M")
-            name = f"{timestamp}_{self.global_step}.pth"
-
-        path = os.path.join(self.cfg.output_dir, name)
-        torch.save(self.model.state_dict(), path)
-
-        self.recent_ckpts.append(path)
-
-        while len(self.recent_ckpts) > self.cfg.keep_last:
-            old_path = self.recent_ckpts.pop(0)
-            if os.path.exists(old_path):
-                os.remove(old_path)
-
-        print(f"Checkpoint saved to {path}")
+        save_checkpoint(self, name)
 
     def _setup_dirs(self):
         os.makedirs(self.cfg.output_dir, exist_ok=True)
@@ -433,7 +421,7 @@ class EpiZooFinetuneTrainer:
 
         if hasattr(self, "_history_observer"):
             self._history_observer(self.global_step, (self.global_step - 1) // len(self.train_loader) + 1,
-                                   loss, lr, window_steps=steps, sr_loss=sr_loss,
+                                   loss, self._iteration_lr, window_steps=steps, lr_timing="iteration", sr_loss=sr_loss,
                                    cca_loss=cca_loss if self.cfg.mode == "sr_cca" else None,
                                    cca_pos_acc=cca_metrics["pos_acc"], cca_neg_acc=cca_metrics["neg_acc"],
                                    auroc=cca_metrics["auroc"], auprc=cca_metrics["auprc"])
@@ -450,6 +438,8 @@ class EpiZooFinetuneTrainer:
             f"auprc={cca_metrics['auprc']:.4f}"
         )
 
+        if self.cfg.log_file is None:
+            return
         with open(self.log_path, "a", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(

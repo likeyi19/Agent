@@ -1,9 +1,9 @@
-"""第一轮选择和两轮共用的信息格式。"""
+"""当前请求的科研概览。"""
+from collections import defaultdict
 
 from pydantic import BaseModel, ConfigDict
 
-from storage.database import encode_json
-from .prompts.select import SELECT
+from runtime.functions import available_names
 
 
 class Model(BaseModel):
@@ -15,62 +15,31 @@ class Details(Model):
     objects: list[str]
     resources: list[str]
     tasks: list[str]
-
-
-class Selection(Details):
-    message: str | None
-    task_complete: bool
-    new_task: bool
-    task_id: str | None
-    task_summary: str | None
-
-
-def ask(client, model, prompt, information, schema, *, catalog=None):
-    options = {"model": model} if isinstance(model, str) else model
-    messages = [{"role": "developer", "content": prompt}]
-    if catalog is not None:
-        # 固定清单单独结束，变化的会话信息放在缓存断点之后。
-        messages.append({"role": "user", "content": [{
-            "type": "input_text", "text": encode_json(catalog),
-            "prompt_cache_breakpoint": {"mode": "explicit"},
-        }]})
-    messages.append({"role": "user", "content": encode_json(information)})
-    response = client.responses.parse(
-        **options, store=False, text_format=schema, input=messages,
-    )
-    result = response.output_parsed
-    if response.status != "completed" or result is None:
-        raise RuntimeError(f"未取得结构化回复（{response.status}）")
-    if result.message is not None and not result.message.strip():
-        raise ValueError("回复内容不能为空")
-    return result
+    tables: list[str] | None = None
 
 
 def fields(record, *names):
     return {key: record[key] for key in names if key in record}
 
 
-def overview(context, exclude=None):
-    """补看清单时只列出未选中的记录，不再附带整段对话。"""
-    def remaining(kind):
-        selected = exclude[kind] if exclude else ()
-        return (row for key, row in context[kind].items() if key not in selected)
-
+def overview(context):
     return {
-        "tools": [[tool["name"], tool["summary"]] for tool in remaining("tools")],
+        "tools": [[tool["name"], tool["summary"]] for tool in context["tool_overview"]],
         "resources": [
             [row["id"], row["type"], row["format"], row["summary"]]
-            for row in remaining("resources")
+            for row in context["resources"].values()
         ],
         "objects": [
             {
                 **fields(row, "id", "name", "type", "format", "task_id"),
-                "properties": {k: v for k, v in row["properties"].items() if k != "source" and v != []},
+                "properties": {k: v for k, v in row["properties"].items() if k not in ("source", "matrices", "csv_schema") and v != []},
             }
-            for row in remaining("objects")
+            for row in context["objects"].values()
         ],
         "tasks": [
-            fields(row, "id", "status", "summary") for row in remaining("tasks")
+            fields(row, "id", "status", "summary")
+            | ({"reply_language": row["reply_language"]} if row.get("reply_language") else {})
+            for row in context["tasks"].values()
         ],
     }
 
@@ -83,8 +52,19 @@ def previous_messages(messages):
     return []
 
 
-def select(client, model, context):
+def initial_information(context):
     info = overview(context)
-    catalog = {key: info.pop(key) for key in ("tools", "resources")}
+    modules = defaultdict(list)
+    described = []
+    names = set(available_names())
+    for name, summary in info.pop("tools"):
+        if summary and name not in names:
+            described.append([name, summary])
+        else:
+            names.add(name)
+    for name in sorted(names):
+        module, _, member = name.rpartition(".")
+        modules[module].append(member)
+    catalog = {"tools": described, "modules": modules, "resources": info.pop("resources")}
     info.update(messages=previous_messages(context["messages"]), current=context["current"])
-    return ask(client, model, SELECT, info, Selection, catalog=catalog)
+    return catalog, info

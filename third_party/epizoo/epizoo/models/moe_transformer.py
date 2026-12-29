@@ -11,20 +11,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 from transformers import BertConfig
 
-from flash_attn.bert_padding import (
-    index_first_axis_residual,
-    pad_input,
-    unpad_input,
-)
-from flash_attn.modules.block import Block
-from flash_attn.modules.mha import MHA
-from flash_attn.modules.mlp import FusedMLP, Mlp
-
-try:
-    from flash_attn.ops.fused_dense import FusedDense
-except ImportError:
-    FusedDense = None
-
 
 class SparseMoEFeedForward(nn.Module):
     """
@@ -124,6 +110,7 @@ def create_mixer_cls(
     Build FlashAttention MHA class for a transformer block.
     """
 
+    from flash_attn.modules.mha import MHA
     rotary_kwargs = {}
 
     if getattr(config, "position_embedding_type", "absolute") == "rotary":
@@ -167,6 +154,7 @@ def create_mlp_cls(
             normalize_topk=getattr(config, "normalize_topk", True),
         )
 
+    from flash_attn.modules.mlp import FusedMLP, Mlp
     fused_mlp = getattr(config, "fused_mlp", False)
 
     if fused_mlp:
@@ -209,6 +197,7 @@ def create_transformer_block(
     Create one FlashAttention-compatible transformer block.
     """
 
+    from flash_attn.modules.block import Block
     last_layer_subset = getattr(config, "last_layer_subset", False)
     cross_attn = last_layer_subset and layer_idx == config.num_hidden_layers - 1
 
@@ -299,6 +288,7 @@ class BertEncoderMoE(nn.Module):
 
             return hidden_states
 
+        from flash_attn.bert_padding import index_first_axis_residual, pad_input, unpad_input
         batch_size, seq_len = hidden_states.shape[:2]
 
         hidden_states, indices, cu_seqlens, max_seqlen_in_batch, _ = unpad_input(

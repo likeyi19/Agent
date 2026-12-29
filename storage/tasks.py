@@ -3,16 +3,16 @@
 from .database import new_id, now
 
 
-def create_task(db, conversation_id, message_ids=None, status="pending", *, summary=None):
+def create_task(db, conversation_id, message_ids=None, status="pending", *, summary=None, reply_language=None):
     """创建科研任务并关联任务相关消息。"""
     row = db.execute(
         """
         INSERT INTO tasks (
-            id, conversation_id, status, created_at, summary
-        ) VALUES (?, ?, ?, ?, ?)
+            id, conversation_id, status, created_at, summary, reply_language
+        ) VALUES (?, ?, ?, ?, ?, ?)
         RETURNING *
         """,
-        (new_id(), conversation_id, status, now(), summary),
+        (new_id(), conversation_id, status, now(), summary, reply_language),
     ).fetchone()
 
     task = dict(row)
@@ -90,15 +90,16 @@ def list_tasks(db, conversation_id, status=None, message_id=None):
     return [dict(row) for row in rows]
 
 
-def update_task(db, conversation_id, task_id, status=None, *, summary=None):
-    """只更新本次给出的状态和概览。"""
+def update_task(db, conversation_id, task_id, status=None, *, summary=None, reply_language=None):
+    """只更新本次给出的状态、概览和回复语言。"""
     cursor = db.execute(
         """
         UPDATE tasks
-        SET status = COALESCE(?, status), summary = COALESCE(?, summary)
+        SET status = COALESCE(?, status), summary = COALESCE(?, summary),
+            reply_language = COALESCE(?, reply_language)
         WHERE conversation_id = ? AND id = ?
         """,
-        (status, summary, conversation_id, task_id),
+        (status, summary, reply_language, conversation_id, task_id),
     )
 
     return cursor.rowcount > 0

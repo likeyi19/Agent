@@ -67,17 +67,18 @@ def global_TFIDF(adata, cCRE_document_frequency):
     adata_copy = adata.copy()
 
     # Step 1: Compute the reciprocal of column sums (document frequency)
-    cCRE_doc_frequency_inv = csr_matrix(np.reciprocal(cCRE_document_frequency))
+    frequency = np.asarray(cCRE_document_frequency)
+    cCRE_doc_frequency_inv = csr_matrix(np.reciprocal(frequency, dtype=np.result_type(frequency, np.float32)))
 
     # Step 2: Compute row sums (total counts per cell)
-    row_sums = adata_copy.X.sum(axis=1)
-    row_sums_inv = csr_matrix(np.reciprocal(row_sums.A.flatten()))  # Convert to CSR matrix for sparse multiplication
+    row_sums = adata_copy.X.sum(axis=1, dtype=np.result_type(adata_copy.X.dtype, np.float32))
+    row_sums_inv = csr_matrix(np.reciprocal(np.asarray(row_sums).ravel()))  # Convert to CSR matrix for sparse multiplication
 
     # Step 3: Normalize rows by row sums
-    adata_copy.X = adata_copy.X.multiply(row_sums_inv.T)
+    adata_copy.X = csr_matrix(adata_copy.X).multiply(row_sums_inv.T).tocsr()
 
     # Step 4: Normalize columns by document frequency
-    adata_copy.X = adata_copy.X.multiply(cCRE_doc_frequency_inv)
+    adata_copy.X = adata_copy.X.multiply(cCRE_doc_frequency_inv).tocsr()
 
     # Step 5: Apply log transformation to all non-zero elements
     adata_copy.X.data = np.log1p(10000 * adata_copy.X.data)

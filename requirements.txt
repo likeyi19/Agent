@@ -1,0 +1,6 @@
+# Full Python environment. Install the matching PyTorch and FlashAttention builds first.
+-e .[science]
+torch-geometric==2.6.1
+-e ./third_party/epiagent
+-e ./third_party/epizoo[sequence,interpret]
+-e ./third_party/episcanpy

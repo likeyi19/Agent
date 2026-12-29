@@ -1,8 +1,10 @@
 """科研任务及操作执行。"""
 
+from asyncio import CancelledError
 from pathlib import Path
 from threading import Lock
 
+from science.visualization import configure_fonts
 from storage.catalog import load_tools
 from storage.conversations import conversation_dir
 from storage.database import connect, new_id, now
@@ -14,6 +16,7 @@ from .inputs import (
     make_input_resolver,
     prepare_inputs,
     resolve_parameters,
+    references,
 )
 from .invoke import invoke
 from .output import inplace_refs, prepare_output_paths, save_outputs
@@ -40,6 +43,17 @@ def _invoke(tool, parameters, output_dir):
             settings.figdir = previous
 
 
+def whole_inputs(operations, tools, objects):
+    """同批需要完整对象或原地写入时，成员引用与宿主共享内存。"""
+    whole = set()
+    for op in operations:
+        for ref in references(op["parameters"]):
+            if ref.get("field") is None:
+                whole.add(ref["ref"])
+        whole.update(inplace_refs(op, tools[op["tool_id"]], objects, None, potential=True))
+    return whole
+
+
 def execute_task(
     data_root,
     conversation,
@@ -55,6 +69,7 @@ def execute_task(
     finalize=True,
 ):
     """按计划执行。成功后 preloaded 只保留按成果 UUID 索引的本批内存结果。"""
+    configure_fonts()
     conversation_id = conversation["id"]
     directory = conversation_dir(data_root, conversation).resolve()
 
@@ -64,6 +79,7 @@ def execute_task(
     running_id = None
     completed = {}
     failure = None
+    canceled = False
     unsafe_refs = ()
 
     with connect(data_root) as db:
@@ -93,6 +109,7 @@ def execute_task(
                 loaded,
                 completed,
                 preloaded,
+                whole=whole_inputs(operations, tools, objects),
             )
 
             if not update_task(db, conversation_id, task_id, "running"):
@@ -126,16 +143,23 @@ def execute_task(
                 try:
                     parameters = resolve_parameters(operation, tool, resolve_input)
                     operation_dir = output_dir / operation_id
-                    paths = prepare_output_paths(tool, parameters, directory, operation_dir)
+                    paths = prepare_output_paths(tool, parameters, directory, operation_dir,
+                                                 operation.get("outputs", ()))
+                    # 长时间调用开始前即可通过操作记录找到输出目录。
+                    if "out_dir" in paths:
+                        operation["parameters"].update(paths)
+                        update_operation(db, task_id, operation_id, parameters=operation["parameters"])
+                        db.commit()
                     invoking = True
                     loaded[operation_id] = _invoke(tool, parameters, operation_dir)
-                except Exception as error:
+                except (CancelledError, Exception) as error:
                     failure = error
+                    canceled = isinstance(error, CancelledError)
                     if invoking:
-                        unsafe_refs = set(inplace_refs(operation, tool, objects, None))
+                        unsafe_refs = set(inplace_refs(operation, tool, objects, None, potential=True))
                     changes = {
-                        "status": "failed", "completed_at": now(),
-                        "error": f"{type(error).__name__}: {error}",
+                        "status": "canceled" if canceled else "failed", "completed_at": now(),
+                        "error": None if canceled else f"{type(error).__name__}: {error}",
                     }
                 else:
                     changes = {"status": "completed", "completed_at": now(), "error": None}
@@ -152,7 +176,7 @@ def execute_task(
 
             db.commit()
 
-            output_cache = {}
+            output_cache, export_errors = {}, {}
             with db:
                 outputs, replaced = save_outputs(
                     db,
@@ -168,10 +192,18 @@ def execute_task(
                     previous_outputs,
                     output_cache=output_cache,
                     unsafe_refs=unsafe_refs,
+                    export_errors=export_errors,
                 )
+                for oid, message in export_errors.items():
+                    completed[oid].update(status="failed", error=message)
+                    update_operation(db, task_id, oid, status="failed", error=message)
+                    if failure is None:
+                        failure = ValueError(message)
 
                 status = "completed" if finalize else "pending"
-                update_task(db, conversation_id, task_id, "failed" if failure is not None else status)
+                if failure is not None:
+                    status = "canceled" if canceled else "failed"
+                update_task(db, conversation_id, task_id, status)
 
         except Exception as error:
             if running_id is not None:
@@ -199,7 +231,7 @@ def execute_task(
             if old_file.is_relative_to(task_dir):
                 old_file.unlink(missing_ok=True)
 
-        # 独立调用保留原异常，Agent 根据操作状态和已登记成果生成回复。
-        if failure is not None and finalize:
+        # 取消时也先登记已完成的成果，再退出本次请求，避免进入后续规划。
+        if failure is not None and (finalize or canceled):
             raise failure
         return outputs

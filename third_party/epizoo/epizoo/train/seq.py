@@ -14,6 +14,7 @@ from torch import amp
 from tqdm import tqdm
 from transformers import get_cosine_schedule_with_warmup
 
+from ._checkpoint import save_checkpoint
 from epizoo.inference.utils import get_device
 from epizoo.train.loss import CosineMSELogLoss
 
@@ -349,26 +350,7 @@ class EpiZooSeqTrainer:
     ) -> str:
         if name is None:
             name = f"step_{self.global_step}.pth"
-
-        path = os.path.join(
-            self.cfg.output_dir,
-            name,
-        )
-
-        torch.save(
-            self.model.state_dict(),
-            path,
-        )
-
-        self.recent_ckpts.append(path)
-
-        while len(self.recent_ckpts) > self.cfg.keep_last:
-            old_path = self.recent_ckpts.pop(0)
-            if os.path.exists(old_path):
-                os.remove(old_path)
-
-        print(f"Checkpoint saved to {path}")
-        return path
+        return save_checkpoint(self, name)
 
     def _setup_dirs(self):
         os.makedirs(

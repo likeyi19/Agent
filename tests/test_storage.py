@@ -130,7 +130,8 @@ class StorageTest(unittest.TestCase):
             self.assertNotIn("properties", catalog.list_resources(db)[0])
             tid, rid = self.tool["id"], resource["id"]
             self.assertEqual(catalog.load_tools(db, tid), {tid: self.tool})
-            self.assertEqual(catalog.load_resources(db, [rid])[rid], dict(resource, object_id=None))
+            for ids in ([rid], {rid, new_id()}):
+                self.assertEqual(catalog.load_resources(db, ids), {rid: dict(resource, object_id=None)})
             self.assertEqual(catalog.load_tools(db, []), {})
 
     def test_object_properties_and_content(self):

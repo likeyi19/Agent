@@ -3,13 +3,13 @@
 import h5py
 import numpy as np
 import pandas as pd
-import polars as pl
-import snapatac2 as snap
 
-from anndata import AnnData
 from scipy import sparse
+from .portable import instance
 
+from .h5ad import matrices
 from .readers import read_data
+from .tables import csv_schema
 
 
 ANNOTATIONS = (
@@ -26,13 +26,16 @@ ANNOTATIONS = (
 FIELD_GROUPS = (*ANNOTATIONS, "columns", "keys")
 
 
-def get_properties(data):
+def get_properties(data, *, saved=False):
     """从已有内存对象获取科研属性。"""
 
-    if isinstance(data, (AnnData, snap.AnnData)):
+    if instance(data, "anndata", "AnnData") or instance(data, "snapatac2", "AnnData"):
         properties = {
             "shape": list(data.shape),
         }
+
+        if instance(data, "anndata", "AnnData") and not data.isbacked:
+            properties["matrices"] = matrices(data)
 
         for name in ANNOTATIONS:
             value = getattr(data, name, None)
@@ -47,14 +50,33 @@ def get_properties(data):
 
         return properties
 
-    if isinstance(data, (pd.DataFrame, pl.DataFrame)):
+    if isinstance(data, pd.Index):
+        props = {"shape": list(data.shape), "dtype": str(data.dtype)}
+        if saved:
+            props["csv_schema"] = csv_schema(pd.DataFrame(index=data))
+        return props
+
+    if isinstance(data, (pd.DataFrame, pd.Series)):
+        # 只记录 CSV 不能从单层表头推断的轴层数。
+        headers = data.columns.nlevels if isinstance(data, pd.DataFrame) else 1
+        axes = [data.index.nlevels, headers]
+        meta = {"csv_axes": axes} if axes != [1, 1] else {}
+        if saved:
+            meta["csv_schema"] = csv_schema(data)
+        if isinstance(data, pd.Series):
+            return {**meta, "shape": list(data.shape), "dtype": str(data.dtype)}
+    else:
+        meta = {}
+
+    if isinstance(data, pd.DataFrame) or instance(data, "polars", "DataFrame"):
         return {
+            **meta,
             "shape": list(data.shape),
             "columns": list(map(str, data.columns)),
             "dtypes": list(map(str, data.dtypes)),
         }
 
-    if isinstance(data, (pd.Series, pl.Series)):
+    if instance(data, "polars", "Series"):
         return {
             "shape": list(data.shape),
             "dtype": str(data.dtype),
@@ -83,7 +105,7 @@ def read_properties(path, format, data_type=None):
 
     if format == "h5ad":
         with h5py.File(path, "r") as file:
-            properties = {}
+            properties = {"matrices": matrices(file)}
 
             def text(value):
                 if isinstance(value, bytes):
@@ -163,6 +185,7 @@ def read_properties(path, format, data_type=None):
         }
 
     if format == "parquet":
+        import polars as pl
         schema = pl.read_parquet_schema(path)
 
         return {
@@ -198,7 +221,7 @@ def describe(obj, directory, loaded, *, content=False):
             actual = get_properties(value)
     else:
         required = {
-            "h5ad": ("shape", *ANNOTATIONS),
+            "h5ad": ("shape", "matrices", *ANNOTATIONS),
             "npy": ("shape", "dtype", "sparse"),
             "npz": () if "keys" in known else ("shape", "sparse"),
             "csv": ("columns",),
@@ -215,7 +238,21 @@ def describe(obj, directory, loaded, *, content=False):
 
 
 def result_value(value):
-    """只将标量和指标字典交给执行后总结，不传矩阵、向量和图形。"""
+    """提供指标及保留全部行列和标签的表格。"""
+    if instance(value, "polars", "Series"):
+        value = value.to_frame()
+    if instance(value, "polars", "DataFrame"):
+        return {"shape": list(value.shape), "preview_csv": value.write_csv()}
+    if isinstance(value, pd.Index):
+        return {"shape": list(value.shape), "preview_csv": pd.DataFrame(index=value).to_csv(na_rep="<missing>")}
+    if isinstance(value, np.ndarray) and value.ndim == 1:
+        value = pd.Series(value)
+    if isinstance(value, (pd.Series, pd.DataFrame)):
+        table = value.to_frame() if isinstance(value, pd.Series) else value
+        return {
+            "shape": list(table.shape),
+            "preview_csv": table.to_csv(na_rep="<missing>"),
+        }
     if isinstance(value, np.generic):
         value = value.item()
     if isinstance(value, (str, int, float, bool)):

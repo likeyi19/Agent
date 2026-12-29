@@ -85,12 +85,14 @@ def generate_adata_for_OSP(adata,
         raise ValueError("Reference must contain exactly the selected resting and stimulated contrast")
     pre = np.flatnonzero(labels == pre_label)
     post = np.flatnonzero(labels == post_label)
-    embeddings = adata.obsm[cell_embedding_key]
-    if isinstance(embeddings, torch.Tensor):
-        embeddings = embeddings.detach().cpu().numpy()
-    embeddings = np.asarray(embeddings)
-    if not np.isfinite(embeddings).all() or (~np.any(embeddings != 0, axis=1)).any():
-        raise ValueError("Cosine OT needs finite, nonzero embeddings")
+    # Replaying known pairs needs no new encoder pass.
+    embeddings = adata.obsm[cell_embedding_key] if _pairs is None else adata.obsm.get(cell_embedding_key)
+    if embeddings is not None:
+        if isinstance(embeddings, torch.Tensor):
+            embeddings = embeddings.detach().cpu().numpy()
+        embeddings = np.asarray(embeddings)
+        if not np.isfinite(embeddings).all() or (~np.any(embeddings != 0, axis=1)).any():
+            raise ValueError("Cosine OT needs finite, nonzero embeddings")
     groups = [(pre, post)]
     if cell_type_label is not None:
         types = obs[cell_type_label]
@@ -131,7 +133,7 @@ def generate_adata_for_OSP(adata,
     rows['transport_mass'] = np.where(mapped, masses[inputs], np.nan)
     rows.index = pd.Index(np.arange(len(rows)).astype(str))
     result = sc.AnnData(adata.X[outputs].copy(), obs=rows, var=adata.var.copy(),
-                        obsm={cell_embedding_key: embeddings[inputs]}, uns=adata.uns.copy())
+                        obsm={} if embeddings is None else {cell_embedding_key: embeddings[inputs]}, uns=adata.uns.copy())
     result.uns['osp_matching_mode'] = 'global' if cell_type_label is None else 'cell_type'
     return result
 

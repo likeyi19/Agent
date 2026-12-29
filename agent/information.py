@@ -1,8 +1,9 @@
 """LLM、补参界面和执行回复共用的科研信息。"""
 
-from llm.selection import fields, previous_messages
-from runtime.inputs import input_ids, is_reference
-from science.formats.properties import FIELD_GROUPS, describe
+from llm.selection import fields
+from runtime.inputs import input_ids, is_reference, make_input_resolver
+from science.formats.properties import FIELD_GROUPS, describe, result_value
+from science.visualization import figure_preview
 from storage.conversations import conversation_dir
 from storage.database import connect
 from storage.objects import load_objects, update_object
@@ -49,6 +50,13 @@ def inspect_objects(data_root, conversation, objects, ids, loaded, *, content=Fa
         if is_reference(obj.get("content")):
             # 成员引用是定位信息，不能把 ref、field、key 当成科研属性。
             continue
+        if content and key not in extra and obj["type"] == "figure" and obj["path"]:
+            try:
+                values[key] = figure_preview(obj, directory / obj["path"], loaded)
+            except Exception as error:
+                # 可选预览失败不影响已成功的绘图或下载。
+                values[key] = {"preview_unavailable": str(error)}
+            continue
         props, value = describe(obj, directory, loaded, content=content and key not in extra)
         if props:
             additions[key] = props
@@ -68,26 +76,57 @@ def inspect_objects(data_root, conversation, objects, ids, loaded, *, content=Fa
     return values
 
 
-def messages_for(context, task_ids, *, include_previous=True):
-    """规划时补充上一轮交流。执行后只看相关任务，最新消息单独提供。"""
+def table_contents(data_root, conversation, context, ids, *, budget=None):
+    """随执行结果附送时只给预算内的完整表。显式查阅不限制正文。"""
+    directory = conversation_dir(data_root, conversation)
+    objects = context["objects"]
+    resolve = make_input_resolver(
+        data_root, directory, objects, context["resources"], context["loaded"], {}, whole=set(),
+    )
+    values = {}
+    for key in dict.fromkeys(ids):
+        if budget == 0:
+            break
+        obj = objects[key]
+        try:
+            if obj["type"] in ("table", "vector", "Index") or obj["format"] == "parquet":
+                value = result_value(resolve(key))
+                if budget is not None:
+                    size = len(value["preview_csv"])
+                    if size > budget:
+                        continue
+                    budget -= size
+                values[key] = value
+            elif obj["format"] == "csv" and obj["path"]:
+                # 上传文件及工具直接写出的 CSV 不带内部类型信息，按原文查阅。
+                values[key] = {"preview_csv": (directory / obj["path"]).read_text(encoding="utf-8-sig")}
+        except Exception as error:
+            if budget is None:
+                values[key] = {"preview_unavailable": str(error)}
+    return values
+
+
+def messages_for(context, task_ids):
     ids = {mid for tid in task_ids for mid in context["tasks"][tid]["messages"]}
-    if include_previous:
-        ids.update(m["id"] for m in previous_messages(context["messages"]))
     return [msg for msg in context["messages"] if msg["id"] in ids]
 
 
 def operation_info(op, tools):
     return {
         "tool": tools[op["tool_id"]]["name"],
-        **fields(op, "id", "parameters", "status", "error"),
+        **fields(op, "id", "parameters", "save", "save_inputs", "outputs", "status", "error", "result"),
     }
 
 
 def object_info(obj, values):
     result = fields(obj, "id", "name", "type", "format", "task_id", "properties")
+    result["properties"] = {k: v for k, v in obj["properties"].items() if k != "csv_schema"}
     key = obj["id"]
     if key in values:
-        result["content"] = values[key]
+        if isinstance(values[key], tuple) and obj["type"] == "figure":
+            result["preview"] = "attached"
+        else:
+            result["content"] = values[key]
     elif is_reference(obj.get("content")):
         result["content"] = obj["content"]
     return result
@@ -97,7 +136,7 @@ def build_information(context, selected, values, task_id, outputs):
     tools = context["tools"]
     # 只给输入概览和已请求的详情。已登记的成果只在 outputs 中出现一次。
     refs = {
-        ref for op in context["plans"].get(task_id, [])
+        ref for tid in selected["tasks"] for op in context["plans"].get(tid, [])
         for ref in input_ids(op["parameters"])
     }
     inputs = refs & context["objects"].keys()
@@ -125,7 +164,6 @@ def build_information(context, selected, values, task_id, outputs):
             }
             for key in sorted(selected["tasks"])
         ],
-        "messages": messages_for(context, selected["tasks"], include_previous=not outputs),
+        "messages": messages_for(context, selected["tasks"]),
         "current_task_id": task_id,
-        "current": context["current"],
     }

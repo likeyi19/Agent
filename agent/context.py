@@ -1,17 +1,14 @@
 """登记用户消息、选择信息、创建或继续科研任务。"""
 
-from llm.selection import fields, select
+from catalog import tools as tool_index
 from runtime.inputs import input_ids, map_references
 from runtime.output import planned_parameters
 from storage.catalog import list_resources, list_tools, load_tools
-from storage.conversations import append_message
 from storage.database import connect
 from storage.objects import list_objects
 from storage.operations import create_operation, list_operations
 from storage.overview import read_history
 from storage.tasks import add_task_messages, create_task, update_task
-
-from .interaction import reply
 
 
 def copy_operations(db, source_id, task_id, context):
@@ -35,7 +32,8 @@ def copy_operations(db, source_id, task_id, context):
         parameters = map_references(old["parameters"], remap)
         op = create_operation(
             db, task_id, old["tool_id"],
-            planned_parameters(tool, parameters), position=len(copied),
+            planned_parameters(tool, parameters, old.get("outputs", ())), position=len(copied), save=old["save"],
+            save_inputs=old.get("save_inputs"), outputs=old.get("outputs"),
         )
         replacements[old["id"]] = op["id"]
         copied.append(op)
@@ -46,14 +44,19 @@ def copy_operations(db, source_id, task_id, context):
 
 def read_context(db, conversation_id):
     tasks, messages = read_history(db, conversation_id)
-    tools = sorted(list_tools(db), key=lambda tool: tool["name"])
+    tools = list_tools(db)
+    index = tool_index()
+    # 历史操作保留全部工具身份。概览只取固定入口，运行时可用名称由 available_names 补充。
+    fixed = [t for t in tools if index.get(t["name"], {}).get("id") == t["id"]]
     resources = sorted(list_resources(db), key=lambda resource: resource["id"])
     objects = list_objects(db, conversation_id)
     return {
+        "tool_overview": sorted(fixed, key=lambda tool: tool["name"]),
         "tools": {tool["id"]: tool for tool in tools},
         "tool_ids": {tool["name"]: tool["id"] for tool in tools},
         "resources": {r["id"]: r for r in resources},
-        "objects": {obj["id"]: obj for obj in objects},
+        # 文件集合在附加时已展开成有序成员，集合本身不作为科研输入。
+        "objects": {obj["id"]: obj for obj in objects if obj["type"] != "collection"},
         "tasks": tasks,
         "plans": {},
         "messages": messages,
@@ -61,29 +64,31 @@ def read_context(db, conversation_id):
     }
 
 
-def first_turn(client, model, data_root, conversation_id, content, attachments=None):
-    """第一轮只决定消息归属和要查阅的信息。"""
-    with connect(data_root) as db:
-        context = read_context(db, conversation_id)
-        current = append_message(db, conversation_id, "user", content, attachments)
-    context["current"] = fields(current, "id", "role", "content", "attachments")
-    tasks = context["tasks"]
-    decision = select(client, model, context)
+def bind_task(data_root, conversation_id, context, decision):
+    """用户消息的第一次有效决策确定任务归属，后续工具调用不重复创建任务。"""
+    tasks, current = context["tasks"], context["current"]
+    content = current["content"]
+    if not decision.action:
+        raise ValueError("缺少任务归属")
     task = tasks[decision.task_id] if decision.task_id is not None else None
+    language = decision.reply_language or (task and task["reply_language"])
+    if decision.action in ("ask", "present"):
+        context["current"]["query"] = decision.action
     message_ids = []
 
     with connect(data_root) as db:
-        if decision.new_task:
+        if decision.action == "new":
             source = task
-            task = create_task(db, conversation_id, summary=decision.task_summary or content)
+            task = create_task(db, conversation_id, summary=decision.task_summary or content,
+                               reply_language=language)
             task.update(messages=[], operations=[])
             if source is not None:
                 if source["status"] == "running":
                     raise ValueError("原任务正在执行")
                 task["operations"] = copy_operations(db, source["id"], task["id"], context)
-                if len(task["operations"]) < len(source["operations"]):
-                    decision.tasks.append(source["id"])
-                    decision.tools.extend(name for name, _ in source["operations"])
+                if decision.more and len(task["operations"]) < len(source["operations"]):
+                    decision.more.tasks.append(source["id"])
+                    decision.more.tools.extend(name for name, _ in source["operations"])
                 # 复用原需求的消息关联，不复制正文、结果或历史回复。
                 related = set(source["messages"])
                 message_ids.extend(
@@ -91,16 +96,17 @@ def first_turn(client, model, data_root, conversation_id, content, attachments=N
                 )
             tasks[task["id"]] = task
             decision.task_id = task["id"]
-        elif task and decision.task_summary and decision.task_summary != task["summary"]:
-            task["summary"] = decision.task_summary
-            update_task(db, conversation_id, task["id"], summary=task["summary"])
+        elif decision.action == "continue":
+            if not task or task["status"] != "pending":
+                raise ValueError("只能继续待处理任务")
+            summary = decision.task_summary or task["summary"]
+            if summary != task["summary"] or language != task["reply_language"]:
+                task.update(summary=summary, reply_language=language)
+                update_task(db, conversation_id, task["id"], summary=summary, reply_language=language)
 
         message_ids.append(current["id"])
-        if task is not None:
+        # 查阅期间不把原任务标记为当前作业，取消提问不应取消待补参任务。
+        if task is not None and "query" not in context["current"]:
             add_task_messages(db, task, message_ids)
             task["messages"].extend(message_ids)
-        if decision.message is not None:
-            context["reply"] = reply(db, conversation_id, task, decision.message,
-                                     complete=decision.task_complete)
-
-    return decision, context
+    return task, language

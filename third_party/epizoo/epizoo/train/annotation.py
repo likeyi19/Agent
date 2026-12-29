@@ -6,15 +6,14 @@ import csv
 import os
 import time
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Dict, Optional
 
-import numpy as np
 import torch
 import torch.nn as nn
 from torch import amp
 from torch.optim.lr_scheduler import LambdaLR
 
+from ._checkpoint import save_checkpoint
 from epizoo.metrics import compute_classification_metrics
 from epizoo.models.lora import freeze_module
 
@@ -89,7 +88,8 @@ class EpiZooAnnotationTrainer:
             enabled=self.cfg.use_amp and self.device.type == "cuda",
         )
 
-        self._init_log_file()
+        if self.cfg.log_file is not None:
+            self._init_log_file()
 
     def train(self):
         self.model.train()
@@ -117,8 +117,8 @@ class EpiZooAnnotationTrainer:
                 if self.global_step % self.cfg.log_steps == 0:
                     self._log_train(running)
                     running = self._empty_running()
-                elif (finish or self.global_step == self.cfg.max_steps) and hasattr(self, "_history_observer"):
-                    self._observe("train", running["loss"] / running["steps"], running["steps"])
+                elif finish or self.global_step == self.cfg.max_steps:
+                    self._log_train(running)
 
                 if self.val_loader is not None and self.global_step % self.cfg.eval_steps == 0:
                     if hasattr(self, "_validation_observer"):
@@ -171,6 +171,7 @@ class EpiZooAnnotationTrainer:
                 self.cfg.grad_clip,
             )
 
+        self._iteration_lr = self.optimizer.param_groups[0]["lr"]
         self.scaler.step(self.optimizer)
         self.scaler.update()
         self.scheduler.step()
@@ -273,23 +274,7 @@ class EpiZooAnnotationTrainer:
         name: Optional[str] = None,
         keep_recent: bool = True,
     ):
-        if name is None:
-            timestamp = datetime.now().strftime("%Y%m%d%H%M")
-            name = f"{timestamp}_{self.global_step}.pth"
-
-        path = os.path.join(self.cfg.output_dir, name)
-        torch.save(self.model.state_dict(), path)
-
-        if keep_recent:
-            self.recent_ckpts.append(path)
-
-            while len(self.recent_ckpts) > self.cfg.keep_last:
-                old_path = self.recent_ckpts.pop(0)
-
-                if os.path.exists(old_path):
-                    os.remove(old_path)
-
-        print(f"Checkpoint saved to {path}")
+        save_checkpoint(self, name, keep_recent=keep_recent)
 
     def _move_batch(self, batch):
         if isinstance(batch, dict):
@@ -414,7 +399,7 @@ class EpiZooAnnotationTrainer:
 
     def _observe(self, split, loss, steps, acc=None, kappa=None, macro_f1=None):
         self._history_observer(self.global_step, (self.global_step - 1) // len(self.train_loader) + 1,
-                               loss, self.scheduler.get_last_lr()[0], split=split, window_steps=steps,
+                               loss, self._iteration_lr, split=split, window_steps=steps, lr_timing="iteration",
                                aggregation="validation_mean" if split == "val" else "window_mean",
                                acc=acc, kappa=kappa, macro_f1=macro_f1,
                                best_val_loss=None if self.best_val_loss == float("inf") else self.best_val_loss)
@@ -427,6 +412,8 @@ class EpiZooAnnotationTrainer:
         kappa: float,
         macro_f1: float,
     ):
+        if self.cfg.log_file is None:
+            return
         with open(self.log_path, "a", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(

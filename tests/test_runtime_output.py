@@ -1,5 +1,6 @@
 """Output organization and registration within one execution directory."""
 
+from asyncio import CancelledError
 import unittest
 from unittest.mock import patch
 
@@ -94,6 +95,50 @@ class OutputTest(RuntimeFixture, unittest.TestCase):
         self.assertIs(memory[plain,], self.loaded[plain])
         self.assertEqual(objects.load_objects(self.db, self.cid, [r["id"] for r in records]),
                          {r["id"]: r for r in records})
+
+    def test_native_training_cancel_preserves_last_observation(self):
+        from science.models.history import History, directory, read_training, request_finish
+        from web import native
+
+        stage = self.root / "stage"
+        stage.mkdir()
+
+        def interrupt(*args, **kwargs):
+            self.assertTrue((stage / "work").is_dir())
+            self.assertTrue((stage / "objects").is_dir())
+            history = History(directory(stage), {"steps": 10})
+            history.publish(phase="training", executed_iterations=4, train={"loss": 0.25})
+            request_finish(stage)
+            self.assertTrue(history.finish_requested(4))
+            raise CancelledError()
+
+        with patch.object(native.subprocess, "run", side_effect=interrupt), self.assertRaises(CancelledError):
+            native.call(dict(package="epiagent", inputs={}, outputs={}), {}, stage)
+        summary = read_training(stage)["summary"]
+        self.assertEqual(summary["phase"], "canceled")
+        self.assertEqual(summary["executed_iterations"], 4)
+        self.assertEqual(summary["train"], {"loss": 0.25})
+        self.assertFalse((stage / "finish.request").exists())
+
+    def test_late_finish_is_not_an_output(self):
+        from science.models.history import History, directory, request_finish
+
+        op = self.add("native")
+        run = self.directory / "outputs" / self.task / new_id()
+        stage = run / op
+        history = History(directory(stage), {"steps": 3})
+        history.publish(phase="completed", executed_iterations=3, completion_reason="completed")
+        request_finish(stage)
+        self.assertFalse(history.marker.exists())
+        history.marker.touch()  # 模拟并发请求在收尾后才写入。
+        (stage / "empty.txt").touch()
+        records, _ = output.save_outputs(
+            self.db, self.directory, run, self.cid, self.task,
+            operations.list_operations(self.db, self.task), {t["id"]: t for t in self.tools.values()},
+            {}, {}, {},
+        )
+        self.assertEqual({r["properties"]["source"][-1] for r in records},
+                         {"completed/training.json", "completed/training_summary.json", "empty.txt"})
 
     def test_no_independent_output(self):
         operation = self.add("builtins.print", end="")

@@ -11,7 +11,7 @@ def _graph_data(data_class, attributes):
     return data
 
 
-def read_data(path, format, data_type=None):
+def read_data(path, format, data_type=None, *, csv_axes=None, csv_schema=None):
     """根据实际存储格式读取科研数据。"""
     format = format.lower()
 
@@ -31,16 +31,35 @@ def read_data(path, format, data_type=None):
 
         return sparse.load_npz(path)
 
+    if format == "h5" and data_type in ("table", "vector"):
+        import h5py
+        from anndata.io import read_elem
+        with h5py.File(path, "r") as handle:
+            frame = read_elem(handle["value"])
+        return frame.iloc[:, 0] if data_type == "vector" else frame
+
+    if format == "arrow" and data_type in ("table", "vector"):
+        import polars as pl
+        frame = pl.read_ipc(path)
+        return frame.to_series() if data_type == "vector" else frame
+
     if format == "csv":
         import pandas as pd
 
+        if csv_schema:
+            from .tables import read_table
+
+            table = read_table(path, csv_schema, data_type == "vector")
+            return table.index if data_type == "Index" else table
+
+        levels, headers = csv_axes or (1, 1)
         data = pd.read_csv(
-            path,
-            index_col=0 if data_type in ("table", "vector") else None,
+            path, header=list(range(headers)) if headers > 1 else 0,
+            index_col=list(range(levels)) if data_type in ("table", "vector") else None,
         )
 
         if data_type == "vector":
-            return data.iloc[:, 0]
+            return data.iloc[:, 0].copy()
 
         return data
 

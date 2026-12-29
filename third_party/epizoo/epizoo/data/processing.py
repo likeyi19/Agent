@@ -101,7 +101,9 @@ def compute_tfidf(
         idf=idf,
         scale_factor=scale_factor,
         dtype=dtype,
-    ).tocsr()
+    )
+    if _is_sparse(tfidf):
+        tfidf = tfidf.tocsr()
 
     if store == "X":
         tfidf_adata.X = tfidf

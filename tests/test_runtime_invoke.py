@@ -5,10 +5,8 @@ import unittest
 from copy import deepcopy
 from functools import singledispatch
 
-import anndata
 import numpy as np
 import pandas as pd
-import scanpy as sc
 from matplotlib.figure import Figure
 
 from runtime.invoke import invoke
@@ -58,6 +56,7 @@ def _(value):
 
 
 def sample():
+    import anndata
     return anndata.AnnData(np.array([[1., 3.], [2., 4.], [5., 1.]]))
 
 
@@ -122,6 +121,7 @@ class InvokeTest(unittest.TestCase):
 
 class ScientificInvokeTest(unittest.TestCase):
     def test_sparse_tfidf_and_lsi(self):
+        import anndata
         import episcanpy as epi
         from scipy.sparse import csr_matrix
 
@@ -155,6 +155,7 @@ class ScientificInvokeTest(unittest.TestCase):
         np.testing.assert_array_equal(data.X, expected.X)
 
     def test_normalize_and_log_in_place(self):
+        import scanpy as sc
         data, expected = sample(), sample()
         self.assertIsNone(invoke({"name": "scanpy.pp.normalize_total"}, {"adata": data}))
         self.assertIsNone(sc.pp.normalize_total(expected))
@@ -165,6 +166,7 @@ class ScientificInvokeTest(unittest.TestCase):
         self.assertEqual(data.uns, expected.uns)
 
     def test_copy_returns_and_obs_df(self):
+        import scanpy as sc
         for name, native, key in [
             ("scanpy.pp.log1p", sc.pp.log1p, "data"),
             ("scanpy.pp.scale", sc.pp.scale, "data"),
@@ -180,6 +182,7 @@ class ScientificInvokeTest(unittest.TestCase):
         pd.testing.assert_frame_equal(frame, sc.get.obs_df(result.copy(), keys=["1", "0"]))
 
     def test_scanpy_native_kwargs(self):
+        import scanpy as sc
         data, expected = sample(), sample()
         for item in (data, expected):
             item.obsm["X_pca"] = item.X.copy()

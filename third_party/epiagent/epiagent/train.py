@@ -128,8 +128,8 @@ def fine_tune_epiagent_for_UFE(
     num_epochs = (num_steps + len(train_dataloader) - 1) // len(train_dataloader)
     # Training loop
     state = getattr(model, '_agent_resume', None)
-    if (resume_checkpoint is not None or warm_start or extra_steps is not None) and (state is None or not state.parent):
-        raise ValueError('Resume requires a Session-authorized training state')
+    if (resume_checkpoint is not None or warm_start or extra_steps is not None) and state is None:
+        raise ValueError('Provide optimizer state through resume_state')
     if state is not None:
         counters = state.begin(train_dataloader, num_steps, save_steps,
             dict(model=model, optimizer=optimizer, scheduler=lr_scheduler, scaler=scaler),
@@ -203,12 +203,11 @@ def fine_tune_epiagent_for_UFE(
             if is_logging:
                 total_cca_loss += cca_value
                 total_sr_loss += sr_value
-                # Collect accessibility labels and predictions (limit to 10,000 for efficiency)
-                if len(cell_ccre_accessibility_list) < 10000:
-                    cell_ccre_accessibility_list.extend(
-                        ex_cell_ccre_accessibility_for_CCA.cpu().numpy().tolist()
-                    )
-                    predicted_ccre_accessibility_list.extend(predicted_ccre_accessibility)
+                # Collect accessibility labels and predictions
+                cell_ccre_accessibility_list.extend(
+                    ex_cell_ccre_accessibility_for_CCA.cpu().numpy().tolist()
+                )
+                predicted_ccre_accessibility_list.extend(predicted_ccre_accessibility)
 
                 # Log training details every `log_steps` steps
                 if due:
@@ -406,8 +405,8 @@ def fine_tune_epiagent_for_SCA(
 
     # Training loop
     state = getattr(model, '_agent_resume', None)
-    if (resume_checkpoint is not None or warm_start or extra_steps is not None) and (state is None or not state.parent):
-        raise ValueError('Resume requires a Session-authorized training state')
+    if (resume_checkpoint is not None or warm_start or extra_steps is not None) and state is None:
+        raise ValueError('Provide optimizer state through resume_state')
     if state is not None:
         counters = state.begin(train_dataloader, num_steps, save_steps,
             dict(model=model, optimizer=optimizer, scheduler=scheduler, scaler=scaler),
@@ -667,8 +666,8 @@ def fine_tune_epiagent_for_OSP(
     num_epochs = (num_steps + steps_in_epoch - 1) // steps_in_epoch
     # Training loop
     state = getattr(model, '_agent_resume', None)
-    if (resume_checkpoint is not None or warm_start or extra_steps is not None) and (state is None or not state.parent):
-        raise ValueError('Resume requires a Session-authorized training state')
+    if (resume_checkpoint is not None or warm_start or extra_steps is not None) and state is None:
+        raise ValueError('Provide optimizer state through resume_state')
     if state is not None:
         counters = state.begin(train_dataloader, num_steps, save_steps,
             dict(model=model, optimizer=optimizer, scheduler=scheduler, scaler=scaler, classifier=classifier_model),
@@ -680,7 +679,6 @@ def fine_tune_epiagent_for_OSP(
              classification_true_labels, classification_predicted_labels) = counters['window']
         global_step = state.step
         skipped_updates = counters.get('skips', 0)
-        losses = counters.get('losses', [])
     if observer is not None:
         observer(global_step, num_steps, global_step-skipped_updates)
     for epoch in range((global_step-1)//steps_in_epoch if global_step else 0, num_epochs):
@@ -736,7 +734,8 @@ def fine_tune_epiagent_for_OSP(
             scaler.update()
             skipped_updates += int(scaler.get_scale() < previous_scale)
             scheduler.step()
-            losses.append(dict(cca=cca_loss.item(), sr=sr_loss.item(), classification=loss_classification.item(), total=loss.item()))
+            if state is None:
+                losses.append(dict(cca=cca_loss.item(), sr=sr_loss.item(), classification=loss_classification.item(), total=loss.item()))
 
             global_step += 1
             finish = finish_requested(global_step)
@@ -744,11 +743,11 @@ def fine_tune_epiagent_for_OSP(
             report = due or (history is not None and (finish or global_step == num_steps))
             if collect:
                 window_steps += 1
-                cca_value = losses[-1]['cca']
+                cca_value = cca_loss.item() if is_logging else cca_loss.detach()
                 step_cca_loss += cca_value
-                sr_value = losses[-1]['sr']
+                sr_value = sr_loss.item() if is_logging else sr_loss.detach()
                 step_sr_loss += sr_value
-                class_value = losses[-1]['classification']
+                class_value = loss_classification.item() if is_logging else loss_classification.detach()
                 step_class_loss += class_value
                 if report:
                     avg_cca_loss = float(step_cca_loss) / window_steps
@@ -760,13 +759,12 @@ def fine_tune_epiagent_for_OSP(
                 total_cca_loss += cca_value
                 total_sr_loss += sr_value
                 total_class_loss += class_value
-                # Collect accessibility labels (for CCA monitoring) with a limit for efficiency.
+                # Collect accessibility labels (for CCA monitoring).
                 predicted_ccre_accessibility = outputs['predicted_cca_accessibility']
-                if len(cell_ccre_accessibility_list) < 10000:
-                    cell_ccre_accessibility_list.extend(
-                        ex_cell_ccre_accessibility_for_CCA.cpu().numpy().tolist()
-                    )
-                    predicted_ccre_accessibility_list.extend(predicted_ccre_accessibility)
+                cell_ccre_accessibility_list.extend(
+                    ex_cell_ccre_accessibility_for_CCA.cpu().numpy().tolist()
+                )
+                predicted_ccre_accessibility_list.extend(predicted_ccre_accessibility)
 
                 # Accumulate classification true and predicted labels.
                 classification_true_labels.extend(label_for_classification_batch.cpu().numpy().tolist())
@@ -846,7 +844,7 @@ def fine_tune_epiagent_for_OSP(
                 window = (window_steps, step_cca_loss, step_sr_loss, step_class_loss,
                           cell_ccre_accessibility_list, predicted_ccre_accessibility_list,
                           classification_true_labels, classification_predicted_labels) if window_steps else None
-                state.complete(global_step, dict(window=window, skips=skipped_updates, losses=losses))
+                state.complete(global_step, dict(window=window, skips=skipped_updates))
             elif (global_step % save_steps) == 0 and global_step < num_steps:
                 checkpoint_path = os.path.join(save_dir, f"checkpoint_step_{global_step}.pth")
                 torch.save(model.state_dict(), checkpoint_path)
@@ -880,11 +878,11 @@ def fine_tune_epiagent_for_OSP(
     saving = getattr(model, '_checkpoint_observer', None)
     if saving is not None:
         saving()
-    if state is None or not state.split:
+    if state is None:
         torch.save(model.state_dict(), os.path.join(save_dir, "model.pth"))
         torch.save(classifier_model.state_dict(), os.path.join(save_dir, "classifier.pth"))
-    with open(os.path.join(save_dir, "training_metrics.json"), "w") as report:
-        json.dump(dict(losses=losses, **model.training_observations), report, allow_nan=False)
+        with open(os.path.join(save_dir, "training_metrics.json"), "w") as report:
+            json.dump(dict(losses=losses, **model.training_observations), report, allow_nan=False)
     return model
 
 
@@ -998,8 +996,8 @@ def fine_tune_epiagent_for_RDI(
 
     # Training loop
     state = getattr(model, '_agent_resume', None)
-    if (resume_checkpoint is not None or warm_start or extra_steps is not None) and (state is None or not state.parent):
-        raise ValueError('Resume requires a Session-authorized training state')
+    if (resume_checkpoint is not None or warm_start or extra_steps is not None) and state is None:
+        raise ValueError('Provide optimizer state through resume_state')
     if state is not None:
         counters = state.begin(train_dataloader, num_steps, save_steps,
             dict(model=model, optimizer=optimizer, scheduler=scheduler, scaler=scaler, classifier=classifier_model, classifier_optimizer=optimizer_classifier),
@@ -1102,11 +1100,11 @@ def fine_tune_epiagent_for_RDI(
             report = due or (history is not None and (finish or global_step == num_steps))
             if collect:
                 window_steps += 1
-                cca_value = cca_loss.item()
+                cca_value = cca_loss.item() if is_logging else cca_loss.detach()
                 step_cca_loss += cca_value
-                sr_value = sr_loss.item()
+                sr_value = sr_loss.item() if is_logging else sr_loss.detach()
                 step_sr_loss += sr_value
-                class_value = loss_classification.item()
+                class_value = loss_classification.item() if is_logging else loss_classification.detach()
                 step_class_loss += class_value
                 if report:
                     avg_cca_loss = float(step_cca_loss) / window_steps
@@ -1118,13 +1116,12 @@ def fine_tune_epiagent_for_RDI(
                 total_cca_loss += cca_value
                 total_sr_loss += sr_value
                 total_class_loss += class_value
-                # Collect accessibility labels (for CCA monitoring) with a limit for efficiency.
+                # Collect accessibility labels (for CCA monitoring).
                 predicted_ccre_accessibility = outputs['predicted_cca_accessibility']
-                if len(cell_ccre_accessibility_list) < 10000:
-                    cell_ccre_accessibility_list.extend(
-                        ex_cell_ccre_accessibility_for_CCA.cpu().numpy().tolist()
-                    )
-                    predicted_ccre_accessibility_list.extend(predicted_ccre_accessibility)
+                cell_ccre_accessibility_list.extend(
+                    ex_cell_ccre_accessibility_for_CCA.cpu().numpy().tolist()
+                )
+                predicted_ccre_accessibility_list.extend(predicted_ccre_accessibility)
 
                 # Accumulate classification true and predicted labels.
                 classification_true_labels.extend(cell_batch_ids.cpu().numpy().tolist())

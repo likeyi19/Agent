@@ -4,25 +4,11 @@ import json
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
-import polars as pl
-import rustworkx as rx
-import snapatac2 as snap
-from anndata import AnnData
 from matplotlib.axes import Axes
 from plotly.basedatatypes import BaseFigure
-from scipy import sparse
+from .portable import _json_value, instance, write_portable
 
-
-def _json_value(value):
-    """转换 JSON 中的 NumPy 标量。"""
-    if isinstance(value, np.generic):
-        return value.item()
-
-    raise TypeError(
-        f"Object of type {type(value).__name__} "
-        "is not JSON serializable"
-    )
+from . import file_info
 
 
 def _graph_attributes(data):
@@ -36,35 +22,6 @@ def _graph_attributes(data):
     }
 
 
-def file_info(path, data_type=None):
-    """取得已有科研文件的路径、类型及格式。"""
-    path = Path(path)
-    suffixes = path.suffixes
-
-    if len(suffixes) >= 2 and suffixes[-1].lower() in (
-        ".gz", ".bgz", ".bz2", ".xz", ".zst",
-    ):
-        format = "".join(suffixes[-2:]).lstrip(".").lower()
-
-    else:
-        format = path.suffix.lstrip(".").lower()
-
-    if data_type is None or data_type == "file":
-        if format == "h5ad":
-            data_type = "AnnData"
-
-        elif format in (
-            "png", "jpg", "jpeg", "svg",
-            "pdf", "tif", "tiff", "webp",
-        ):
-            data_type = "figure"
-
-        else:
-            data_type = "path"
-
-    return path, data_type, format
-
-
 def write_data(data, path):
     """保存科研对象，返回文件路径、对象类型及存储格式。"""
     if data is None:
@@ -73,57 +30,23 @@ def write_data(data, path):
     if isinstance(data, Path):
         return file_info(data)
 
-    if isinstance(data, AnnData):
-        path = path.with_suffix(".h5ad")
-        data.write_h5ad(path)
-        return path, "AnnData", "h5ad"
+    if not isinstance(data, np.generic):
+        saved = write_portable(data, path)
+        if saved is not None:
+            return saved
 
-    if isinstance(data, snap.AnnData):
+    if instance(data, "snapatac2", "AnnData"):
         path = path.with_suffix(".h5ad")
         data.write(path)
         return path, "AnnData", "h5ad"
 
-    if isinstance(data, snap.AnnDataSet):
+    if instance(data, "snapatac2", "AnnDataSet"):
         path = path.with_suffix(".h5ad")
         data.to_adata(file=path).close()
         return path, "AnnData", "h5ad"
 
-    if sparse.issparse(data):
-        path = path.with_suffix(".npz")
-        sparse.save_npz(path, data)
-        return path, "matrix", "npz"
-
-    if isinstance(data, np.ndarray):
-        if data.dtype.hasobject:
-            data = data.tolist()
-        else:
-            path = path.with_suffix(".npy")
-            np.save(path, data)
-
-            data_type = {
-                1: "vector",
-                2: "matrix",
-            }.get(data.ndim, "array")
-
-            return path, data_type, "npy"
-
-    if isinstance(data, (pd.DataFrame, pd.Series)):
-        path = path.with_suffix(".csv")
-        data.to_csv(path)
-
-        data_type = "vector" if isinstance(data, pd.Series) else "table"
-
-        return path, data_type, "csv"
-
-    if isinstance(data, (pl.DataFrame, pl.Series)):
-        path = path.with_suffix(".parquet")
-
-        if isinstance(data, pl.Series):
-            data.to_frame().write_parquet(path)
-            return path, "vector", "parquet"
-
-        data.write_parquet(path)
-        return path, "table", "parquet"
+    if isinstance(data, np.ndarray) and data.dtype.hasobject:
+        data = data.tolist()
 
     if isinstance(data, Axes):
         data = data.figure
@@ -135,12 +58,13 @@ def write_data(data, path):
 
     if hasattr(data, "savefig"):
         path = path.with_suffix(".png")
-        data.savefig(path)
+        data.savefig(path, bbox_inches="tight")
         return path, "figure", "png"
 
-    if isinstance(data, rx.PyDiGraph):
+    if instance(data, "rustworkx", "PyDiGraph"):
         path = path.with_suffix(".json")
 
+        import rustworkx as rx
         rx.node_link_json(
             data,
             path=str(path),

@@ -117,21 +117,28 @@ def configure(app, root, config):
         return {}
 
     @app.post("/api/account")
-    def account(body: dict, request: Request, response: Response, user=Depends(current)):
+    def account(body: dict, user=Depends(current)):
         username, email = credentials(body)
-        uid = user["id"]
+        if body.get("password"):
+            raise HTTPException(400, "Refresh the page to change your password")
         with connect(root) as db:
-            verify(users.get_user_by_username(db, user["username"]), body.get("current_password"))
-            changes = dict(username=username, email=email)
-            if body.get("password"):
-                changes["password_hash"] = hashed(body["password"])
             try:
-                updated = users.update_user(db, uid, **changes)
+                return users.update_user(db, user["id"], username=username, email=email)
             except sqlite3.IntegrityError:
                 raise HTTPException(409, "taken")
-            if "password_hash" in changes:
-                db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
-                return sign_in(db, request, response, uid)
-            return updated
+
+    @app.post("/api/account/password")
+    def change_password(body: dict, request: Request, response: Response, user=Depends(current)):
+        uid = user["id"]
+        value = hashed(body.get("password"))
+        with connect(root) as db:
+            # Consume the active session in the same transaction as the change.
+            active = db.execute("DELETE FROM sessions WHERE user_id=? AND token_hash=? AND expires_at>?",
+                                (uid, digest(request.cookies[COOKIE]), int(time.time())))
+            if not active.rowcount:
+                raise HTTPException(401, "Sign in again")
+            users.update_user(db, uid, password_hash=value)
+            db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+            return sign_in(db, request, response, uid)
 
     return current

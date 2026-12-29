@@ -16,6 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from catalog import tools as tool_index
 from runtime.functions import standalone
 from storage import catalog, conversations, objects, tasks
+from storage.config import DEFAULT_MODEL, OPENAI_MODELS, model_options
 from storage.database import connect, initialize, new_id
 from . import access, native, views
 from .jobs import Job
@@ -24,31 +25,31 @@ STATIC = Path(__file__).with_name("static")
 
 
 def profiles(config):
-    default = config.get("model")
+    """Only public choices go to the browser. Configured lists may limit the menu."""
+    default = config.get("model") or DEFAULT_MODEL
     choices = config.get("web_models")
     if choices is None:
-        choices = [
-            {"model": key, "label": label, "effort": effort, "efforts": ["low", "medium", "high"]}
-            for key, label, effort in (
-                ("gpt-6.2-sol", "GPT-6.2 Sol", "medium"),
-                ("gpt-6.2-astra", "GPT-6.2 Astra", "high"),
-                ("gpt-6.1-terra", "GPT-6.1 Terra", "medium"),
-                ("gpt-6-luna", "GPT-6 Luna", "medium"),
-                ("gpt-5.6-sol", "GPT-5.6 Sol", "medium"),
-            )
-        ] if default else []
-    if default and not any(m["model"] == default for m in choices):
-        choices = [{"model": default}, *choices]
+        choices = [{"model": name} for name in OPENAI_MODELS]
+        if default not in OPENAI_MODELS:
+            choices.insert(0, {"model": default})
     result = []
     for item in choices:
         provider, model = item.get("provider", "openai"), item["model"]
         primary = provider == "openai" and model == default
-        effort = (config.get("reasoning_effort") if primary else None) or item.get("effort", "medium")
-        efforts = item.get("efforts", [effort] if provider == "openai" else [])
+        builtin = OPENAI_MODELS.get(model) if provider == "openai" else None
+        label, effort, levels = builtin or (model, None, ())
+        if primary:
+            effort = config.get("reasoning_effort") or effort
+        effort = item.get("effort", effort)
+        efforts = list(item.get("efforts", levels or ([effort] if effort else [])))
+        if builtin and any(value not in levels for value in efforts):
+            raise ValueError(f"Unsupported reasoning effort for {model}")
         result.append(dict(profile_id=model if provider=="openai" else provider+"/"+model,
-                           provider_id=provider, model_id=model, display_label=item.get("label", model),
+                           provider_id=provider, model_id=model, display_label=item.get("label", label),
                            is_default=primary, reasoning_efforts=efforts,
                            default_reasoning_effort=effort if effort in efforts else next(iter(efforts),None)))
+    if result and not any(row["is_default"] for row in result):
+        result[0]["is_default"] = True
     return result
 
 
@@ -411,9 +412,7 @@ def create_app(config):
             effort = body.get("reasoning_effort", choice["default_reasoning_effort"])
             if effort is not None and effort not in choice["reasoning_efforts"]:
                 raise HTTPException(400, "Reasoning effort unavailable")
-            model = dict(model=choice["model_id"])
-            if effort:
-                model["reasoning"] = dict(effort=effort)
+            model = model_options(choice["model_id"], effort)
             provider = choice["provider_id"]
             if provider == "openai":
                 api_key = config.get("openai_api_key") or None

@@ -660,12 +660,20 @@ function modelProviderName(id) {
   return id.replace(/[-_]+/g, " ").replace(/\b[a-z]/g, letter => letter.toUpperCase()).trim();
 }
 
+function effortLabel(node, effort) {
+  if (Object.hasOwn(reasoningLabels,effort)) return bindMessage(node, reasoningLabels[effort], state.language);
+  delete node.dataset.presentationText;
+  node.textContent = effort;
+  return node;
+}
+
 function selectModel(choice) {
   modelChoice.value = choice?.profile_id || "";
   const label = element("model-value");
   if (choice) {
     delete label.dataset.presentationText;
-    label.textContent = choice.display_label;
+    const multiple = state.models.some(m=>m.provider_id!==choice.provider_id);
+    label.textContent = multiple ? modelProviderName(choice.provider_id)+" · "+choice.display_label : choice.display_label;
     modelChoice.title = `${choice.display_label} · ${modelProviderName(choice.provider_id)} · ${choice.model_id}`;
   } else {
     bindMessage(label, "error.modelUnavailable", state.language);
@@ -682,9 +690,10 @@ function selectModel(choice) {
     option.tabIndex = -1;
     option.setAttribute("role", "menuitemradio");
     option.value = effort;
-    return bindMessage(option, reasoningLabels[effort], state.language);
+    return effortLabel(option,effort);
   }));
-  updateModelEffort(state.reasoningEfforts.get(modelChoice.value) || choice?.default_reasoning_effort);
+  const saved = state.reasoningEfforts.get(modelChoice.value);
+  updateModelEffort(efforts.includes(saved) ? saved : choice?.default_reasoning_effort);
 }
 
 function updateModelEffort(effort) {
@@ -694,7 +703,8 @@ function updateModelEffort(effort) {
     delete value.dataset.presentationText;
     value.textContent = "";
   } else {
-    bindMessage(value, reasoningLabels[effort], state.language);
+    state.reasoningEfforts.set(modelChoice.value, effort);
+    effortLabel(value,effort);
   }
   for (const option of modelEfforts.children) {
     option.setAttribute("aria-checked", String(option.value === effort));
@@ -1038,7 +1048,6 @@ modelMenu.addEventListener("click", event => {
   const option = event.target.closest('[role="menuitemradio"]');
   if (!option) return;
   if (modelEfforts.contains(option)) {
-    state.reasoningEfforts.set(modelChoice.value, option.value);
     updateModelEffort(option.value);
   } else {
     selectModel(state.models.find(choice => choice.profile_id === option.value));

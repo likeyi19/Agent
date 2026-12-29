@@ -274,6 +274,10 @@ async function initialize() {
   state.user = user;
   if (!user) return accountDialog("login");
   element("account").hidden = deployment !== "online";
+  if (deployment==="online") {
+    element("account-name").textContent = user.username;
+    element("account-name").title = user.username;
+  }
   element("local-files").hidden = deployment !== "local";
   element("recent-toggle").hidden = false;
   Object.assign(state,await api("/api/config"));

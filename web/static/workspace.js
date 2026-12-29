@@ -3,20 +3,24 @@
 // Account, history and path selection share the existing toolbar, dialogs and API.
 function workspaceDialog(title, locked=false) {
   const dialog = node("dialog","form-dialog workspace-dialog");
+  dialog.setAttribute("aria-labelledby","workspace-heading-"+title);
+  document.body.append(dialog);
+  dialog.onclose = ()=>dialog.remove();
+  if (locked) dialog.oncancel = e=>e.preventDefault();
+  return workspaceView(dialog,title,locked ? null : ()=>dialog.close());
+}
+
+function workspaceView(dialog,title,cancel) {
   const header = node("header","section-heading");
   const heading = label(node("h2"),"access."+title);
-  heading.id = "workspace-heading";
-  dialog.setAttribute("aria-labelledby",heading.id);
+  heading.id = dialog.getAttribute("aria-labelledby");
   header.append(heading);
-  if (locked) dialog.oncancel = e=>e.preventDefault();
-  else header.append(action("action.cancel",()=>dialog.close(),"ghost small"));
+  if (cancel) header.append(action("action.cancel",cancel,"ghost small"));
   const form = node("form","dialog-body");
   const error = node("div","workspace-error small");
   error.setAttribute("role","alert");
   const actions = node("footer","dialog-actions");
-  dialog.append(header,form,error,actions);
-  document.body.append(dialog);
-  dialog.onclose = ()=>dialog.remove();
+  dialog.replaceChildren(header,form,error,actions);
   function field(key,type="text",auto="off") {
     const wrap = node("label");
     const input = node("input");
@@ -42,11 +46,13 @@ function workspaceDialog(title, locked=false) {
   }
   function submit(key,fn) {
     form.onsubmit = run(fn);
-    actions.append(action("access."+key,()=>form.requestSubmit(),"primary"));
+    const button = action("access."+key,()=>form.requestSubmit(),"primary");
+    actions.append(button);
     const implicit = node("button");
     implicit.type="submit";
     implicit.hidden=true;
     form.append(implicit);
+    return button;
   }
   return {dialog,form,actions,field,run,submit};
 }
@@ -56,21 +62,49 @@ if (accountChanges) accountChanges.onmessage = ()=>{
   if (state.deployment==="online") location.reload();
 };
 
+function passwordFields(field, page) {
+  const login = page==="login";
+  const password = field(page==="change"?"new":"password","password",login?"current-password":"new-password");
+  password.required = true;
+  const confirm = login ? null : field("confirm","password","new-password");
+  if (confirm) confirm.required = true;
+  return ()=>{
+    if (confirm && confirm.value!==password.value) throw new Error("match");
+    return password.value;
+  };
+}
+
 function accountDialog(page) {
   const editing = page==="account", login = page==="login";
-  const {dialog,field,actions,submit,run} = workspaceDialog(page,!editing);
+  const {dialog,form,field,actions,submit,run} = workspaceDialog(page,!editing);
+  if (!editing) {
+    dialog.classList.add("auth-page");
+    dialog.querySelector("header").prepend(document.querySelector("#global-toolbar .brand").cloneNode(true));
+  }
   const username = field("username","text","username");
   username.required = true;
   username.value = state.user?.username || "";
   const email = login ? null : field("email","email","email");
   if (email) email.value = state.user?.email || "";
-  const current = editing ? field("current","password","current-password") : null;
-  if (current) current.required = true;
-  const password = field(editing?"new":"password","password",login?"current-password":"new-password");
-  password.required = !editing;
-  const confirm = login ? null : field("confirm","password","new-password");
+  const password = editing ? null : passwordFields(field,page);
+  const save = submit(editing?"save":page,async ()=>{
+    await api("/api/"+page,{username:username.value,email:email?.value,password:password?.()});
+    accountChanges?.postMessage(page);
+    location.reload();
+  });
   if (editing) {
-    actions.append(action("access.logout",run(async ()=>{
+    dialog.classList.add("account-dialog");
+    const notice = node("span","muted small");
+    notice.setAttribute("role","status");
+    const change = action("access.change",()=>passwordView(dialog,notice),"secondary small change-password");
+    const row = node("div","password-actions");
+    row.append(change,notice);
+    form.append(row);
+    save.disabled = true;
+    form.oninput = ()=>{
+      save.disabled = username.value.trim()===state.user.username && email.value.trim()===(state.user.email || "");
+    };
+    actions.prepend(action("access.logout",run(async ()=>{
       await api("/api/logout",{});
       accountChanges?.postMessage("logout");
       for (const k of Object.keys(sessionStorage))
@@ -79,19 +113,34 @@ function accountDialog(page) {
     }),"ghost"));
   } else {
     const other = login ? "register" : "login";
-    actions.append(action("access."+other,()=>{
+    actions.prepend(action("access."+other,()=>{
       dialog.remove();
       accountDialog(other);
     },"ghost"));
   }
-  submit(editing?"save":page,async ()=>{
-    if (confirm && confirm.value!==password.value) throw new Error("match");
-    await api("/api/"+page,{username:username.value,email:email?.value,
-      current_password:current?.value,password:password.value});
-    accountChanges?.postMessage(page);
-    location.reload();
-  });
   dialog.showModal();
+}
+
+function passwordView(dialog,notice) {
+  // Swap only the contents. The modal, backdrop and unsubmitted profile stay intact.
+  const profile = Array.from(dialog.children);
+  function back() {
+    dialog.oncancel = null;
+    dialog.replaceChildren(...profile);
+    requestAnimationFrame(()=>dialog.querySelector(".change-password")?.focus());
+  }
+  const {form,field,submit} = workspaceView(dialog,"change",back);
+  const password = passwordFields(field,"change");
+  dialog.oncancel = event=>{
+    event.preventDefault();
+    if (!dialog.inert) back();
+  };
+  submit("save",async ()=>{
+    await api("/api/account/password",{password:password()});
+    label(notice,"access.changed");
+    back();
+  });
+  form.querySelector("input").focus();
 }
 element("account").onclick = ()=>accountDialog("account");
 

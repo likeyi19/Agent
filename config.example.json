@@ -1,7 +1,5 @@
 {
   "mode": "local",
   "data_root": "../agent-data",
-  "openai_api_key": "",
-  "model": "gpt-6.2-sol",
-  "reasoning_effort": "medium"
+  "openai_api_key": ""
 }

@@ -3,7 +3,7 @@
 import os
 from functools import partial
 
-from storage.config import DEFAULT_CONFIG, load_config
+from storage.config import DEFAULT_CONFIG, DEFAULT_MODEL, OPENAI_MODELS, load_config, model_options
 from llm.selection import fields
 from storage.conversations import append_message, get_conversation
 from storage.database import connect, encode_json, initialize
@@ -19,10 +19,11 @@ def create_agent(config_path=DEFAULT_CONFIG):
 
     config = load_config(config_path)
     client = OpenAI(base_url="https://api.openai.com/v1", api_key=config.get("openai_api_key") or None, max_retries=0)
-    model = {
-        "model": config["model"],
-        "reasoning": {"effort": config["reasoning_effort"]},
-    }
+    name = config.get("model") or DEFAULT_MODEL
+    effort = config.get("reasoning_effort")
+    if not effort and name in OPENAI_MODELS:
+        effort = OPENAI_MODELS[name][1]
+    model = model_options(name, effort)
     root = config["data_root"]
     os.environ.setdefault("AGENT_RUNTIME_DIR", str(root / "runtimes"))
     initialize(root)

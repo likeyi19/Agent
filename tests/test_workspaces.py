@@ -23,6 +23,56 @@ class Workspaces(unittest.TestCase):
         app = create_app(dict(data_root=self.root, **settings))
         return self.enterContext(TestClient(app))
 
+    def test_model_choices_reach_job(self):
+        client = self.client(openai_api_key="test-key")
+        choices = client.get("/api/config").json()["models"]
+        levels = ["low", "medium", "high", "xhigh", "max"]
+        self.assertEqual([m["model_id"] for m in choices if m["is_default"]], ["gpt-6.2-sol"])
+        chat = client.post("/api/chats",json={}).json()
+        url = "/api/chats/" + chat["id"] + "/run"
+        with patch("web.app.Job") as job:
+            job.return_value.running = False
+            for item in choices:
+                name = item["model_id"]
+                expected = levels if name.startswith("gpt-6.2-") else ["none", *levels]
+                self.assertEqual(item["reasoning_efforts"], expected)
+                for level in expected:
+                    request = dict(profile_id=item["profile_id"], reasoning_effort=level,
+                                   request_id=name+"-"+level, content="test")
+                    self.assertEqual(client.post(url,json=request).status_code,202)
+                    self.assertEqual(job.call_args.args[3], {"model":name,"reasoning":{"effort":level}})
+            rejected = dict(profile_id="gpt-6.2-sol",reasoning_effort="none",request_id="invalid")
+            self.assertEqual(client.post(url,json=rejected).status_code,400)
+
+    def test_optional_defaults_and_provider_specific_choices(self):
+        client = self.client(model="gpt-6.2-astra", reasoning_effort="medium",
+            web_models=[{"model":"gpt-6.2-astra"},
+                        {"model":"gpt-6.2-astra","provider":"other"},
+                        {"model":"another","provider":"other","efforts":["fast","deep"]}],
+            web_providers={"other":{"base_url":"https://example.invalid","api_key":"private-key"}})
+        response = client.get("/api/config")
+        self.assertNotIn("private-key",response.text)
+        primary, other, custom = response.json()["models"]
+        self.assertEqual(primary["default_reasoning_effort"],"medium")
+        self.assertEqual(other["reasoning_efforts"],[])
+        self.assertEqual(custom["reasoning_efforts"],["fast","deep"])
+        chat = client.post("/api/chats",json={}).json()
+        url = "/api/chats/" + chat["id"] + "/run"
+        with patch("web.app.Job") as job:
+            job.return_value.running = False
+            for choice, effort in [(primary,"max"),(other,None),(custom,"deep")]:
+                request = dict(profile_id=choice["profile_id"],request_id=choice["profile_id"])
+                if effort:
+                    request["reasoning_effort"] = effort
+                self.assertEqual(client.post(url,json=request).status_code,202)
+                options = job.call_args.args[3]
+                self.assertEqual(options["model"],choice["model_id"])
+                if effort:
+                    self.assertEqual(options["reasoning"]["effort"],effort)
+                else:
+                    self.assertNotIn("reasoning",options)
+                    self.assertEqual(options["_provider"],"https://example.invalid")
+
     def test_local_reference_and_export(self):
         client = self.client()
         self.assertEqual(client.get("/api/session").json()["mode"], "local")
@@ -114,13 +164,18 @@ class Workspaces(unittest.TestCase):
         other = self.client(mode="online")
         self.assertEqual(other.post("/api/login",json=data).status_code,200)
         new = dict(username="updated", password="newpass2",email="test@example.com")
-        self.assertEqual(client.post("/api/account",json=new).status_code,401)
-        saved = client.post("/api/account",json=new|dict(current_password=data["password"]))
+        saved = client.post("/api/account",json=dict(username=new["username"],email=new["email"]))
         self.assertEqual(saved.json()["id"],profile.json()["id"])
+        self.assertEqual(other.get("/api/chats").status_code,200)
+        route = "/api/account/password"
+        self.assertEqual(self.client(mode="online").post(route,json=new).status_code,401)
+        self.assertEqual(client.post(route,json={"password":"short"}).status_code,400)
+        self.assertEqual(client.post(route,json={"password":new["password"]}).status_code,200)
+        self.assertEqual(client.get("/api/session").json()["user"],saved.json())
         self.assertEqual(other.get("/api/chats").status_code,401)
         self.assertEqual(client.post("/api/logout").status_code,200)
         self.assertEqual(client.get("/api/chats").status_code,401)
-        self.assertEqual(client.post("/api/login",json=data).status_code,401)
+        self.assertEqual(client.post("/api/login",json=data|dict(username=new["username"])).status_code,401)
         self.assertEqual(client.post("/api/login",json=new).status_code,200)
         with connect(self.root) as db:
             self.assertTrue(db.execute("SELECT password_hash FROM users").fetchone()[0].startswith("$argon2"))

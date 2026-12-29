@@ -13,7 +13,7 @@ python -m web --config /path/to/config.json --port 8000
 部署者在私有配置中选择 `"mode": "local"` 或 `"mode": "online"`。两种方式共用 Web、SQLite、任务、工具、模型配置和科研产物。用户名和密码不需要写进配置。
 
 - **Local** 为默认值。旧配置中如有 `web_user`，继续使用该本地身份，默认名为 `local`。打开网页直接进入工作区。点击“本地文件”选择运行 Agent 的主机上的文件或目录，也可以输入绝对路径或以 `~/` 开头的路径。通过 SSH 访问 Lab 时这里浏览的是 Lab。AI Research 会附加该对象，Native Functions 可在已有输入里选择。Agent 登记原路径，移动或修改源文件会影响后续使用。上传和下载仍可用。结果列表的“另存为”可以写到已有目录或新文件路径，保留已有同名文件。直接选择目录时请确认其中的内容均可供分析使用。
-- **Online** 需要 `python -m pip install 'argon2-cffi>=23.1'`。注册时填写用户名、至少 8 位的密码及可选邮箱。密码以 Argon2id 哈希保存。登录有效期 14 天。账号菜单支持修改用户名、邮箱和密码，修改密码会撤销其他登录。退出当前登录后，正在运行的任务继续执行。平台凭据由部署者配置，网页没有用户 API Key 或本地路径入口。用户文件经上传与下载传输，关闭个人对象分享入口。
+- **Online** 需要 `python -m pip install 'argon2-cffi>=23.1'`。注册时填写用户名、至少 8 位的密码及可选邮箱。密码以 Argon2id 哈希保存。登录有效期 14 天。点击右上角用户名查看账号资料。修改资料和密码均使用当前登录会话。点击“修改密码”在独立窗口中输入新密码并确认，无需再次验证原密码。保存后刷新当前会话并撤销其他登录。使用共用设备时，离开前请退出登录。退出当前登录后，正在运行的任务继续执行。平台凭据由部署者配置，网页没有用户 API Key 或本地路径入口。用户文件经上传与下载传输，关闭个人对象分享入口。
 - 服务以用户 UUID 确定会话和文件归属。切换部署模式不会将旧 Local 对话分配给首个注册账号。切回原配置可重新访问。首次启动会补充登录表和工作区字段，旧版标题恰为 `Native Functions` 的对话归入原生函数工作区，其他归入 AI Research。复用现有数据库无需重新登记清单。
 
 在服务器本机打开 [http://127.0.0.1:8000](http://127.0.0.1:8000)。远程使用时在自己的电脑上执行以下命令，将 `Lab` 换成目标主机的 SSH 别名。
@@ -60,4 +60,7 @@ ssh -N -L 18000:127.0.0.1:8000 Lab
 ## 运行环境与模型
 
 - Python、R 和命令行包入口在 Bubblewrap 内运行，只读挂载选中输入和依赖。Rscript 优先使用 `AGENT_<包名大写>_RSCRIPT`，其次使用 `<运行环境目录>/<环境名>/env/bin/Rscript`，最后查找 PATH。运行环境目录默认为 `data_root/runtimes`，可用 `AGENT_RUNTIME_DIR` 覆盖。使用软链接时，原生 R 入口按实际解释器位置挂载环境。MACS3 可设置 `AGENT_MACS3_EXECUTABLE`。
-- 默认模型读取 `config.json`。可通过 `web_models` 配置 `model`、`label`、`effort`、`efforts`。OpenAI 使用 Responses 的原生工具调用，按需查阅和执行，已有信息足够时可直接回复。其他支持结构化 Chat Completions 的服务可设置 `provider` 并在 `web_providers` 同名项中设置 `base_url` 和 `api_key`。也可通过 `key_env` 指定环境变量名。各服务商分别使用自己的凭据。
+- 默认使用 GPT-6.2 Sol，中等推理强度。`config.json` 中的 `model` 和 `reasoning_effort` 都可省略，已有值可继续作为初始选项。AI Research 在发送时使用工具栏当前选择，按账号和模型在当前浏览器标签页记住选择。切换模型不改变已经提交的请求。Native Functions 直接调用工具。
+- OpenAI 使用 Responses。内置模型和档位统一维护在 `storage/config.py`。GPT-6.2 Sol 和 Astra 可选低、中、高、极高和最高，GPT-6.1 Terra、GPT-6 Luna 和 GPT-5.6 Sol 还支持无推理。菜单描述模型能力，实际权限取决于部署所用 API 账号。
+- 可选的 `web_models` 列出要在网页开放的模型。每项填写 `model`，按需提供 `provider`（默认 `openai`）、`label`、可用档位 `efforts` 和初始档位 `effort`。指定列表时仅展示列表内模型。内置模型沿用自身档位，其他模型未指定档位时隐藏推理选择并省略推理参数。显式设为 `"efforts": []` 也会隐藏。
+- 菜单按服务商分组。同名模型按服务商区分。对于兼容结构化 Chat Completions 的服务，在 `web_providers` 同名项中配置 `base_url` 和 `api_key`，也可以用 `key_env` 指定环境变量名。已有兼容接口将档位作为 `reasoning_effort` 发送。其他协议需单独适配。

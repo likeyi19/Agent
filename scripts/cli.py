@@ -29,7 +29,6 @@ def main():
             # A wheel installation does not include repository-level files.
             content = template.read_bytes() if template.is_file() else (json.dumps({
                 "mode": "local", "data_root": "../agent-data", "openai_api_key": "",
-                "model": "gpt-6.2-sol", "reasoning_effort": "medium",
             }, indent=2) + "\n").encode()
             with open(path, "xb", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
                 f.write(content)

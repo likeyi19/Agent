@@ -9,35 +9,86 @@ from tempfile import TemporaryDirectory
 from urllib.parse import unquote
 import pandas as pd
 
+from science.formats.portable import as_pandas
 from .programs import run
 
 COORD = ["chrom", "start", "end"]
 
 
-def chrom_sizes(fai):
-    """从 FASTA 索引或染色体长度表取得 SnapATAC2 和 Cicero 可用的长度字典。"""
+def _accession(name):
+    # UCSC 序列名中的 GenBank accession 与版本号；不丢弃版本、猜测前缀或拼接坐标。
+    match = re.fullmatch(r"chr[^_]+_([A-Z]{1,4}[0-9]+)v([0-9]+)(?:_.*)?", name)
+    return ".".join(match.groups()) if match else name
+
+
+def chrom_sizes(fai, *, contigs=None):
+    """按输入的参考序列名返回长度。仅接受唯一的同版本 accession 别名。"""
     with open(fai) as stream:
-        return {parts[0]: int(parts[1]) for line in stream if (parts := line.split())}
+        sizes = {parts[0]: int(parts[1]) for line in stream if (parts := line.split())}
+    if contigs is None:
+        return sizes
+    names = contigs.index if isinstance(contigs, pd.DataFrame) else contigs
+    observed = set(map(str, names))
+    if not observed.issubset(sizes):
+        def unique_keys(sequences):
+            keys = {}
+            for name in sequences:
+                key = _accession(name)
+                keys[key] = None if key in keys else name
+            return keys
+
+        reference = unique_keys(sizes)
+        rename = {}
+        for key, name in unique_keys(observed).items():
+            original = reference.get(key)
+            if original and name and name not in sizes and original not in observed:
+                rename[original] = name
+        if rename:
+            sizes = {rename.get(k, k): n for k, n in sizes.items()}
+    return sizes
 
 
-def intervals(regions, columns=None, one_based=False):
-    """将 BED 文件、坐标表或 chr:start-end 等区间名转换成 0 基半开区间表，保留附加列。"""
+def intervals(regions, columns=None, one_based=False, *, as_strings=False):
+    """将 BED、坐标表或区间名转换为 0 基半开区间表或 chr:start-end 列表。"""
     if isinstance(regions, (str, Path)):
         regions = pd.read_csv(regions, sep="\t", comment="#", header=None, dtype={0: str})
+    regions = as_pandas(regions)
     if isinstance(regions, pd.DataFrame):
         source = columns or (COORD if set(COORD) <= set(regions) else list(regions.columns[:3]))
-        table = regions.rename(columns=dict(zip(source, COORD)))
+        table = regions.rename(columns=dict(zip(source, COORD)), copy=False)
         table.columns = table.columns.map(str)
     else:
         names = pd.Series(list(regions), dtype="str")
         table = names.str.extract(r"^(.+)[:_-](\d+)[_-](\d+)$")
         table.columns = COORD
         table["region"] = names
-    return table.assign(
-        chrom=table.chrom.astype(str),
-        start=table.start.astype("int64") - int(one_based),
-        end=table.end.astype("int64"),
-    )
+    table["chrom"] = table.chrom.astype(str)
+    table["start"] = table.start.astype("int64") - int(one_based)
+    table["end"] = table.end.astype("int64")
+    if as_strings:
+        return [f"{chrom}:{start}-{end}" for chrom, start, end in zip(table.chrom, table.start, table.end)]
+    return table
+
+
+def check_region_bounds(regions, references, columns=None, one_based=False):
+    """一次解析坐标，逐索引核对序列名与边界。不推断组装版本或过滤区间。"""
+    data = intervals(regions, columns, one_based)
+    if data.empty or not references:
+        raise ValueError("需要待检查区间和至少一个参考索引。")
+    invalid = (data.start < 0) | (data.end <= data.start)
+    contigs = data.chrom.unique()
+    rows = []
+    for name, fai in references.items():
+        sizes = chrom_sizes(fai, contigs=contigs)
+        lengths = data.chrom.map(sizes)
+        unknown = lengths.isna()
+        over = data.end > lengths
+        rows.append(dict(reference=name, n_regions=len(data), n_contigs=len(contigs),
+                         unknown_contigs=data.chrom[unknown].nunique(), unknown_regions=int(unknown.sum()),
+                         invalid_regions=int(invalid.sum()), beyond_end=int(over.sum()),
+                         in_bounds=int((~(unknown | invalid | over)).sum()),
+                         max_excess=max(0, (data.end[over] - lengths[over]).max()) if over.any() else 0))
+    return pd.DataFrame(rows)
 
 
 def lift_over(regions, chain, options=None):

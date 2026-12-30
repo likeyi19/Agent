@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS messages (
     conversation_id TEXT NOT NULL REFERENCES conversations(id),
     role            TEXT NOT NULL,
     content         TEXT NOT NULL,
+    request         TEXT,
     timestamp       TEXT NOT NULL
 );
 
@@ -50,6 +51,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     status          TEXT NOT NULL DEFAULT 'pending',
     created_at      TEXT NOT NULL,
     summary         TEXT,
+    result_title    TEXT,
+    result_summary  TEXT,
     reply_language  TEXT
 );
 
@@ -60,12 +63,14 @@ CREATE TABLE IF NOT EXISTS operations (
     id              TEXT PRIMARY KEY NOT NULL,
     task_id         TEXT NOT NULL REFERENCES tasks(id),
     tool_id         TEXT NOT NULL REFERENCES tools(id),
+    purpose         TEXT,
     save_inputs     TEXT,
     outputs         TEXT,
     position        INTEGER NOT NULL,
     save            INTEGER NOT NULL DEFAULT 1,
     parameters      TEXT NOT NULL DEFAULT '{}',
     status          TEXT NOT NULL DEFAULT 'pending',
+    execution       TEXT,
     started_at      TEXT,
     completed_at    TEXT,
     error           TEXT

@@ -83,7 +83,6 @@ class NativeFilesTest(RuntimeFixture, unittest.TestCase):
         aggregate = self.add("snapatac2.tl.aggregate_X", adata=cells,
                               groupby=["a", "a", "b"], file="result.h5ad")
         self.execute()
-        self.loaded[aggregate].close()
         self.assertEqual(self.writes, 1)  # Only the elbow value needs serialization.
         self.assertNotIn((cells["ref"],), self.files)
         self.assertEqual(len(self.files), 5)
@@ -209,7 +208,8 @@ class NativeFilesTest(RuntimeFixture, unittest.TestCase):
             self.assertEqual(gzip.decompress(fragment_path.read_bytes()).decode(), fragments)
             paths = []
             for index, data in enumerate(self.loaded[imported]):
-                data.close()
+                with h5py.File(data.filename, "r") as file:
+                    self.assertIn("obs", file)
                 path, kind, fmt = self.files[imported, "file", f"{index}_cells.h5ad"]
                 self.assertEqual((kind, fmt), ("AnnData", "h5ad"))
                 self.assertEqual(Path(data.filename), path)
@@ -336,7 +336,10 @@ assert fragments.data.tolist() == [11, 16]
         self.assertEqual(len(paths), 3)
         self.assertTrue(all("status = 'completed'" in sql and "completed_at =" in sql
                             for sql in paths))
-        self.assertEqual(encode.call_count, 3)
+        metadata = [call.args[0] for call in encode.call_args_list
+                    if set(call.args[0]) <= {"defaults", "software"}]
+        self.assertEqual(len(metadata), sum("execution =" in sql for sql in updates))
+        self.assertEqual(encode.call_count - len(metadata), 3)
         for op, filename, expected in cases:
             path, kind, fmt = self.files[op, "file", filename]
             self.assertEqual((kind, fmt), ("AnnData", "h5ad"))

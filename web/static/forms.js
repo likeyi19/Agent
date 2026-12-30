@@ -24,8 +24,8 @@ function parameterEditor(name, spec, initial, prompt) {
   const fallback = node("div","native-default");
   const known = spec.default_known ?? Object.hasOwn(spec,"default");
   if (!spec.required && (known || spec.native_default || spec.default_known === false)) {
-    local(fallback, locale => known ? uiMessage(locale,"native.default")+" · "+JSON.stringify(spec.default)
-      : [uiMessage(locale,"native.nativeDefault"),spec.native_default].filter(Boolean).join(" · "));
+    local(fallback, locale => known ? uiMessage(locale,"native.default")+"  "+JSON.stringify(spec.default)
+      : [uiMessage(locale,"native.nativeDefault"),spec.native_default].filter(Boolean).join("  "));
     editor.append(fallback);
   }
   editor.append(controls);
@@ -102,7 +102,7 @@ function argument(chat, name, spec, initial, prompt, source) {
         input.refresh();
         if (initial?.ref) input.value = initial.ref;
         value = () => {
-          if (!input.value) throw new Error(name+" · "+word("native.choose"));
+          if (!input.value) throw new Error(name+"  "+word("native.choose"));
           return {ref:input.value};
         };
         break;
@@ -130,7 +130,7 @@ function argument(chat, name, spec, initial, prompt, source) {
           } finally {input.disabled = false;}
         };
         value = () => {
-          if (!folder) throw new Error(name+" · "+word("native.choose"));
+          if (!folder) throw new Error(name+"  "+word("native.choose"));
           return {ref:folder.id};
         };
         slot.append(status);
@@ -161,7 +161,7 @@ function argument(chat, name, spec, initial, prompt, source) {
         };
         slot.append(list,action("attachment.chooseUploaded", () => pickFiles(chat,chat.objects,add)));
         value = () => {
-          if (pending || !selected.length) throw new Error(name+" · "+word("attachment.choose"));
+          if (pending || !selected.length) throw new Error(name+"  "+word("attachment.choose"));
           const refs = selected.map(obj => ({ref:obj.id}));
           return refs.length === 1 && !types.includes("array") ? refs[0] : refs;
         };
@@ -175,7 +175,7 @@ function argument(chat, name, spec, initial, prompt, source) {
           const fields = node("select");
           fields.add(label(new Option("",""),"native.choose"));
           for (const [source, group, options] of prompt.fields) {
-            const g = node("optgroup"); g.label = source+" · "+group;
+            const g = node("optgroup"); g.label = source+"  "+group;
             for (const key of options) g.append(new Option(String(key),String(key)));
             fields.append(g);
           }
@@ -211,16 +211,40 @@ function fieldsFor(chat, tool, params = {}, required, optional, source) {
   return () => Object.fromEntries(inputs.map(([k,get])=>[k,get()]).filter(([,v])=>v!==undefined));
 }
 
+function choiceButtons(choices,choose) {
+  const row=node("div","clarification-choices quick-choices");
+  for (const value of choices) {
+    const button=node("button","secondary small",String(value));
+    button.type="button";
+    button.onclick=()=>choose(value);
+    row.append(button);
+  }
+  return row;
+}
+
 function questions(task, {missing,inputs}, files) {
   const block = node("div","clarification-choices");
+  const send = answers => sendMessage({task_id:task.id,answers});
+  if (missing.length===1 && missing[0].choices?.length) {
+    const item=missing[0];
+    return choiceButtons(item.choices,value=>send({[item.operation_id]:{[item.name]:value}}));
+  }
   const fields = missing.map(item => {
+    if (item.choices?.length) {
+      const row=node("label","parameter-choice"), select=node("select");
+      row.append(node("span","",item.question || item.name),select);
+      select.add(label(new Option("",""),"native.choose"));
+      for (const value of item.choices) select.add(new Option(String(value),JSON.stringify(value)));
+      block.append(row);
+      return [item, {read:()=>select.value ? JSON.parse(select.value) : undefined}];
+    }
     const options = (item.inputs || []).flatMap(id => {
       const source = inputs[id];
       const title = files.get(id)?.label || source.name;
       return Object.entries(source.fields).map(([group,values])=>[title,group,values]);
     });
     const input = argument(state.chat,item.name,item.definition,undefined,
-                           {...item,fields:options,single:missing.length===1});
+                           {...item,fields:options,single:missing.length===1,question:missing.length===1 ? null : item.question});
     block.append(input.row);
     return [item,input];
   });
@@ -230,7 +254,7 @@ function questions(task, {missing,inputs}, files) {
       const value = field.read();
       if (value !== undefined) (answers[item.operation_id] ??= {})[item.name] = value;
     }
-    if (Object.keys(answers).length) await sendMessage({task_id:task.id,answers});
+    if (Object.keys(answers).length) await send(answers);
     else report(word("editor.supplyRequestedParameter"));
   },"");
   block.append(submit);
@@ -240,6 +264,8 @@ function questions(task, {missing,inputs}, files) {
 async function editParameters(task) {
   const chat = state.chat;
   const record = await api(pathFor(chat)+"/tasks/"+task.id);
+  const active = new Set(task.steps.map(s=>s.id));
+  record.operations = record.operations.filter(op=>active.has(op.id));
   const tools = new Map();
   for (const {tool_id} of record.operations) {
     if (!tools.has(tool_id)) tools.set(tool_id, api("/api/tools/"+tool_id));
@@ -249,7 +275,19 @@ async function editParameters(task) {
   const steps = element("parameter-steps");
   steps.replaceChildren();
   report(null,"parameter-error");
-  element("parameter-context").textContent = task.summary;
+  element("parameter-context").textContent = task.result_title || task.summary;
+  const original = element("run-original");
+  original.onclick = ()=>{
+    const dialog = element("parameter-dialog");
+    const {form,actions,back} = workspaceSubview(dialog,"web.rerun",original);
+    form.append(label(node("p","message-text"),"editor.confirmRerun"));
+    actions.append(action("editor.rerun",()=>{
+      back();
+      closeConversationDialog(dialog);
+      return sendMessage({variant_of:task.id},word("editor.repeatResult",{number:resultNumber(chat,task.id)}));
+    },"primary"));
+    dialog.querySelector("header button").focus();
+  };
   const source = parameterSources(chat,record);
   const readers = record.operations.map((op,i) => {
     const group = node("details");
@@ -275,8 +313,7 @@ async function editParameters(task) {
     try {
       const edits = Object.fromEntries(readers.map(fn => fn()).filter(Boolean));
       if (!Object.keys(edits).length) throw new Error(word("editor.noChanges"));
-      const content = word("editor.run")+" · "+task.id+"\n"+JSON.stringify({edits});
-      await sendMessage({},content);
+      await sendMessage({variant_of:task.id,edits},word("editor.changeResult",{number:resultNumber(chat,task.id)}));
       closeConversationDialog(element("parameter-dialog"));
     } catch (error) {report(error,"parameter-error");}
   };
@@ -313,7 +350,7 @@ function functionOptions(pkg, installed) {
   return [...names].sort((a,b)=>a.localeCompare(b)).map(name=>{
     const tool = catalog?.get(name);
     const direct = tool && (!installed.has(name) || installed.get(name).limitation);
-    const option = new Option(direct && state.packages[pkg] ? "Agent · "+name : name,name);
+    const option = new Option(direct && state.packages[pkg] ? "Agent  "+name : name,name);
     if (direct) option.dataset.toolId = tool;
     return option;
   });

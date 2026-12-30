@@ -10,7 +10,7 @@ from runtime.inputs import input_ids
 from runtime.output import automatic_parameters
 from science.formats.properties import FIELD_GROUPS, result_value
 from storage.catalog import load_tools
-from storage.conversations import append_message
+from storage.conversations import append_message, update_request
 from storage.database import connect, encode_json
 from storage.operations import list_operations, update_operation
 from storage.tasks import add_task_messages, update_task
@@ -20,24 +20,31 @@ from .notices import notice
 
 
 def reply(db, cid, task, text, *, current=None, complete=False, summary=None,
-          outputs=(), downloads=(), display=()):
+          outputs=(), downloads=(), display=(), result_title=None, result_summary=None, clarification=None):
     """查阅只追加问答。明确要求再次交付时，才把已选成果附到消息。"""
     query = current and current.get("query")
-    if query:
+    if query in ("ask", "present"):
         selected = set(downloads) | set(display) if query == "present" else set()
         outputs = [obj for obj in outputs if obj["id"] in selected]
     message = append_message(db, cid, "assistant", text, [o["id"] for o in outputs],
                              downloads=downloads, display=display)
-    if task and query:
+    if task and query in ("ask", "present"):
         add_task_messages(db, task, [current["id"], message["id"]])
     elif task:
         add_task_messages(db, task, message["id"])
         finished = complete and task["status"] == "pending" and not any(
             status == "pending" for _, status in task["operations"]
         )
-        if finished or (summary and summary != task["summary"]):
-            update_task(db, cid, task["id"], "completed" if finished else None, summary=summary or None)
+        if finished or result_title or result_summary or (summary and summary != task["summary"]):
+            update_task(db, cid, task["id"], "completed" if finished else None, summary=summary or None,
+                        result_title=(result_title or "").strip() or None,
+                        result_summary=(result_summary or "").strip() or None)
+    if current and current.get("id"):
+        update_request(db, cid, current["id"], state="completed", reply=message["id"],
+                       error=None, clarification=clarification)
     result = {"task_id": task["id"] if task else None, "message": message}
+    if clarification is not None:
+        result["clarification"] = clarification
     if outputs:
         result["outputs"] = outputs
     return result
@@ -50,8 +57,8 @@ def missing_parameters(operations, tools):
         tool = tools[op["tool_id"]]
         params = op["parameters"]
         automatic = automatic_parameters(tool)
-        requested = {k: v.get("question") for k, v in params.items()
-                     if isinstance(v, dict) and v.get("ask") is True and v.keys() <= {"ask", "question"}}
+        requested = {k: v for k, v in params.items() if isinstance(v, dict)
+                     and v.get("ask") is True and v.keys() <= {"ask", "question", "choices", "group"}}
         for name in requested:
             if name not in tool["parameters"] or name in automatic:
                 raise ValueError(f"不可交给用户填写的参数：{name}")
@@ -63,9 +70,15 @@ def missing_parameters(operations, tools):
                 "operation_id": op["id"], "tool": tool["name"],
                 "name": name, "definition": definition,
             }
-            if requested.get(name):
-                item["question"] = requested[name]
-            if "choices" in definition:
+            ask = requested.get(name, {})
+            if ask.get("question"):
+                item["question"] = ask["question"]
+            if ask.get("choices"):
+                item["choices"] = list(ask["choices"])
+                item["bound"] = True
+                if ask.get("group"):
+                    item["group"] = ask["group"]
+            elif definition.get("choices"):
                 item["choices"] = definition["choices"]
             elif definition.get("type") == "boolean":
                 item["choices"] = [True, False]
@@ -91,10 +104,20 @@ def parameter_form(operations, missing, load_inputs):
     for (op_id, _), item in missing.items():
         if "choices" not in item:
             item["inputs"] = [key for key in refs[op_id] if key in groups]
-    return {"missing": list(missing.values()), "inputs": groups}
+    # 同一问题可为不同工具绑定不同的原生值。只合并显式同组、选项一致的字段。
+    questions = {}
+    for key, item in missing.items():
+        questions.setdefault(question_key(key, item), item)
+    return {"missing": list(questions.values()), "inputs": groups}
 
 
-def ask_parameters(data_root, conversation, task, operations, missing, objects, loaded):
+def question_key(key, item):
+    if item.get("group"):
+        return item["group"], frozenset(item["choices"])
+    return key
+
+
+def ask_parameters(data_root, conversation, task, operations, missing, objects, loaded, current=None):
     def load_inputs(ids):
         keys = [key for key in ids if key in objects]
         inspect_objects(data_root, conversation, objects, keys, loaded)
@@ -106,16 +129,18 @@ def ask_parameters(data_root, conversation, task, operations, missing, objects, 
         desc = item.get("question", "")
         if not desc and (task.get("reply_language") or "").startswith("zh"):
             desc = item["definition"].get("description", "")
-        lines.append(f"- {item['tool']} · {item['name']}  {desc}".rstrip())
+        line = desc if item.get("question") else f"{item['tool']}  {item['name']}  {desc}".rstrip()
+        if line not in lines:
+            lines.append(line)
 
     if not all(item.get("question") for item in missing.values()):
         lines.insert(0, notice(task.get("reply_language"), "parameters"))
     with connect(data_root) as db:
-        result = reply(db, conversation["id"], task, "\n".join(lines))
+        result = reply(db, conversation["id"], task, "\n".join(lines), current=current)
     return {**result, **form}
 
 
-def supply_parameters(db, context, task_id, answers):
+def supply_parameters(db, context, task_id, answers, current=None):
     """只填本任务仍缺的参数。提交的选择也作为用户消息关联到任务。"""
     task = context["tasks"].get(task_id)
     if not task or task["status"] != "pending":
@@ -128,19 +153,37 @@ def supply_parameters(db, context, task_id, answers):
     context["tools"].update(tools)
     missing = missing_parameters(operations, tools)
     lines = []
+    supplied = {}
     for op_id, values in answers.items():
         for name, value in values.items():
-            item = missing.get((op_id, name))
-            if item is None:
+            key = op_id, name
+            if key not in missing:
                 raise ValueError(f"当前没有要求补充 {name}")
-            by_id[op_id]["parameters"][name] = value
-            lines.append(f"{item['tool']} · {name} = {encode_json(value)}")
-        if values:
-            update_operation(db, task_id, op_id, parameters=by_id[op_id]["parameters"])
+            supplied[question_key(key, missing[key])] = value
+    changed = set()
+    for key, item in missing.items():
+        group = question_key(key, item)
+        if group not in supplied:
+            continue
+        op_id, name = key
+        params = by_id[op_id]["parameters"]
+        value = supplied[group]
+        if item.get("bound"):
+            value = params[name]["choices"][value]
+        params[name] = value
+        changed.add(op_id)
+        lines.append(f"{item['tool']}  {name} = {encode_json(value)}")
+    for op_id in changed:
+        update_operation(db, task_id, op_id, parameters=by_id[op_id]["parameters"])
     if not lines:
         raise ValueError("需要提供具体参数")
 
-    current = append_message(db, task["conversation_id"], "user", "\n".join(lines))
+    if current is None:
+        current = append_message(db, task["conversation_id"], "user", "\n".join(lines))
+    else:
+        current["content"] = "\n".join(lines)
+        db.execute("UPDATE messages SET content=? WHERE id=?", (current["content"], current["id"]))
+        update_request(db, task["conversation_id"], current["id"], parameters=False)
     add_task_messages(db, task, current["id"])
     task["messages"].append(current["id"])
     context["current"] = fields(current, "id", "role", "content", "attachments")

@@ -77,6 +77,17 @@ def rank_scores(values, candidates):
     return ranks, ordered
 
 
+def projection_matrix(records, columns, n_candidates):
+    measured = tuple(sorted({r[0] for r in records}))
+    weights = 1 + np.log(np.maximum(1, np.array([r[3] for r in records], dtype=float)))
+    norms = np.sqrt(np.bincount(columns, weights=weights**2, minlength=n_candidates))
+    coeffs = sparse.csr_matrix(
+        (weights / norms[columns], (np.searchsorted(measured, [r[0] for r in records]), columns)),
+        shape=(len(measured), n_candidates),
+    )
+    return measured, coeffs, norms
+
+
 def projection(reference, features, declared_ids, vocabulary=None):
     resolved = resolve_axis(features, vocabulary or Vocabulary(reference.species_genes), declared_ids)
     ids = tuple(sorted(reference.candidates))
@@ -95,13 +106,7 @@ def projection(reference, features, declared_ids, vocabulary=None):
             physical, publications = support[gene]
             records.append((col, gene, physical, publications, genes))
             columns.append(j)
-    measured = tuple(sorted({r[0] for r in records}))
-    weights = 1 + np.log(np.maximum(1, np.array([r[3] for r in records], dtype=float)))
-    norms = np.sqrt(np.bincount(columns, weights=weights**2, minlength=len(ids)))
-    coeffs = sparse.csr_matrix(
-        (weights / norms[columns], (np.searchsorted(measured, [r[0] for r in records]), columns)),
-        shape=(len(measured), len(ids)),
-    )
+    measured, coeffs, norms = projection_matrix(records, columns, len(ids))
     evidence = dict(
         features=list(features),
         candidate_ids=list(ids),

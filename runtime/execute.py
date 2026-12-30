@@ -1,10 +1,14 @@
 """科研任务及操作执行。"""
 
 from asyncio import CancelledError
+from contextlib import ExitStack
+from functools import cache
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+import sys
 from threading import Lock
 
-from science.visualization import configure_fonts
+from science.visualization import configure_fonts, space_legends
 from storage.catalog import load_tools
 from storage.conversations import conversation_dir
 from storage.database import connect, new_id, now
@@ -19,10 +23,41 @@ from .inputs import (
     references,
 )
 from .invoke import invoke
-from .output import inplace_refs, prepare_output_paths, save_outputs
+from .output import inplace_refs, prepare_output_paths, save_outputs, track_output_files
 
 
 _scanpy_plot_lock = Lock()
+
+
+@cache
+def package_version(package):
+    """只查询实际载入的包，进程内复用，不枚举环境。"""
+    module = sys.modules.get(package)
+    if not module:
+        return None
+    if package in sys.stdlib_module_names:
+        return sys.version.split()[0]
+    installed = vars(module).get("__version__")
+    if isinstance(installed, str):
+        return installed
+    try:
+        return version(package)
+    except (PackageNotFoundError, ValueError, OSError):
+        return None
+
+
+def execution_info(tool, parameters):
+    """只保存签名里已知且未传入的简单默认值，不保存运行时数据。"""
+    defaults = {k: spec["default"] for k, spec in tool.get("parameters", {}).items()
+                if k not in parameters and "default" in spec
+                and isinstance(spec["default"], (str, int, float, bool, type(None)))}
+    facts = {"defaults": defaults} if defaults else {}
+    package = tool["name"].partition(".")[0]
+    installed = package_version(package)
+    if installed:
+        facts["software"] = {"name": "Python" if package in sys.stdlib_module_names else package,
+                             "version": installed}
+    return facts
 
 
 def _invoke(tool, parameters, output_dir):
@@ -38,7 +73,10 @@ def _invoke(tool, parameters, output_dir):
         previous = settings.figdir
         try:
             settings.figdir = output_dir
-            return invoke(tool, parameters)
+            result = invoke(tool, parameters)
+            if parameters.get("return_fig") and parameters.get("wspace") is None:
+                space_legends(result)
+            return result
         finally:
             settings.figdir = previous
 
@@ -82,7 +120,7 @@ def execute_task(
     canceled = False
     unsafe_refs = ()
 
-    with connect(data_root) as db:
+    with connect(data_root) as db, ExitStack() as files:
         try:
             missing_tools = {
                 operation["tool_id"]
@@ -140,8 +178,9 @@ def execute_task(
                 tool = tools[operation["tool_id"]]
 
                 invoking = False
+                paths = {}
                 try:
-                    parameters = resolve_parameters(operation, tool, resolve_input)
+                    parameters = resolve_parameters(operation, tool, resolve_input, loaded)
                     operation_dir = output_dir / operation_id
                     paths = prepare_output_paths(tool, parameters, directory, operation_dir,
                                                  operation.get("outputs", ()))
@@ -152,11 +191,18 @@ def execute_task(
                         db.commit()
                     invoking = True
                     loaded[operation_id] = _invoke(tool, parameters, operation_dir)
+                    if paths:
+                        track_output_files(files, loaded[operation_id], operation_dir)
                 except (CancelledError, Exception) as error:
                     failure = error
                     canceled = isinstance(error, CancelledError)
                     if invoking:
                         unsafe_refs = set(inplace_refs(operation, tool, objects, None, potential=True))
+                    # 仅把无托管写入或原地修改的参数错误交回本轮规划。取消、导出和系统错误保持终态。
+                    if (not finalize and isinstance(error, (ValueError, TypeError, LookupError, AttributeError))
+                            and not unsafe_refs and not paths and not operation.get("outputs")
+                            and not tool["outputs"].get("file") and "out_dir" not in tool["parameters"]):
+                        operation["can_replan"] = True
                     changes = {
                         "status": "canceled" if canceled else "failed", "completed_at": now(),
                         "error": None if canceled else f"{type(error).__name__}: {error}",
@@ -167,6 +213,10 @@ def execute_task(
                         operation["parameters"].update(paths)
                         changes["parameters"] = operation["parameters"]
 
+                if invoking:
+                    facts = execution_info(tool, parameters)
+                    if facts:
+                        changes["execution"] = facts
                 update_operation(db, task_id, operation_id, **changes)
                 operation.update(changes)
                 running_id = None

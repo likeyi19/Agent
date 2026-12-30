@@ -6,6 +6,9 @@ import numpy as np
 import pandas as pd
 
 
+TABLE_ATTRIBUTES = ("comparison_background",)
+
+
 def _dtype(column):
     dtype = column.dtype
     if isinstance(dtype, pd.CategoricalDtype):

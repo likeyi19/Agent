@@ -110,7 +110,7 @@ class EfficiencyTest(RuntimeFixture, unittest.TestCase):
         ctx = read_context(self.db, self.cid)
         task = ctx["tasks"][self.task]
         ctx["plans"][self.task] = plan = operations.list_operations(self.db, self.task)
-        op = Operation(id=oid, tool="numpy.sum", parameters=None, save=None)
+        op = Operation(id=oid, tool="numpy.sum", parameters=None, save=None, purpose="合计")
         self.assertFalse(save_operations(self.db, self.task, [op], ctx)[0]["save"])
         self.db.commit()
         self.assertEqual(run_batch(self.root, self.chat, task, plan, ctx, {}), [])
@@ -118,7 +118,13 @@ class EfficiencyTest(RuntimeFixture, unittest.TestCase):
         self.assertEqual(objects.list_objects(self.db, self.cid), [])
         retry = tasks.create_task(self.db, self.cid)["id"]
         copy_operations(self.db, self.task, retry, ctx)
-        self.assertFalse(operations.list_operations(self.db, retry)[0]["save"])
+        copied = operations.list_operations(self.db, retry)[0]
+        self.assertFalse(copied["save"])
+        self.assertEqual(copied["purpose"], "合计")
+        self.assertNotIn("purpose", copied["parameters"])
+        from web.views import view
+        steps = view(self.db, self.chat, None, self.root)["tasks"][-1]["steps"]
+        self.assertEqual(steps[0]["purpose"], "合计")
 
     def test_schema_and_recovered_vector(self):
         db = sqlite3.connect(":memory:")
@@ -142,6 +148,27 @@ class EfficiencyTest(RuntimeFixture, unittest.TestCase):
         score = invoke({"name": "sklearn.metrics.adjusted_rand_score"},
                        {"labels_true": [0, 0, 1, 1], "labels_pred": [1, 1, 0, 0]})
         self.assertEqual(score, 1.)
+
+    def test_multi_panel_legend_spacing(self):
+        import matplotlib.pyplot as plt
+        from anndata import AnnData
+        from runtime.execute import _invoke
+
+        data = AnnData(np.ones((8, 2)))
+        data.obsm["X_umap"] = np.arange(16).reshape(8, 2)
+        data.obs["group"] = pd.Categorical(["long external legend entry", "b"]*4)
+        data.obs["value"] = np.arange(8)
+        gap = []
+        for kw in ({"wspace": 0.01}, {}):
+            params = dict(adata=data, basis="umap", color=["group", "value"], ncols=2,
+                          show=False, return_fig=True, **kw)
+            fig = _invoke({"name":"scanpy.pl.embedding"}, params, self.directory)
+            self.addCleanup(plt.close, fig)
+            a, b = fig.axes[:2]
+            renderer = fig.canvas.get_renderer()
+            gap.append(b.get_tightbbox(renderer).x0 - a.get_legend().get_window_extent(renderer).x1)
+        self.assertLess(gap[0], 0)
+        self.assertGreater(gap[1], 0)
 
     def test_real_png_and_plotly_preview(self):
         import plotly.express as px

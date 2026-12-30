@@ -16,8 +16,7 @@ def _align(frame, names):
 def _peak_order(index, names):
     if names.isin(index).all():
         return names
-    peaks = intervals(names)
-    return pd.Index(peaks.chrom + ":" + peaks.start.astype(str) + "-" + peaks.end.astype(str))
+    return pd.Index(intervals(names, as_strings=True))
 
 
 def matchMotifs(regions, reference, motifs, mode="matches", options=None):

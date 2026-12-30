@@ -6,7 +6,7 @@ from itertools import islice
 from pathlib import Path
 
 from storage import catalog, conversations, objects, operations, tasks
-from .jobs import current_task
+from .jobs import current_task, detached_worker, restore_progress
 
 
 def is_upload(obj):
@@ -40,8 +40,8 @@ def missing_files(folder, task, registered):
 
 def label_duplicates(db, files):
     """仅对同名文件补充来源。标签只用于显示，不改变文件名和引用。"""
-    counts = Counter(f["name"] for f in files)
-    duplicates = [f for f in files if counts[f["name"]] > 1]
+    counts = Counter((f.get("task_id"), f["name"]) for f in files)
+    duplicates = [f for f in files if counts[f.get("task_id"), f["name"]] > 1 and not (f.get("label") or f.get("title"))]
     if not duplicates:
         return
     names = {f["id"]: f["name"] for f in files}
@@ -51,12 +51,10 @@ def label_duplicates(db, files):
         WHERE o.id IN (SELECT value FROM json_each(?)) AND ref.key='ref'
         GROUP BY o.id HAVING count(DISTINCT ref.value)=1
     """, (json.dumps(producers),)))
-    numbers = Counter()
     for f in duplicates:
-        name = f["name"]
-        numbers[name] += 1
         source = names.get(origins.get(f["producer"]))
-        f["label"] = f"{name} · #{numbers[name]}" + (f" · {source}" if source else "")
+        if source:
+            f["label"] = f"{f['name']} ({source})"
 
 
 def sequence_links(db, cid, files):
@@ -99,6 +97,24 @@ def sequence_links(db, cid, files):
                                  (f["format"] == "png" and f["name"].startswith("align_")))]
 
 
+def result_tasks(entries, parents):
+    """续接沿用原结果的位置和标题。只有已完成的旧步骤计入进度。"""
+    by_id = {t["id"]: t for t in entries}
+    results = {key: [] for key in by_id if key not in parents}
+    continued = set(parents.values())
+    for task in entries:
+        if task["id"] in continued:
+            continue
+        ids = tasks.task_chain(parents, task["id"])
+        stages = [by_id[key] for key in ids]
+        results[ids[0]].append(dict(task, stage_ids=ids,
+            result_title=next((s["result_title"] for s in stages if s.get("result_title")), None),
+            messages=list(dict.fromkeys(mid for s in stages for mid in s["messages"])),
+            steps=[op for s in stages for op in s["steps"]
+                   if s is task or op["status"] == "completed"]))
+    return [task for group in results.values() for task in group]
+
+
 def view(db, chat, job, root):
     cid = chat["id"]
     entries = tasks.list_tasks(db, cid)
@@ -108,17 +124,36 @@ def view(db, chat, job, root):
     for row in db.execute("""SELECT tm.* FROM task_messages tm JOIN tasks t ON t.id=tm.task_id
                              WHERE t.conversation_id=? ORDER BY tm.rowid""", (cid,)):
         by_id[row["task_id"]]["messages"].append(row["message_id"])
-    for row in db.execute("""SELECT o.id,o.task_id,o.status,o.started_at,o.completed_at,o.error,
+    titles, members, columns = {}, {}, {}
+    for row in db.execute("""SELECT o.id,o.task_id,o.status,o.purpose,o.started_at,o.completed_at,o.error,
+                             CASE WHEN json_type(o.parameters,'$.title')='text'
+                                  THEN json_extract(o.parameters,'$.title') END figure_title,
+                             json_extract(o.parameters,'$.self.key') column_name,
+                             json_extract(tools.outputs,'$.return.members') members,
                              json_extract(o.parameters,'$.out_dir') directory,
                              o.tool_id,CASE WHEN tools.name='web.native.call' THEN t.summary ELSE tools.name END name FROM operations o JOIN tasks t ON t.id=o.task_id
                              JOIN tools ON tools.id=o.tool_id WHERE t.conversation_id=?
                              ORDER BY o.position,o.rowid""", (cid,)):
-        by_id[row["task_id"]]["steps"].append(dict(row))
+        step = dict(row)
+        labels = step.pop("members")
+        if labels:
+            members[step["id"]] = json.loads(labels)
+        column = step.pop("column_name")
+        purpose = (step["purpose"] or "").strip()
+        if purpose or isinstance(column, str):
+            columns[step["id"]] = purpose or column
+        title = step.pop("figure_title")
+        if purpose or title:
+            titles[step["id"]] = (title or "").strip() or purpose
+        by_id[row["task_id"]]["steps"].append(step)
+    folder = conversations.conversation_dir(root, chat).resolve()
     registered = set()
     files, collections = [], []
     legacy = {}
     for r in db.execute("""SELECT id,task_id,name,type,format,shared,path,
                                   json_extract(properties,'$.source[0]') producer,
+                                  json_extract(properties,'$.display_name') caption,
+                                  json_extract(properties,'$.source[1]') member,
                                   CASE WHEN format IN ('csv','tsv','parquet') AND type='table'
                                   AND EXISTS (SELECT 1 FROM json_each(properties,'$.columns') WHERE value='sequence_id')
                                   AND EXISTS (SELECT 1 FROM json_each(properties,'$.columns') WHERE value='target')
@@ -144,6 +179,19 @@ def view(db, chat, job, root):
         files.append(dict(id=r["id"], task_id=r["task_id"], name=filename(r), type=r["type"],
                   uploaded=is_upload(r), producer=r["producer"], format=r["format"], sequence=r["sequence"], registration=registration, shared=r["shared"], training=r["training"], file=r["path"] is not None and r["format"] != "directory"))
 
+        if r["task_id"] and files[-1]["file"]:
+            try:
+                files[-1]["size_bytes"] = (folder / r["path"]).stat().st_size
+            except OSError:
+                pass
+        if r["caption"]:
+            files[-1]["label"] = r["caption"]
+        elif r["producer"] in columns and r["format"] in ("csv", "tsv", "parquet"):
+            files[-1]["label"] = columns[r["producer"]]
+        if r["producer"] in members and r["member"] in members[r["producer"]]:
+            files[-1]["preview_name"] = members[r["producer"]][r["member"]]
+        if r["type"] == "figure" and r["producer"] in titles:
+            files[-1]["title"] = titles[r["producer"]]
     for group in legacy.values():
         group.sort(key=lambda item: item[0].get("position", 0))
         first = group[0][0]
@@ -153,7 +201,6 @@ def view(db, chat, job, root):
     sequence_links(db, cid, files)
     prompts = {}
     if not (job and job.running):
-        folder = conversations.conversation_dir(root, chat).resolve()
         for task in entries:
             if task["status"] in ("failed", "canceled", "running"):
                 task["recoverable"] = task["status"] == "running" or any(missing_files(folder, task, registered))
@@ -166,20 +213,47 @@ def view(db, chat, job, root):
                     prompts[task["id"]] = parameter_form(
                         plan, missing, lambda ids: objects.load_objects(db, cid, ids),
                     )
-    return dict(**chat, tasks=entries, messages=conversations.read_messages(db, cid),
-                objects=files, collections=collections, prompts=prompts, running=bool(job and job.running),
-                error=job.error if job else None,
-                retry_task_id=job.query_task_id if job and job.error else None)
+    messages = conversations.read_messages(db, cid)
+    live = bool(job and job.running)
+    last = next((m for m in reversed(messages) if m["role"]=="user"),None)
+    if last and last.get("request"):
+        restore_progress(db, cid, last["request"])
+    for m in messages:
+        req = m.get("request")
+        if not req or req["state"] != "running":
+            continue
+        if m is last and (live or detached_worker(root,chat)):
+            live = True
+        else:
+            req["state"] = "interrupted"
+    if last and last is messages[-1] and not last.get("request") and not live and not any(
+            last["id"] in t["messages"] for t in entries):
+        last["request"] = {"state":"interrupted"}
+    if chat.get("workspace") != "native":
+        entries = result_tasks(entries, tasks.continuations(db, cid))
+    return dict(**chat, tasks=entries, messages=messages,
+                objects=files, collections=collections, prompts=prompts, running=live,
+                error=job.error if job and not job.message_id else None)
 
 
 def running(db, chat, job, root, cursor=0, operation=None):
     if not job or not job.running:
+        if not job and detached_worker(root,chat):
+            return {"running":True,"steps":[],"canceling":True}
         return {"running": False}
     tid = current_task(db, chat["id"], job.after)
-    steps = [dict(s) for s in db.execute("""SELECT o.id,o.status,o.started_at,o.completed_at,
+    steps = [dict(s) for s in db.execute("""SELECT o.id,o.status,o.purpose,o.started_at,o.completed_at,
         CASE WHEN t.name='web.native.call' THEN json_extract(o.parameters,'$.request.package')||'.'||json_extract(o.parameters,'$.request.function') ELSE t.name END name,json_extract(o.parameters,'$.out_dir') AS directory FROM operations o
         JOIN tools t ON t.id=o.tool_id WHERE o.task_id=? ORDER BY o.position,o.rowid""", (tid,))]
-    data = dict(running=True, id=job.id, task_id=tid, steps=steps, canceling=job.cancelled)
+    if tid and getattr(job, "progress_task", None) != tid:
+        ids = tasks.task_chain(tasks.continuations(db, chat["id"]), tid)
+        job.previous_steps = [dict(s) for key in ids[:-1] for s in db.execute("""
+            SELECT o.id,o.status,o.purpose,o.started_at,o.completed_at,t.name FROM operations o
+            JOIN tools t ON t.id=o.tool_id WHERE o.task_id=? AND o.status='completed'
+            ORDER BY o.position,o.rowid""", (key,))]
+        job.progress_task = tid
+    data = dict(running=True, id=job.id, task_id=tid, steps=getattr(job,"previous_steps",[]) + steps,
+                canceling=job.cancelled)
     active = next((s for s in steps if s["status"] == "running"), None)
     if active and active["directory"]:
         path = conversations.conversation_dir(root, chat) / active["directory"]
@@ -214,18 +288,37 @@ def record(db, cid, tid):
     task = tasks.get_task(db, cid, tid)
     if task is None:
         raise LookupError(tid)
-    plan = operations.list_operations(db, tid)
+    ids = tasks.task_chain(tasks.continuations(db, cid), tid)
+    plan = [op for key in ids for op in operations.list_operations(db, key)]
     tools = catalog.load_tools(db, [s["tool_id"] for s in plan], expand=False)
     for op in plan:
         op["name"] = tools[op["tool_id"]]["name"]
         if op["name"] == "web.native.call":
             op["name"] = task["summary"]
-    outputs = objects.list_objects(db, cid, task_id=tid)
     from runtime.inputs import input_ids
-    ids = {i for op in plan for i in input_ids(op["parameters"])}
-    inputs = [o for o in objects.list_objects(db, cid) if o["id"] in ids]
-    resources = list(catalog.load_resources(db, ids).values())
-    return dict(task=task, operations=plan, inputs=inputs, resources=resources, outputs=outputs)
+    files = objects.list_objects(db, cid)
+    outputs = [o for o in files if o["task_id"] in ids]
+    refs = {i for op in plan for i in input_ids(op["parameters"])}
+    inputs = [o for o in files if o["id"] in refs]
+    resources = list(catalog.load_resources(db, refs).values())
+    if len(ids)>1:
+        stages = {t["id"]:t for t in tasks.list_tasks(db, cid) if t["id"] in ids}
+        task["stage_ids"] = ids
+        task["result_title"] = next((stages[k]["result_title"] for k in ids if stages[k]["result_title"]),None)
+    result = dict(task=task, operations=plan, inputs=inputs, resources=resources, outputs=outputs)
+    attempts = [dict(row) for row in db.execute("""
+        SELECT id AS message_id, json_extract(request,'$.state') AS state,
+               json_array_length(request,'$.ids') - 1 AS retries,
+               json_extract(request,'$.failures') AS failures
+        FROM messages WHERE conversation_id=? AND request IS NOT NULL
+        AND json_extract(request,'$.target') IN (SELECT value FROM json_each(?))
+        AND (json_array_length(request,'$.ids') > 1 OR json_extract(request,'$.failures') IS NOT NULL)
+        ORDER BY rowid""", (cid, json.dumps(ids)))]
+    for item in attempts:
+        item["failures"] = json.loads(item["failures"] or "[]")
+    if attempts:
+        result["requests"] = attempts
+    return result
 
 
 def register_input(db, cid, path, stored_path, meta):

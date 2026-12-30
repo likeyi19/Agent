@@ -115,7 +115,7 @@ function attributionFigure(groups,windows=[],selected=null) {
     const pos=first+Math.floor(((e.clientX-rect.left)*1600/rect.width-130)/dx);
     const row=series[Math.floor(((e.clientY-rect.top)*canvas.height/rect.height-top)/height)];
     const r=row?.points.get(pos);
-    hover.textContent=r?[row.name,r.position,r.base,valid(r)?r.score:"—",r.chrom,r.genomic_position].filter(v=>v!=null).join(" · "):"";
+    hover.textContent=r?[row.name,r.position,r.base,valid(r)?r.score:"—",r.chrom,r.genomic_position].filter(v=>v!=null).join("  "):"";
   };
   canvas.onpointerleave=()=>{hover.textContent="";};
   if (series.length) figure.append(label(node("p","muted small"),shared?"sequence.sharedScale":"sequence.individualScale"));
@@ -132,19 +132,19 @@ function sequenceMatches(chat,rows,images) {
       header.append(label(node("th"),key));
     for (const row of rows.slice(offset,offset+8)) {
       const tr=body.insertRow(), button=node("button","sequence-match-button",
-        [row.Target_alt_ID,row.Target_ID].filter(Boolean).join(" · "));
+        [row.Target_alt_ID,row.Target_ID].filter(Boolean).join("  "));
       button.type="button";
       button.onclick=()=>{
         for (const b of body.querySelectorAll("button")) b.setAttribute("aria-pressed",String(b===button));
         preview.replaceChildren(node("strong","",button.textContent));
         if (row.aligned_start!=null && row.aligned_end!=null) {
           const segment=(row.sequence||"").slice(row.aligned_start-row.start,row.aligned_end-row.start);
-          const genome=row.genomic_aligned_start==null?"":" · "+row.chrom+":["+row.genomic_aligned_start+", "+row.genomic_aligned_end+")";
+          const genome=row.genomic_aligned_start==null?"":"  "+row.chrom+":["+row.genomic_aligned_start+", "+row.genomic_aligned_end+")";
           preview.append(local(node("p"),lang=>uiMessage(lang,"sequence.alignedSequenceSegment")+
-            " ["+row.aligned_start+", "+row.aligned_end+") · "+segment+genome));
+            " ["+row.aligned_start+", "+row.aligned_end+")  "+segment+genome));
         }
         preview.append(local(node("p"),lang=>uiMessage(lang,"sequence.tomtomOrientation")+" "+row.Orientation+
-          " · "+uiMessage(lang,"sequence.optimalOffset")+" "+row.Optimal_offset+" · Q "+row["q-value"]));
+          "  "+uiMessage(lang,"sequence.optimalOffset")+" "+row.Optimal_offset+"  Q "+row["q-value"]));
         const name="align_"+row.Query_ID+"_0_"+row.Orientation+row.Target_ID+".png";
         const matches=images.filter(f=>f.name===name);
         if (matches.length===1) preview.append(...sequenceLinks(chat,matches[0]));
@@ -171,14 +171,14 @@ function motifTable(chat,rows,profile,images,matched) {
     const batch=items.slice(offset,offset+16);
     const overview=node("div"), select=node("select"), detail=node("div");
     for (const {row,hits} of batch) select.append(local(new Option("",row.id),lang=>
-      row.id+" · "+uiMessage(lang,row.mode==="activator"?"sequence.positive":"sequence.negative")+
-      (matched?" · "+hits.length+" "+uiMessage(lang,"sequence.reportedMatches"):"")));
+      row.id+"  "+uiMessage(lang,row.mode==="activator"?"sequence.positive":"sequence.negative")+
+      (matched?"  "+hits.length+" "+uiMessage(lang,"sequence.reportedMatches"):"")));
     select.onchange=()=>{
       const {row,hits}=candidates.get(select.value);
       overview.replaceChildren(attributionFigure(profile,batch.map(b=>b.row),row));
-      const location=row.genomic_peak==null?"":" · "+row.chrom+":"+row.genomic_peak;
+      const location=row.genomic_peak==null?"":"  "+row.chrom+":"+row.genomic_peak;
       detail.replaceChildren(local(node("p","sequence-candidate-description"),lang=>uiMessage(lang,"sequence.window")+
-        " ["+row.start+", "+row.end+")"+location+" · "+row.query+" · "+row.score));
+        " ["+row.start+", "+row.end+")"+location+"  "+row.query+"  "+row.score));
       if (matched) detail.append(sequenceMatches(chat,hits,images));
     };
     root.replaceChildren(overview,sequencePages(offset,16,items.length,page,true));
@@ -259,7 +259,7 @@ function sequenceGallery(chat,files) {
       refresh(batch,true);
     },"secondary");
     if ([...sets.values()].some(b=>b!==batch && b[0].sequence===file.sequence))
-      local(tab,lang=>uiMessage(lang,key)+" · "+fileName(chat,file,lang));
+      local(tab,lang=>uiMessage(lang,key)+"  "+fileName(chat,file,lang));
     tabs.append(tab);
   }
   dna.onchange=group.onchange=()=>refresh();

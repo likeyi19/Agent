@@ -20,7 +20,7 @@ sys.path.insert(0, str(project / "third_party" / "episcanpy"))
 
 from catalog import tools as index
 from science.formats.readers import read_data
-from science.formats.portable import matplotlib_figure, saved_plot, write_portable
+from science.formats.portable import as_pandas, matplotlib_figure, saved_plot, write_portable
 from runtime.functions import (public_signature, signature_metadata, arguments,
                                native_functions as functions, interface)
 
@@ -369,6 +369,8 @@ def construct(binding, work):
             frame = read_data(path, "h5", "table")
         elif path.suffix == ".parquet":
             frame = pd.read_parquet(path)
+        elif path.suffix == ".arrow":
+            frame = as_pandas(read_data(path, "arrow", "table"))
         else:
             frame = pd.read_csv(path, sep=binding.get('separator', ','), **binding.get('options', {}))
         if adapter == 'column': return frame[binding['column']].tolist()
@@ -412,7 +414,8 @@ def invoke(request):
         if binding['adapter'] == 'configuration':
             supplied[key] = configuration_type(function, key)(**binding['config'])
         else:
-            supplied[key] = construct(binding, work)
+            value = construct(binding, work)
+            supplied[key] = as_pandas(value) if package == "pandas" else value
     if package == "pandas" and "self" in supplied:
         import pandas as pd
         receiver = getattr(pd, name.split(".")[0])

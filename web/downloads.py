@@ -30,8 +30,11 @@ def archive(folder, outputs):
                 name = obj["id"]
             if not obj["path"] and not name.endswith(".json"):
                 name += ".json"
-            if name in used:
-                name = obj["id"] + "/" + name
+            base = Path(name)
+            index = 1
+            while name in used:
+                index += 1
+                name = f"{base.stem} ({index}){base.suffix}"
             used.add(name)
             if obj["path"]:
                 path = (folder / obj["path"]).resolve()

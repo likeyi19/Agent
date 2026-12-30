@@ -23,6 +23,67 @@ def configure_fonts():
             return entry.name
 
 
+def space_legends(fig):
+    """仅在同一行的外置图例碰到下一面板时，扩宽画布并保留原面板宽度。"""
+    from matplotlib.figure import Figure
+    if not isinstance(fig, Figure):
+        return
+    axes = fig.axes
+    if len(axes) < 2 or not any(ax.get_legend() for ax in axes) or fig.get_layout_engine():
+        return
+    renderer = getattr(fig.canvas, "get_renderer", lambda: None)()
+    if renderer is None:
+        return
+    # 带色条的面板嵌在子网格里，首个轴是绘图区。
+    panels = {}
+    for ax in axes:
+        spec = ax.get_subplotspec()
+        if spec is not None:
+            panels.setdefault(spec.get_topmost_subplotspec(), ax)
+    gap = 0
+    for spec, ax in panels.items():
+        legend = ax.get_legend()
+        grid = spec.get_gridspec()
+        if not legend or spec.colspan.stop == grid.ncols or not hasattr(grid, "update"):
+            continue
+        right = panels.get(grid[spec.rowspan.start, spec.colspan.stop])
+        if right is None or not ax.get_visible() or not right.get_visible():
+            continue
+        edge = legend.get_window_extent(renderer).x1
+        if edge > ax.bbox.x1:
+            pad = renderer.points_to_pixels(6)
+            left = right.get_tightbbox(renderer).x0
+            if edge + pad <= left:
+                continue
+            # GridSpec.update 会按网格重设面板，扣除绘图函数自行缩进的空间。
+            panel = spec.get_position(fig).width * fig.bbox.width
+            need = edge - ax.bbox.x1 + pad + right.bbox.x0 - left - grid.get_subplot_params(fig).wspace * panel
+            if need > gap:
+                gap, layout, width = need, grid, panel
+    if gap and width:
+        params = layout.get_subplot_params(fig)
+        extra = gap * (layout.ncols - 1) / (params.right - params.left)
+        fig.set_figwidth(fig.get_figwidth() + extra / fig.dpi)
+        layout.update(wspace=params.wspace + gap / width)
+
+
+def space_plotly_legend(fig):
+    """默认图例与连续色条共用右侧时，将图例移到下方。保留显式布局。"""
+    layout = fig.layout
+    legend = layout.legend
+    if layout.showlegend is False or any(v is not None for v in
+            (legend.x, legend.y, legend.orientation, legend.xanchor, legend.yanchor)):
+        return
+    if not any(getattr(t, "showlegend", False) for t in fig.data):
+        return
+    axis = layout.coloraxis
+    if (axis.showscale is not False and axis.colorbar.x is None and axis.colorbar.y is None
+            and axis.colorbar.orientation != "h" and any(
+                getattr(getattr(t, "marker", None), "coloraxis", None) == "coloraxis"
+                or getattr(t, "coloraxis", None) == "coloraxis" for t in fig.data)):
+        legend.update(orientation="h", x=0, xanchor="left", y=-0.2, yanchor="top")
+
+
 def _plotly_spec(path):
     """从 Plotly 自含 HTML 读取图的 data 和 layout，不执行 HTML 或脚本。"""
     text = path.read_text(encoding="utf-8")

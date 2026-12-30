@@ -19,6 +19,13 @@ def instance(value, module, name):
     return isinstance(value, getattr(sys.modules.get(module), name, ()))
 
 
+def as_pandas(value):
+    """只在需要 pandas 的接口转换 Polars 表或列。"""
+    if instance(value, "polars", "DataFrame") or instance(value, "polars", "Series"):
+        return value.to_pandas()
+    return value
+
+
 def matplotlib_figure(value):
     if 'matplotlib' not in sys.modules:
         return None

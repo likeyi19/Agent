@@ -22,6 +22,18 @@ def tools():
 
 def content(info, images):
     text = encode_json(info)
+    if len(text) > 1_000_000:
+        # 多个单独可预览的对象也可能合计过大。只省略正文，保留引用。
+        def compact(value):
+            if isinstance(value, dict):
+                if "id" in value and "properties" in value and "content" in value:
+                    return {**value, "content": {"preview_omitted": "合计过大，请用工具筛选对象"}}
+                return {k: compact(v) for k, v in value.items()}
+            return [compact(v) for v in value] if isinstance(value, list) else value
+        text = encode_json(compact(info))
+        if len(text) > 10_485_760:
+            text = encode_json({"error": "本次信息超过单项传输上限，请缩小查阅范围。勿重复执行已提交的操作。",
+                                "status": info.get("status"), "current_task_id": info.get("current_task_id")})
     if not images:
         return text
     parts = [{"type": "input_text", "text": text}]
@@ -30,6 +42,14 @@ def content(info, images):
         parts.append({"type": "input_image", "detail": "auto",
                       "image_url": f"data:image/{fmt};base64,{b64encode(data).decode()}"})
     return parts
+
+
+class DecisionError(ValueError):
+    """结构正确但无法用于当前阶段。只记录固定原因，不保存回复正文。"""
+
+
+class IncompleteResponse(RuntimeError):
+    """模型没有返回完整内容。"""
 
 
 class Session:
@@ -55,7 +75,7 @@ class Session:
         response = self.client.responses.parse(**self.options, **settings, store=False,
                       text_format=Plan if chat else Answer, input=list(self.history))
         if response.status != "completed":
-            raise RuntimeError(f"未取得完整回复（{response.status}）")
+            raise IncompleteResponse(f"未取得完整回复（{response.status}）")
         self.call_id = None
         if chat:
             decision = response.output_parsed
@@ -65,7 +85,9 @@ class Session:
             self.history.extend(response.output)
             calls = [item for item in response.output if item.type == "function_call"]
             if calls:
-                call, = calls
+                if len(calls) != 1 or calls[0].name not in ("inspect", "execute"):
+                    raise DecisionError("应提交一次查阅或一批科研操作。")
+                call = calls[0]
                 self.call_id = call.call_id
                 request = {"inspect": Inspect, "execute": Execute}[call.name].model_validate_json(call.arguments)
                 decision = Plan.model_validate(dict(message=None, operations=[], more=None,
@@ -75,7 +97,7 @@ class Session:
                 decision = Plan(**answer.model_dump(), operations=[], more=None) if answer else None
         if not decision or sum((bool(decision.operations), decision.more is not None,
                                 decision.message is not None)) != 1:
-            raise ValueError("应返回回复、科研计划或信息请求中的一种")
+            raise DecisionError("应返回回复、科研计划或信息请求中的一种")
         if decision.message is not None and not decision.message.strip():
-            raise ValueError("回复内容不能为空")
+            raise DecisionError("回复内容不能为空")
         return decision

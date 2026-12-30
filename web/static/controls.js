@@ -116,15 +116,21 @@ function assistantText(text, language) {
   return body;
 }
 
-function messageNode(label, text, className, contentLanguage = "") {
-  const message = document.createElement("div");
-  message.className = `message ${className}`;
+function messageLabel(label,className) {
   const title = document.createElement("div");
   title.className = "message-label";
   title.textContent = label;
   if (className === "assistant") title.lang = "en";
   else { title.textContent = ""; title.append(bindMessage(document.createElement("span"), "conversation.researcher", state.language)); }
   title.prepend(element(className === "user" ? "researcher-mark" : "agent-mark").content.cloneNode(true));
+  return title;
+}
+inlineActivity.prepend(messageLabel("Agent","assistant"));
+
+function messageNode(label, text, className, contentLanguage = "") {
+  const message = document.createElement("div");
+  message.className = `message ${className}`;
+  const title = messageLabel(label,className);
   let content;
   if (className === "assistant") content = assistantText(text, contentLanguage);
   else {
@@ -248,11 +254,9 @@ function setupWorkspaceSplit() {
   });
 }
 
-function placePaneControls(compact) {
-  const nav = document.querySelector(".workspace-switch");
-  for (const [id, header] of [["result-navigation", ".results-heading"], ["history-notice", ".conversation .section-heading"]]) {
-    (compact ? nav : document.querySelector(header)).append(element(id));
-  }
+function placeHistoryControl(compact) {
+  const header = compact ? ".workspace-switch" : ".conversation .section-heading";
+  document.querySelector(header).append(element("history-notice"));
 }
 
 function focusWorkspacePanel(panel) {
@@ -274,6 +278,10 @@ function scientificTable(label, header, rows) {
       cell.textContent = value;
       if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) cell.className = "numeric";
     }
+  }
+  for (const th of head.cells) {
+    if (rows.length && [...body.rows].every(r=>r.cells[th.cellIndex]?.classList.contains("numeric")))
+      th.className = "numeric";
   }
   wrapper.append(table);
   return wrapper;
@@ -388,7 +396,7 @@ function localizeChrome(language, refreshBindings = false) {
   const name = manualLocale ? nativeLocaleName(manualLocale) : uiMessage(language, "toolbar.automatic");
   element("language-value").textContent = name;
   languageButton.title = [uiMessage(language, "toolbar.language"), name,
-    ...(manualLocale ? [] : [nativeLocaleName(locale)])].join(" · ");
+    ...(manualLocale ? [] : [nativeLocaleName(locale)])].join("  ");
   languageButton.setAttribute("aria-label", languageButton.title);
   if (changed || refreshBindings) {
     for (const turn of document.querySelectorAll(".turn[data-control-language]")) {
@@ -438,7 +446,7 @@ function trainingReading(row, language, latest) {
   const rate = uiMessage(language, row.lr_timing === "iteration" ? "progress.iterationRate" : "progress.scheduled");
   const timing = latest && latest.step !== row.step && uiMessage(language, "progress.step", latest);
   return [row.phase, step, loss, !latest && trainingNumber(row.loss), timing,
-    rate, !latest && trainingNumber(row.learning_rate)].filter(Boolean).join(" · ");
+    rate, !latest && trainingNumber(row.learning_rate)].filter(Boolean).join("  ");
 }
 
 function trainingPlot() {
@@ -469,7 +477,7 @@ function trainingPlot() {
       tip.style.left = x > 50 ? "0" : "auto";
       tip.style.right = x > 50 ? "auto" : "0";
       tip.textContent = [row.phase, uiMessage(language, "progress.step", row),
-        uiMessage(language, "progress.epochNumber", row)].filter(Boolean).join(" · ") + "\n" + row[field];
+        uiMessage(language, "progress.epochNumber", row)].filter(Boolean).join("  ") + "\n" + row[field];
     }
   }
   plot.addEventListener("pointermove", event => {
@@ -500,7 +508,7 @@ function trainingPlot() {
     const hovered = points[index] && position(points[index].row);
     field = key;
     language = locale;
-    plot.setAttribute("aria-label", label + " · " + uiMessage(language, "progress.step", rows.at(-1)) + " · " + values.at(-1));
+    plot.setAttribute("aria-label", label + "  " + uiMessage(language, "progress.step", rows.at(-1)) + "  " + values.at(-1));
     points = rows.map(row => ({row, x: first === last ? 50 : 100 * (position(row) - first) / (last - first),
       y: 100 * (high - row[key]) / (high - low)}));
     line.setAttribute("points", points.map(p => p.x + "," + p.y).join(" "));
@@ -580,7 +588,7 @@ function trainingCurve() {
     loss.textContent = trainingNumber(train.loss);
     rate.textContent = trainingNumber(latest.learning_rate);
     note.textContent = trainingReading(train, language, latest)
-      + (detail.sampled ? " · " + uiMessage(language, "progress.sampled") : "");
+      + (detail.sampled ? "  " + uiMessage(language, "progress.sampled") : "");
     readings.setAttribute("aria-label", note.textContent);
     title.textContent = uiMessage(language, "progress.curve");
     metric.setAttribute("aria-label", uiMessage(language, "progress.metric"));
@@ -599,7 +607,7 @@ function trainingCurve() {
         if (options.has(key)) continue;
         const label = labels[field] ? uiMessage(language, labels[field]) : field.replaceAll("_", " ").toUpperCase();
         options.set(key, row.split === "train" || field === "best_val_loss" ? label : field === "loss" ? uiMessage(language, "progress.validationLoss")
-          : uiMessage(language, "progress.validation") + " · " + label);
+          : uiMessage(language, "progress.validation") + "  " + label);
       }
     }
     const selection = metric.value && metric.dataset.hasTrain === "true" ? metric.value : "train.loss";
@@ -673,8 +681,8 @@ function selectModel(choice) {
   if (choice) {
     delete label.dataset.presentationText;
     const multiple = state.models.some(m=>m.provider_id!==choice.provider_id);
-    label.textContent = multiple ? modelProviderName(choice.provider_id)+" · "+choice.display_label : choice.display_label;
-    modelChoice.title = `${choice.display_label} · ${modelProviderName(choice.provider_id)} · ${choice.model_id}`;
+    label.textContent = multiple ? modelProviderName(choice.provider_id)+"  "+choice.display_label : choice.display_label;
+    modelChoice.title = `${choice.display_label}  ${modelProviderName(choice.provider_id)}  ${choice.model_id}`;
   } else {
     bindMessage(label, "error.modelUnavailable", state.language);
     modelChoice.title = "";
@@ -850,7 +858,7 @@ function installSelectionMenus() {
   function optionLabel(option) {
     const group = option?.parentElement;
     return group?.tagName === "OPTGROUP" && group.label
-      ? option.label + " · " + group.label : option?.label || "";
+      ? option.label + "  " + group.label : option?.label || "";
   }
   const menuKey = select => JSON.stringify([select.selectedIndex, Array.from(select.options, option =>
     [option.value, optionLabel(option), option.lang, option.hidden, optionDisabled(option)])]);
@@ -944,15 +952,15 @@ function installSelectionMenus() {
     const control = {select, trigger};
     select.focusSelection = options => trigger.focus(options);
     select.refreshSelection = () => {
-      const value = select.selectedOptions[0];
+      const value = select.options[select.selectedIndex];
       const caption = value?.dataset.selectionPrimary
-        ? [value.dataset.selectionPrimary, value.dataset.selectionSecondary].filter(Boolean).join(" · ")
+        ? [value.dataset.selectionPrimary, value.dataset.selectionSecondary].filter(Boolean).join("  ")
         : optionLabel(value);
       const name = select.getAttribute("aria-label") || Array.from(select.labels, label =>
         Array.from(label.childNodes).filter(node => node !== select && node !== trigger)
           .map(node => node.textContent).join("").trim()).join(" ");
       renderOptionLabel(text, value);
-      trigger.setAttribute("aria-label", [name, caption].filter(Boolean).join(" · "));
+      trigger.setAttribute("aria-label", name && name !== caption ? [name, caption].filter(Boolean).join("  ") : caption);
       trigger.title = caption;
       for (const attr of ["aria-invalid", "aria-describedby", "data-action-key"]) {
         if (select.hasAttribute(attr)) trigger.setAttribute(attr, select.getAttribute(attr));
@@ -1291,7 +1299,7 @@ function resultFileNode(artifact, purpose, language, url = null, filename = () =
   description.className = "file-description";
   bindLocaleText(description.appendChild(document.createElement("span")), language, purpose);
   if (formatBytes(artifact.size_bytes)) description.append(bindLocaleText(document.createElement("span"), language,
-    locale => " · " + formatBytes(artifact.size_bytes, displayLocale(locale))));
+    locale => formatBytes(artifact.size_bytes, displayLocale(locale))));
   title.append(name, description);
   row.append(title);
   if (!url) return row;
@@ -1306,7 +1314,7 @@ function resultFileNode(artifact, purpose, language, url = null, filename = () =
   if (artifact.artifact_type === "analysis_report") download.id = "report-" + artifact.handle;
   download.dataset.presentationTitle = "results.download";
   download.title = uiMessage(language, "results.download");
-  bindMessageLabel(download, "results.download", language, {}, locale => " · " + filename());
+  bindMessageLabel(download, "results.download", language, {}, locale => "  " + filename());
   guardDownload(download, language);
   // The browser streams an attachment directly; scientific bytes stay out of JS.
   row.append(download);

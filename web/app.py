@@ -19,7 +19,7 @@ from storage import catalog, conversations, objects, tasks
 from storage.config import DEFAULT_MODEL, OPENAI_MODELS, model_options
 from storage.database import connect, initialize, new_id
 from . import access, native, views
-from .jobs import Job
+from .jobs import Job, reserve, detached_worker
 
 STATIC = Path(__file__).with_name("static")
 
@@ -189,15 +189,38 @@ def create_app(config):
         except BlockingIOError as error:
             raise HTTPException(409, "busy") from error
 
-    @api.post("/api/chats/{cid}/delete")
-    def delete(chat: Chat):
-        cid = chat["id"]
-        with idle_chat(chat) as folder:
-            with connect(root) as db:
-                conversations.delete_conversation(db, chat["user_id"], cid)
-            jobs.pop(cid, None)
-            shutil.rmtree(folder)
+    def delete_chats(user_id, ids):
+        # Resolve ownership and acquire every lock before removing the first conversation.
+        with ExitStack() as locks, connect(root) as db:
+            db.execute("BEGIN IMMEDIATE")
+            folders = {}
+            for cid in sorted(set(ids)):
+                chat = conversations.get_conversation(db,user_id,cid)
+                if not chat:
+                    raise HTTPException(404,"Conversation not found")
+                folder = locks.enter_context(idle_chat(chat,missing_ok=True))
+                if folder.is_symlink():
+                    raise HTTPException(409,"cleanup")
+                folders[cid] = folder
+            for cid in folders:
+                conversations.delete_conversation(db,user_id,cid)
+            for folder in folders.values():
+                if folder.exists():
+                    shutil.rmtree(folder)
+        for cid in folders:
+            jobs.pop(cid,None)
         return {}
+
+    @api.post("/api/chats/delete")
+    async def delete_selected(user: User, body: dict):
+        ids = body.get("ids")
+        if not isinstance(ids,list) or not ids or not all(isinstance(k,str) for k in ids):
+            raise HTTPException(400)
+        return delete_chats(user["id"],ids)
+
+    @api.post("/api/chats/{cid}/delete")
+    async def delete(chat: Chat):
+        return delete_chats(chat["user_id"],[chat["id"]])
 
     if not local:
         @api.post("/api/account/delete")
@@ -241,19 +264,44 @@ def create_app(config):
                 return JSONResponse(data, headers={"Content-Disposition": 'attachment; filename="evidence-report.json"'})
             return data
 
+    @api.post("/api/chats/{cid}/tasks/{tid}/rename")
+    def rename_result(chat: Chat, tid: str, body: dict):
+        title = str(body.get("title") or "").strip()
+        if not title:
+            raise HTTPException(400)
+        cid = chat["id"]
+        with connect(root) as db:
+            first = tasks.task_chain(tasks.continuations(db, cid), tid)[0]
+            if not db.execute("UPDATE tasks SET result_title=? WHERE id=? AND conversation_id=?",
+                              (title, first, cid)).rowcount:
+                raise HTTPException(404)
+            named = conversations.name_from_result(db, cid, title)
+        return {"title": title, "named_conversation": named}
+
     @api.get("/api/chats/{cid}/tasks/{tid}/archive")
-    def archive(chat: Chat, tid: str):
+    def archive(chat: Chat, tid: str, primary: str | None = None):
         cid = chat["id"]
         from .downloads import archive
         with connect(root) as db:
-            rows = objects.list_objects(db, cid, task_id=tid)
+            ids = tasks.task_chain(tasks.continuations(db, cid), tid)
+            rows = [obj for key in ids for obj in objects.list_objects(db, cid, task_id=key)]
+            if primary is not None:
+                selected = {row[0] for row in db.execute("""
+                    SELECT a.object_id FROM message_presentation p
+                    JOIN message_attachments a USING (message_id, position)
+                    JOIN task_messages tm USING (message_id)
+                    WHERE p.kind='downloads' AND p.message_id=?
+                      AND tm.task_id IN (SELECT value FROM json_each(?))
+                """, (primary, json.dumps(ids)))}
+                rows = [obj for obj in rows if obj["id"] in selected]
             if not rows:
                 raise HTTPException(404)
             values = objects.load_objects(db, cid, [o["id"] for o in rows if not o["path"]])
+        suffix = "-main" if primary is not None else ""
         return StreamingResponse(archive(conversations.conversation_dir(root, chat),
                                          [values.get(o["id"], o) for o in rows]),
                                  media_type="application/zip",
-                                 headers={"Content-Disposition": f'attachment; filename="Agent-{tid}.zip"'})
+                                 headers={"Content-Disposition": f'attachment; filename="Agent-{tid}{suffix}.zip"'})
 
     @api.post("/api/chats/{cid}/recover")
     def recover(chat: Chat, body: dict):
@@ -499,9 +547,14 @@ def create_app(config):
                 if not api_key:
                     raise HTTPException(400, "Missing API key for " + provider)
                 model["_provider"] = endpoint["base_url"]
-        if not chat["title"] and body.get("content"):
+            if detached_worker(root,chat):
+                raise HTTPException(409, "busy")
             with connect(root) as db:
-                conversations.rename_conversation(db, chat["user_id"], cid, body["content"].splitlines()[0][:90])
+                db.execute("BEGIN IMMEDIATE")
+                submission = reserve(db,cid,body,effort)
+                if submission is None:
+                    return {"id": body["request_id"]}
+            body = submission
         jobs[cid] = Job(root, chat, body, model, api_key=api_key)
         return {"id": body["request_id"]}
 
@@ -568,7 +621,8 @@ def create_app(config):
             task = tasks.get_task(db, cid, tid)
             if not task or task["status"] != "pending" or (cid in jobs and jobs[cid].running):
                 raise HTTPException(409)
-            db.execute("DELETE FROM operations WHERE task_id=? AND status='pending'", (tid,))
+            if not db.execute("DELETE FROM operations WHERE task_id=? AND status='pending'", (tid,)).rowcount:
+                raise HTTPException(409, "No pending operations")
             if db.execute("SELECT 1 FROM operations WHERE task_id=?", (tid,)).fetchone():
                 tasks.update_task(db, cid, tid, "canceled")
             elif not objects.list_objects(db, cid, task_id=tid):

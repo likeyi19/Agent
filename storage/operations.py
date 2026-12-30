@@ -12,7 +12,7 @@ def _decode_operation(row):
     operation["save"] = bool(operation["save"])
     operation["parameters"] = decode_json(operation["parameters"])
 
-    for key in ("save_inputs", "outputs"):
+    for key in ("save_inputs", "outputs", "execution"):
         if operation.get(key) is None:
             operation.pop(key, None)
         else:
@@ -20,12 +20,13 @@ def _decode_operation(row):
     return operation
 
 
-def create_operation(db, task_id, tool_id, parameters=None, position=None, *, save=True, save_inputs=None, outputs=None):
+def create_operation(db, task_id, tool_id, parameters=None, position=None, *,
+                     save=True, save_inputs=None, outputs=None, purpose=None):
     """创建科研操作，未指定位置时追加到任务末尾。"""
     row = db.execute(
         """
         INSERT INTO operations (
-            id, task_id, tool_id, position, parameters, save, save_inputs, outputs
+            id, task_id, tool_id, position, parameters, save, save_inputs, outputs, purpose
         ) VALUES (
             :id,
             :task_id,
@@ -38,7 +39,7 @@ def create_operation(db, task_id, tool_id, parameters=None, position=None, *, sa
                     WHERE task_id = :task_id
                 )
             ),
-            :parameters, :save, :save_inputs, :outputs
+            :parameters, :save, :save_inputs, :outputs, :purpose
         )
         RETURNING *
         """,
@@ -48,6 +49,7 @@ def create_operation(db, task_id, tool_id, parameters=None, position=None, *, sa
             "tool_id": tool_id,
             "position": position,
             "save": save,
+            "purpose": purpose,
             "save_inputs": encode_json(save_inputs) if save_inputs is not None else None,
             "outputs": encode_json(outputs) if outputs is not None else None,
             "parameters": encode_json(parameters if parameters is not None else {}),
@@ -101,16 +103,18 @@ def update_operation(db, task_id, operation_id, **changes):
         "tool_id": "tool_id = :tool_id",
         "position": "position = :position",
         "save": "save = :save",
+        "purpose": "purpose = :purpose",
         "save_inputs": "save_inputs = :save_inputs",
         "outputs": "outputs = :outputs",
         "parameters": "parameters = :parameters",
         "status": "status = :status",
+        "execution": "execution = :execution",
         "started_at": "started_at = :started_at",
         "completed_at": "completed_at = :completed_at",
         "error": "error = :error",
     }
 
-    for name in ("parameters", "save_inputs", "outputs"):
+    for name in ("parameters", "save_inputs", "outputs", "execution"):
         if name in changes and changes[name] is not None:
             changes[name] = encode_json(changes[name])
 

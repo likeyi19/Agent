@@ -8,7 +8,7 @@ from storage.database import connect
 from storage.objects import list_objects
 from storage.operations import create_operation, list_operations
 from storage.overview import read_history
-from storage.tasks import add_task_messages, create_task, update_task
+from storage.tasks import continuations, add_task_messages, create_task, update_task
 
 
 def copy_operations(db, source_id, task_id, context):
@@ -33,7 +33,7 @@ def copy_operations(db, source_id, task_id, context):
         op = create_operation(
             db, task_id, old["tool_id"],
             planned_parameters(tool, parameters, old.get("outputs", ())), position=len(copied), save=old["save"],
-            save_inputs=old.get("save_inputs"), outputs=old.get("outputs"),
+            purpose=old.get("purpose"), save_inputs=old.get("save_inputs"), outputs=old.get("outputs"),
         )
         replacements[old["id"]] = op["id"]
         copied.append(op)
@@ -42,8 +42,8 @@ def copy_operations(db, source_id, task_id, context):
     return [[tools[op["tool_id"]]["name"], op["status"]] for op in copied]
 
 
-def read_context(db, conversation_id):
-    tasks, messages = read_history(db, conversation_id)
+def read_context(db, conversation_id, current_id=None):
+    tasks, messages = read_history(db, conversation_id, current_id)
     tools = list_tools(db)
     index = tool_index()
     # 历史操作保留全部工具身份。概览只取固定入口，运行时可用名称由 available_names 补充。
@@ -58,6 +58,7 @@ def read_context(db, conversation_id):
         # 文件集合在附加时已展开成有序成员，集合本身不作为科研输入。
         "objects": {obj["id"]: obj for obj in objects if obj["type"] != "collection"},
         "tasks": tasks,
+        "parents": continuations(db, conversation_id),
         "plans": {},
         "messages": messages,
         "loaded": {},
@@ -97,9 +98,17 @@ def bind_task(data_root, conversation_id, context, decision):
             tasks[task["id"]] = task
             decision.task_id = task["id"]
         elif decision.action == "continue":
-            if not task or task["status"] != "pending":
-                raise ValueError("只能继续待处理任务")
+            if (not task or task["status"] not in ("pending", "failed", "canceled")
+                    or task["id"] in context["parents"].values()):
+                raise ValueError("请选择尚未完成的最新任务")
             summary = decision.task_summary or task["summary"]
+            if task["status"] != "pending":
+                source_id = task["id"]
+                task = create_task(db, conversation_id, summary=summary, reply_language=language)
+                task.update(messages=[], operations=[])
+                tasks[task["id"]] = task
+                context["parents"][task["id"]] = source_id
+                decision.task_id = task["id"]
             if summary != task["summary"] or language != task["reply_language"]:
                 task.update(summary=summary, reply_language=language)
                 update_task(db, conversation_id, task["id"], summary=summary, reply_language=language)
@@ -109,4 +118,14 @@ def bind_task(data_root, conversation_id, context, decision):
         if task is not None and "query" not in context["current"]:
             add_task_messages(db, task, message_ids)
             task["messages"].extend(message_ids)
+        if task:
+            from storage.conversations import update_request
+            changes = {}
+            if decision.action == "continue":
+                changes = dict(resume_from=context["parents"].get(task["id"], task["id"]), followup=True)
+                if not context.get("web"):
+                    db.execute("UPDATE messages SET request='{}' WHERE id=?", (current["id"],))
+                    changes["state"] = "running"
+            update_request(db, conversation_id, current["id"], target=task["id"],
+                           query=current.get("query"), **changes)
     return task, language

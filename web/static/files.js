@@ -69,11 +69,21 @@ function upload(chat, file, metadata = {}, progress) {
   });
 }
 
+function ownsStage(task,id) {
+  return task.id===id || !!task.stage_ids?.includes(id);
+}
+function resultFiles(chat,task) {
+  return chat.objects.filter(o=>ownsStage(task,o.task_id));
+}
+function resultCaption(chat,task,locale) {
+  const title=task.result_title || task.summary;
+  return uiMessage(locale,"results.item")+" "+resultNumber(chat,task.id)+(title ? "  "+title : "");
+}
 function resultNumber(chat, taskId) {
-  return chat.results.findIndex(t => t.id === taskId) + 1;
+  return chat.results.findIndex(t => ownsStage(t,taskId)) + 1;
 }
 function fileName(chat, obj, locale) {
-  return (obj.label || obj.name) + (obj.task_id ? " · " + uiMessage(locale, "results.item") + " " + resultNumber(chat, obj.task_id) : "");
+  return (obj.label || obj.title || obj.name) + (obj.task_id ? " (" + uiMessage(locale, "results.item") + " " + resultNumber(chat, obj.task_id) + ")" : "");
 }
 async function deleteUpload(chat, obj) {
   await api(fileUrl(chat,obj)+"/delete",{});
@@ -119,7 +129,7 @@ let queue = [];
 function selectedFiles() {
   element("upload-selection").replaceChildren(...queue.map((item, i) => {
     const row = node("li", "file-actions");
-    row.append(node("span", "", [item.file.name,formatBytes(item.file.size),item.metadata.library,item.metadata.role,item.metadata.lane,item.metadata.chunk].filter(Boolean).join(" · ")));
+    row.append(node("span", "", [item.file.name,formatBytes(item.file.size),item.metadata.library,item.metadata.role,item.metadata.lane,item.metadata.chunk].filter(Boolean).join("  ")));
     if (item.error) row.append(node("span", "turn-error", item.error));
     row.append(action("attachment.remove", () => {queue.splice(i,1); selectedFiles();}));
     return row;
@@ -178,7 +188,7 @@ function fastqMembers() {
     .sort((a,b)=>(a.registration.upload_order||0)-(b.registration.upload_order||0));
   const memberships=new Map();
   for (const group of state.chat?.collections||[]) {
-    const label=[group.name,group.id?.slice(0,8)].filter(Boolean).join(" · ");
+    const label=[group.name,group.id?.slice(0,8)].filter(Boolean).join("  ");
     for (const id of group.members) {
       if (!memberships.has(id)) memberships.set(id,[]);
       memberships.get(id).push(label);
@@ -191,7 +201,7 @@ function fastqMembers() {
     box.checked=!memberships.has(o.id) && (!element("fastq-library").value || m.library===element("fastq-library").value);
     row.append(box,local(node("span"),lang=>uiMessage(lang,"attachment.memberIdentity",{
       name:o.name,library:m.library,role:m.role,lane:m.lane||"—",chunk:m.chunk||"—"
-    })+(memberships.has(o.id)?" · "+memberships.get(o.id).join(" / "):"")));
+    })+(memberships.has(o.id)?"  "+memberships.get(o.id).join(" / "):"")));
     return row;
   }));
   list.onchange=()=>{fastqSubmit.disabled=!list.querySelector("input:checked");};
@@ -207,7 +217,7 @@ fastqSubmit.onclick=async()=>{
     if (chat!==state.chat) return;
     chat.collections.push(group);
     const objects=new Map(chat.objects.map(o=>[o.id,o]));
-    status.textContent=group.name+" · "+group.members.length;
+    status.textContent=group.name+"  "+group.members.length;
     attachCollection(group.members.map(id=>objects.get(id)));
     fastqMembers();
     closeConversationDialog(element("attachment-dialog"));
@@ -300,10 +310,10 @@ function pickFiles(chat, files, onPick) {
       else chosen.splice(chosen.indexOf(obj),1);
       confirm.disabled = !chosen.length;
     };
-    row.append(box, local(node("span"), locale => fileName(chat, obj, locale)));
+    row.append(box, local(node("span"), locale => obj.label || obj.name));
     return row;
   }
-  list.replaceChildren(...files.map(obj => {
+  function fileRow(obj) {
     const row = choice(obj);
     const outer = node("div","web-file-row");
     const line = node("div","file-actions");
@@ -351,13 +361,30 @@ function pickFiles(chat, files, onPick) {
     }
     outer.append(share);
     return outer;
-  }));
+  }
+  list.replaceChildren();
+  function group(rows, caption, open=false) {
+    const block=node("details","file-group");
+    block.open=open;
+    block.append(local(node("summary"),lang=>caption(lang)+" ("+rows.length+")"));
+    const fill=()=>{if(block.open && block.childElementCount===1) block.append(...rows.map(fileRow));};
+    block.ontoggle=fill;
+    list.append(block);
+    fill();
+    return block;
+  }
+  const uploads=files.filter(o=>!o.task_id);
+  const top=uploads.length ? group(uploads,lang=>uiMessage(lang,"results.uploads"),true) : list;
+  for (const task of [...chat.results].reverse()) {
+    const rows=files.filter(o=>ownsStage(task,o.task_id));
+    if (rows.length) group(rows,lang=>resultCaption(chat,task,lang));
+  }
   if (chat===state.chat) {
     const byId = new Map(files.map(o=>[o.id,o]));
     for (const group of chat.collections) {
       const items = group.members.map(id=>byId.get(id));
       if (!items.every(Boolean)) continue;
-      const title = ["FASTQ",group.name,items.length,group.id?.slice(0,8)].filter(Boolean).join(" · ");
+      const title = ["FASTQ",group.name,items.length,group.id?.slice(0,8)].filter(Boolean).join("  ");
       const button = node("button","secondary small",title);
       button.type = "button";
       button.onclick = ()=>{
@@ -365,7 +392,7 @@ function pickFiles(chat, files, onPick) {
         onPick([...chosen.filter(o=>!ids.has(o.id)),...items]);
         closeConversationDialog(element("uploaded-dialog"));
       };
-      list.append(button);
+      top.append(button);
     }
   }
   const resources = element("public-resources");

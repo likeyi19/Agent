@@ -52,6 +52,38 @@ class UnifiedTest(RuntimeFixture, unittest.TestCase):
             result = handle_message(None, "local", self.root, self.chat["user_id"], self.cid, "计算")
         return result, [c.args[0] for c in model.call_args_list]
 
+    def test_reference_comparison_and_aliases(self):
+        from science.atac.regions import chrom_sizes
+        from science.atac.fragments import inspect_scATAC_fragments
+        path = self.directory / "uploads" / "reads.tsv"
+        path.write_text("chr1\t0\t10\tA\t1\nAB123456.2\t1\t4\tB\t1\nchr1\t4\t20\tC\t2\n")
+        data = objects.create_object(self.db, self.cid, "reads", path="uploads/reads.tsv",
+                                     type="path", format="tsv")
+        candidates = []
+        for name, size in (("older", 19), ("newer", 20)):
+            file = self.directory / "uploads" / (name+".fai")
+            file.write_text(f"chr1\t{size}\nchr1_AB123456v2_random\t5\n")
+            item = objects.create_object(self.db, self.cid, name, path="uploads/"+file.name,
+                                         type="path", format="fai")
+            candidates.append(dict(name=name, value=dict(**ref(item["id"]),as_path=True)))
+        self.db.commit()
+        _, calls = self.submit(decision(op("science.atac.fragments.inspect_scATAC_fragments",
+            source=ref(data["id"]), references=dict(entries=candidates))), decision(message="ok"))
+        outputs = calls[-1]["outputs"]
+        summary = next(o["content"] for o in outputs if o["format"]=="json")
+        self.assertEqual(summary["reference[older].out_of_bounds_contigs"], 1)
+        self.assertEqual(summary["reference[newer].out_of_bounds_contigs"], 0)
+        self.assertEqual(summary["reference[newer].unmatched_records"], 0)
+        self.assertEqual(len(outputs), 3)
+        check = inspect_scATAC_fragments(path, references={"a":file,"b":file})
+        self.assertEqual(check["contigs"].loc["chr1","max_end"], 20)
+        for name in ("a","b"):
+            self.assertEqual(check["summary"][f"reference[{name}].out_of_bounds_contigs"],0)
+        self.assertEqual(chrom_sizes(file,contigs=check["contigs"]), {"chr1":20,"AB123456.2":5})
+        self.assertNotIn("AB123456.1",chrom_sizes(file,contigs=["AB123456.1"]))
+        file.write_text("chr1_AB123456v2_random\t5\nchr2_AB123456v2_alt\t5\n")
+        self.assertNotIn("AB123456.2",chrom_sizes(file,contigs=["AB123456.2"]))
+
     def test_direct_batch_division_and_reuse(self):
         for values in ([6, 3, 1], [1, 4, 15]):
             result, calls = self.submit(
@@ -319,6 +351,24 @@ class UnifiedTest(RuntimeFixture, unittest.TestCase):
         api = interface("plot", plot)
         self.assertEqual(api["summary"], "Plot data.")
         self.assertIn("Input values.", api["parameters"][0]["help"])
+
+    def test_repair_duplicate_labels_preserves_strata(self):
+        frame = pd.DataFrame({"feature": ["x", "y", "x"], "sample": ["s1", "s1", "s2"]})
+        frame.to_csv(self.directory/"uploads"/"input.csv")
+        src = objects.create_object(self.db, self.cid, "input", path="uploads/input.csv",
+                                    type="table", format="csv")["id"]
+        self.db.commit()
+        result, calls = self.submit(
+            decision(op("pandas.DataFrame.set_index", self=ref(src), keys="feature", save=False),
+                     op("pandas.DataFrame.filter", self=ref(1), items=["x"], axis=0)),
+            decision(op("pandas.Series.eq", self=dict(ref(src), key="feature"), other="x", save=False),
+                     op("operator.getitem", a=ref(src), b=ref(1))),
+            decision(message="完成"))
+        self.assertTrue(calls[1]["can_replan"])
+        self.assertIn("duplicate", calls[1]["operations"][-1]["error"])
+        self.assertEqual(calls[2]["outputs"][0]["content"]["preview_csv"], frame.iloc[[0, 2]].to_csv())
+        self.assertEqual(len(result["message"]["attachments"]), 1)
+        self.assertEqual(len(tasks.task_chain(tasks.continuations(self.db, self.cid), result["task_id"])), 2)
 
     def test_inline_table_then_inspect(self):
         # The reply after execution already has both results. Asking again must not re-read them.

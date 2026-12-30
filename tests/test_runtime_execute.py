@@ -70,9 +70,12 @@ class ExecuteTest(RuntimeFixture, unittest.TestCase):
             self.h5ad = stack.enter_context(patch.object(anndata, "read_h5ad", wraps=anndata.read_h5ad))
             self.writer = stack.enter_context(patch.object(
                 output, "write_data", side_effect=outside_transaction(output.write_data)))
-            for name in ("encode_json", "decode_json"):
-                stack.enter_context(patch.object(operations, name, side_effect=AssertionError))
+            stack.enter_context(patch.object(operations, "decode_json", side_effect=AssertionError))
+            encoded = stack.enter_context(patch.object(operations, "encode_json", wraps=operations.encode_json))
             yield
+            # 只允许随完成状态写入一次执行信息，不重新编码操作参数。
+            self.assertEqual([call.args[0] for call in encoded.call_args_list],
+                             [op["execution"] for op in plan if op.get("execution")])
 
         self.assertEqual(len(connections), 1)
         self.assertEqual(len(self.calls), len(plan))

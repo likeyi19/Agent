@@ -25,9 +25,7 @@
       <button id="mode-research" lang="en" type="button" aria-pressed="true" aria-controls="research-layout">AI Research</button>
       <button id="mode-native" lang="en" type="button" aria-pressed="false" aria-controls="native-workspace">Native Functions</button>
     </nav>
-    <span id="session-context" class="research-only">
-      <span id="context-full"></span><span id="context-short"></span>
-    </span>
+    <span id="session-context" class="research-only"></span>
     <div class="toolbar-model research-only">
       <label id="model-label" for="model-choice" data-presentation-text="toolbar.model">Conversation model</label>
       <div class="model-picker">
@@ -124,7 +122,6 @@
       </div>
     </section>
 
-    <p id="client-error" class="error-banner" role="alert" hidden></p>
 
     <nav class="workspace-switch" aria-label="Workspace view" data-presentation-label="workspace.workspaceView">
       <div class="pane-segments"><button id="show-conversation" type="button" class="secondary" aria-controls="conversation-panel" aria-pressed="true" data-presentation-text="conversation.title">Conversation</button>
@@ -142,7 +139,21 @@
       </div>
       <p id="scientific-empty" class="muted small" data-presentation-text="results.empty">Your accepted results will appear here. Start with a question or attach data in the conversation.</p>
       <div id="revision-view" hidden>
-        <h2 id="result-title"></h2>
+        <div class="result-title-row">
+          <h2 id="result-title"></h2>
+          <button type="button" id="rename-result" class="ghost small" data-presentation-label="access.rename">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m15 5 4 4M4 16 17 3a2.8 2.8 0 0 1 4 4L8 20l-5 1z"/></svg>
+          </button>
+        </div>
+        <form id="result-name-form" hidden>
+          <input id="result-name" required data-presentation-label="access.rename">
+          <button type="submit" data-presentation-text="action.done">Done</button>
+          <button type="button" class="secondary" id="cancel-rename" data-presentation-text="action.cancel">Cancel</button>
+        </form>
+        <div id="result-goal" hidden>
+          <h3 data-presentation-text="results.goal">Task goal</h3>
+          <p id="goal-text" class="message-text"></p>
+        </div>
         <section id="result-panel" aria-labelledby="result-panel-heading">
           <h3 id="result-panel-heading" data-presentation-text="results.summary">Summary</h3>
         </section>
@@ -161,10 +172,13 @@
             <img id="figure-content" class="analysis-figure" alt="" hidden>
           </div>
         </dialog>
-        <details id="artifact-panel" open>
-          <summary data-presentation-text="native.downloads">Downloads</summary>
-          <ul id="artifact-inventory" class="compact-list"></ul>
-        </details>
+        <div class="downloads-block">
+          <a hidden id="result-zip" class="download-action"></a>
+          <details id="artifact-panel" open>
+            <summary data-presentation-text="native.downloads">Downloads</summary>
+            <ul id="artifact-inventory" class="compact-list"></ul>
+          </details>
+        </div>
         <details id="result-methods">
           <summary data-presentation-text="workspace.methodsParameters">Methods &amp; parameters</summary>
           <p id="methods-scope" class="muted small"></p>
@@ -196,11 +210,10 @@
       <template id="researcher-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.4"/><path d="M4.5 20c.8-4.3 3.3-6.5 7.5-6.5s6.7 2.2 7.5 6.5"/></svg></template>
       <template id="agent-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8 12 3l9 5-9 5z M3 12l9 5 9-5 M3 16l9 5 9-5"/></svg></template>
       <div id="inline-activity" class="message assistant" hidden aria-live="polite">
-        <div class="message-label" lang="en">Agent</div>
         <div class="execution-state">
           <span id="turn-status" data-presentation-text="progress.ready">Ready</span>
           <button id="finish-training" class="secondary" type="button" hidden data-presentation-text="action.finishTraining">Finish training and continue</button>
-          <button id="cancel-turn" class="secondary" type="button" hidden disabled data-presentation-text="workspace.cancelTurn">Cancel turn</button>
+          <button id="cancel-turn" class="secondary" type="button" hidden disabled data-presentation-text="action.cancel">Cancel</button>
         </div>
         <div class="activity-stages"></div>
       </div>
@@ -209,6 +222,7 @@
       </div>
     </section>
 
+    <p id="client-error" class="turn-error" role="alert" hidden></p>
     <section class="composer panel" aria-label="Write a request" data-presentation-label="workspace.writeARequest">
       <form id="turn-form">
         <div class="composer-inputs">
@@ -230,11 +244,10 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span data-presentation-text="attachment.files">Files</span>
               </button>
             </div>
-            <span id="composer-help" class="shortcut-hint" data-presentation-text="composer.keyboardHelp">Enter to send · Shift+Enter for a new line</span>
+            <span id="composer-help" class="shortcut-hint" data-presentation-text="composer.keyboardHelp">Enter to send  Shift+Enter for a new line</span>
             <button id="submit-turn" type="submit" disabled aria-describedby="composer-help" data-presentation-text="action.send">Send</button>
           </div>
         </div>
-        <button id="retry-turn" class="secondary" type="button" hidden data-presentation-text="workspace.retrySameSubmission">Retry same submission</button>
         <input id="chat-files" type="file" multiple hidden data-presentation-label="attachment.uploadNewFiles" aria-label="Upload new files">
 
         <dialog id="attachment-dialog" class="form-dialog" aria-labelledby="attachment-heading">
@@ -312,6 +325,7 @@
     </div>
     <div class="dialog-actions">
       <p id="parameter-error" role="alert"></p>
+      <button id="run-original" type="button" class="secondary" data-presentation-text="editor.rerun">Rerun</button>
       <button id="run-parameters" type="submit" data-presentation-text="editor.run">Run with changes</button>
     </div>
   </form>

@@ -23,6 +23,25 @@ class Workspaces(unittest.TestCase):
         app = create_app(dict(data_root=self.root, **settings))
         return self.enterContext(TestClient(app))
 
+    def test_preview_names_use_declared_members_without_renaming_files(self):
+        from storage.catalog import insert_tools
+        from storage.operations import create_operation
+
+        client = self.client()
+        cid = client.post("/api/chats", json={}).json()["id"]
+        with connect(self.root) as db:
+            task = tasks.create_task(db, cid, status="completed")
+            insert_tools(db, [dict(id="source", name="measure",
+                                    outputs={"return": {"members": {"stats": "统计摘要"}}})])
+            op = create_operation(db, task["id"], "source")
+            for key in ("stats", "raw"):
+                objects.create_object(db, cid, "measure." + key, task_id=task["id"],
+                                      type="dict", format="json", content={"n": 2},
+                                      properties={"source": [op["id"], key]})
+        files = {o["name"]: o for o in client.get("/api/chats/" + cid).json()["objects"]}
+        self.assertEqual(files["measure.stats.json"]["preview_name"], "统计摘要")
+        self.assertNotIn("preview_name", files["measure.raw.json"])
+
     def test_discard_upload_and_protect_references(self):
         from storage.operations import create_operation
         client = self.client()
@@ -324,3 +343,98 @@ class Workspaces(unittest.TestCase):
             owner.post("/api/logout")
             job.return_value.cancel.assert_not_called()
             job.return_value.running=False
+
+    def test_batch_delete_checks_every_owner_and_lock_first(self):
+        client = self.client(mode="online")
+        other = self.enterContext(TestClient(client.app))
+        for name, browser in (("owner", client), ("other", other)):
+            browser.post("/api/register", json=dict(username=name, password="password")).raise_for_status()
+        chats = [browser.post("/api/chats", json={"workspace":mode}).json()
+                 for browser, mode in [(client,"research"), (client,"native"), (other,"research")]]
+        folders = [conversations.conversation_dir(self.root, chat) for chat in chats]
+        ids = [chat["id"] for chat in chats]
+        def remove(keys):
+            return client.post("/api/chats/delete", json={"ids":keys}).status_code
+        self.assertEqual(remove([]), 400)
+        self.assertEqual(remove(ids), 404)
+        with exclusive(folders[1]):
+            self.assertEqual(remove(ids[:2]), 409)
+        self.assertTrue(all(folder.exists() for folder in folders))
+        self.assertEqual(len(client.get("/api/chats").json()), 2)
+        self.assertEqual(remove(ids[:2]), 200)
+        self.assertEqual([p.exists() for p in folders], [False,False,True])
+        self.assertEqual(client.get("/api/chats").json(), [])
+        self.assertEqual(len(other.get("/api/chats").json()), 1)
+
+    def test_request_restart_retry_and_read_only_regeneration(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        from agent import handle_message
+        from web.jobs import Job
+        client = self.client()
+        chat = client.post("/api/chats", json={}).json()
+        cid = chat["id"]
+        route = "/api/chats/" + cid
+        file = client.post(route+"/upload?name=data.txt", content=b"example").json()
+        body = dict(request_id="one", profile_id="gpt-6.2-sol", reasoning_effort="high",
+                    content="inspect", attachments=[file["id"]])
+        def submit(**extra):
+            with patch("web.app.Job") as start:
+                start.return_value.running = False
+                client.post(route+"/run",json={**body,**extra}).raise_for_status()
+                return start.call_args.args[2] if start.called else None
+        mid = submit()["message_id"]
+        reader = MagicMock()
+        reader.recv.side_effect = [("error","APITimeoutError: private details"), EOFError()]
+        job = SimpleNamespace(root=self.root, cid=cid, message_id=mid, process=MagicMock(exitcode=0),
+                              after=(0,0), error=None, cancelled=False, running=True)
+        Job.wait(job, reader)
+        client = self.client()
+        response = client.get(route)
+        self.assertNotIn("private details", response.text)
+        req = response.json()["messages"][0]["request"]
+        self.assertEqual((req["state"],req["error"],req["effort"]),("failed","APITimeoutError","high"))
+        self.assertIsNone(submit())
+        def run(request, **more):
+            decision = dict(action="ask", task_id=None, reply_language="en", message="reply",
+                            operations=[], more=None, task_complete=False, task_summary=None,
+                            downloads=[], display=[])
+            with patch("llm.session.Session.decide", return_value=SimpleNamespace(**(decision|more))):
+                return handle_message(None, "offline", self.root, chat["user_id"], cid,
+                                      message_id=request["message_id"], task_id=request["task_id"],
+                                      query=request["query"])
+        retried = submit(request_id="two", retry_message_id=mid, attachments=[], content="changed")
+        self.assertEqual(retried["message_id"],mid)
+        run(retried)
+        client = self.client()
+        messages = client.get(route).json()["messages"]
+        self.assertEqual([m["role"] for m in messages], ["user","assistant"])
+        self.assertEqual(messages[0]["content"],"inspect")
+        self.assertEqual(messages[0]["attachments"],[file["id"]])
+        self.assertEqual(messages[0]["request"]["reply"],messages[1]["id"])
+        regenerate = submit(request_id="three", retry_message_id=mid, regenerate=True)
+        self.assertEqual(regenerate["query"],"ask")
+        with patch("agent.research.run_batch") as execute:
+            with self.assertRaises(ValueError):
+                run(regenerate, message=None, operations=[object()])
+            run(regenerate)
+            execute.assert_not_called()
+        self.assertEqual(len(self.client().get(route).json()["messages"]),3)
+
+    def test_interrupted_legacy_message_after_migration(self):
+        client = self.client()
+        chat = client.post("/api/chats",json={}).json()
+        cid = chat["id"]
+        route = "/api/chats/" + cid
+        with connect(self.root) as db:
+            m = conversations.append_message(db,cid,"user","previous")
+            db.execute("ALTER TABLE messages DROP COLUMN request")
+        client = self.client()
+        messages = client.get(route).json()["messages"]
+        self.assertEqual(messages[0]["request"]["state"], "interrupted")
+        with patch("web.app.Job") as job:
+            job.return_value.running = False
+            body = dict(profile_id="gpt-6.2-sol",request_id="recover",retry_message_id=m["id"])
+            client.post(route+"/run",json=body).raise_for_status()
+            self.assertEqual(job.call_args.args[2]["message_id"],m["id"])
+        self.assertEqual(len(self.client().get(route).json()["messages"]), 1)

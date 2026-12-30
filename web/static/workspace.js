@@ -12,7 +12,7 @@ function workspaceDialog(title, locked=false) {
 
 function workspaceView(dialog,title,cancel) {
   const header = node("header","section-heading");
-  const heading = label(node("h2"),"access."+title);
+  const heading = label(node("h2"),title.includes(".") ? title : "access."+title);
   heading.id = dialog.getAttribute("aria-labelledby");
   header.append(heading);
   if (cancel) header.append(action("action.cancel",cancel,"ghost small"));
@@ -199,26 +199,96 @@ function passwordView(dialog,notice) {
 }
 element("account").onclick = ()=>accountDialog("account");
 
+function historyCreatedAt(timestamp) {
+  const d = new Date(timestamp);
+  const pad = n=>String(n).padStart(2,"0");
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 element("recent-toggle").onclick = async ()=>{
   state.history = await api("/api/chats");
   const {dialog,form,field,run} = workspaceDialog("history");
   const input = field("search","search");
   const list = node("div","workspace-list");
-  form.append(list);
+  const chosen = new Set();
+  let selecting = false, visible = [];
+  const toolbar = node("div","history-tools");
+  const select = action("access.select",()=>{
+    selecting = !selecting;
+    chosen.clear();
+    refresh();
+  });
+  const all = action("access.selectAll",()=>{
+    if (chosen.size===visible.length) chosen.clear();
+    else for (const id of visible) chosen.add(id);
+    refresh();
+  });
+  const erase = action("access.delete",()=>confirmDeletion(erase,"delete",
+      word("access.deleteMany",{count:chosen.size}),()=>removeChats([...chosen])),"ghost small destructive");
+  toolbar.append(select,all,erase);
+  form.append(toolbar,list);
   form.onsubmit = e=>e.preventDefault();
+  function updateSelection() {
+    label(select,selecting?"access.exitSelect":"access.select");
+    all.hidden = erase.hidden = !selecting;
+    all.disabled = !visible.length;
+    label(all,chosen.size && chosen.size===visible.length?"access.clearAll":"access.selectAll");
+    erase.disabled = !chosen.size;
+    label(erase,"access.deleteCount",{count:chosen.size});
+  }
+  async function removeChats(ids) {
+    await api("/api/chats/delete",{ids});
+    const removed = new Set(ids);
+    state.history = state.history.filter(c=>!removed.has(c.id));
+    for (const id of removed) {
+      for (const key of [id,"call."+id]) sessionStorage.removeItem("agent.web."+state.user.id+"."+key);
+    }
+    if (removed.has(state.chat?.id)) {
+      state.chat=null;
+      await restore(false);
+    }
+    if (removed.has(state.native?.id)) {
+      state.native=null;
+      if (document.body.dataset.mode==="native") await restore(true);
+      packageMenu.value="";
+      packageMenu.dispatchEvent(new Event("change"));
+    }
+    chosen.clear();
+    selecting=false;
+    refresh();
+  }
   function refresh() {
     list.replaceChildren();
+    visible=[];
     const q = input.value.trim().toLowerCase();
     for (const chat of state.history) {
       const native = chat.workspace==="native";
-      const title = chat.title || word("toolbar.new");
-      const detail = (native?"Native Functions":"AI Research")+" · "+chat.id.slice(0,8);
+      const title = conversationTitle(chat,state.language);
+      const detail = (native?"Native Functions":"AI Research")+"  "+historyCreatedAt(chat.created_at);
       if (![title,detail,chat.id].join(" ").toLowerCase().includes(q)) continue;
+      visible.push(chat.id);
+      const heading = local(node("strong"),lang=>conversationTitle(chat,lang));
+      if (selecting) {
+        const row = node("label","selection-row");
+        const box = node("input");
+        box.type="checkbox";
+        box.checked=chosen.has(chat.id);
+        box.onchange=()=>{
+          if (box.checked) chosen.add(chat.id);
+          else chosen.delete(chat.id);
+          updateSelection();
+        };
+        const info=node("span","history-choice");
+        info.append(heading,node("span","small muted",detail));
+        row.append(box,info);
+        list.append(row);
+        continue;
+      }
       const row = node("div","workspace-row");
       const open = node("button","ghost");
       open.type = "button";
-      open.append(node("strong","",title),node("span","small muted",detail));
-      open.title = chat.id;
+      open.append(heading,node("span","small muted",detail));
+      open.title = title;
       open.onclick = run(async ()=>{
         const reset = native && state.native?.id!==chat.id;
         await openSession(chat.id,native);
@@ -242,7 +312,7 @@ element("recent-toggle").onclick = async ()=>{
           chat.title = title;
           if (state.chat.id===chat.id) {
             state.chat.title=title;
-            element("context-full").textContent=title;
+            showConversationTitle(state.chat);
           }
           refresh();
           view.back();
@@ -252,27 +322,14 @@ element("recent-toggle").onclick = async ()=>{
         name.select();
       },"ghost small");
       const remove = action("access.delete",()=>confirmDeletion(remove,"delete",
-          title+"\n"+word("access.warning"),async ()=>{
-        await api(pathFor(chat)+"/delete",{});
-        state.history = state.history.filter(c=>c.id!==chat.id);
-        if (chat.id === (native ? state.native : state.chat)?.id) {
-          if (native) state.native=null;
-          else state.chat=null;
-          if (!native || document.body.dataset.mode==="native") await restore(native);
-          if (native) {
-            packageMenu.value="";
-            packageMenu.dispatchEvent(new Event("change"));
-          }
-        }
-        for (const key of [chat.id,"call."+chat.id]) sessionStorage.removeItem("agent.web."+state.user.id+"."+key);
-        refresh();
-      }),"ghost small");
+          title+"\n"+word("access.warning"),()=>removeChats([chat.id])),"ghost small");
       row.append(open,rename,remove);
       list.append(row);
     }
+    updateSelection();
     if (!list.children.length) list.append(label(node("p","muted"),"recent.noRecentConversations"));
   }
-  input.oninput=refresh;
+  input.oninput=()=>{chosen.clear(); refresh();};
   refresh();
   dialog.showModal();
 };

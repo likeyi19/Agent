@@ -5,6 +5,7 @@ import re
 
 import pandas as pd
 
+from science.atac.regions import COORD, intervals
 from .ccre import _vocabulary
 
 
@@ -59,8 +60,8 @@ def resolve_ccre_targets(
     records = []
     for target in () if targets is None else targets:
         records.append(dict(target=target, token_id=names.get_loc(target) + 4))
-    if isinstance(regions, pd.DataFrame):
-        regions = regions.iloc[:, :3].values.tolist()
+    if hasattr(regions, "columns"):
+        regions = intervals(regions)[COORD].itertuples(index=False, name=None)
     for region in [] if regions is None else regions:
         if isinstance(region, str):
             chrom, left, right = re.fullmatch(r"(.+):(\d+)-(\d+)", region).groups()

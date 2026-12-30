@@ -34,15 +34,16 @@ def ensure_operation_save(db):
     columns = {r[1] for r in db.execute("PRAGMA table_info(operations)")}
     if "save" not in columns:
         db.execute("ALTER TABLE operations ADD COLUMN save INTEGER NOT NULL DEFAULT 1")
-    for name in ("save_inputs", "outputs"):
+    for name in ("save_inputs", "outputs", "execution", "purpose"):
         if name not in columns:
             db.execute(f"ALTER TABLE operations ADD COLUMN {name} TEXT")
 
 
-def ensure_reply_language(db):
-    """旧任务没有记录语言时保留空值。"""
-    if "reply_language" not in {row[1] for row in db.execute("PRAGMA table_info(tasks)")}:
-        db.execute("ALTER TABLE tasks ADD COLUMN reply_language TEXT")
+def ensure_task_fields(db):
+    existing = {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
+    for field in ("reply_language", "result_title", "result_summary"):
+        if field not in existing:
+            db.execute(f"ALTER TABLE tasks ADD COLUMN {field} TEXT")
 
 
 def initialize(data_root):
@@ -54,7 +55,9 @@ def initialize(data_root):
     with connect(data_root) as db:
         db.executescript(schema)
         ensure_operation_save(db)
-        ensure_reply_language(db)
+        ensure_task_fields(db)
+        if "request" not in {r[1] for r in db.execute("PRAGMA table_info(messages)")}:
+            db.execute("ALTER TABLE messages ADD COLUMN request TEXT")
         if "workspace" not in {r[1] for r in db.execute("PRAGMA table_info(conversations)")}:
             db.execute("ALTER TABLE conversations ADD COLUMN workspace TEXT NOT NULL DEFAULT 'research'")
             db.execute("UPDATE conversations SET workspace='native' WHERE title='Native Functions'")

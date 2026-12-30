@@ -209,6 +209,23 @@ def _output_sources(directory, operations, operation_tools, objects, loaded):
     return sources
 
 
+def track_output_files(stack, result, operation_dir):
+    """本批新建的文件由本批关闭。借用的输入和普通内存对象不归此处管理。"""
+    seen = set()
+    for _, data in _output_items(result):
+        filename = getattr(data, "filename", None)
+        if not isinstance(filename, (str, Path)) or id(data) in seen:
+            continue
+        if not Path(filename).resolve().is_relative_to(operation_dir):
+            continue
+        close = getattr(data, "close", None)
+        if close is None and getattr(data, "isbacked", False):
+            close = getattr(data.file, "close", None)
+        if callable(close):
+            stack.callback(close)
+            seen.add(id(data))
+
+
 def _save_loaded(output_dir, loaded, operation_tools, sources, skip_ids, errors, ignored):
     """只保存实际返回值和声明过原地更新的输入。"""
     written = {}
@@ -352,6 +369,8 @@ def save_outputs(
             if ref not in operation_tools and not finished:
                 continue
             tool = operation_tools.get(ref, {"outputs": {}})
+            if filename.as_posix() in tool["outputs"].get("transient", ()):
+                continue
             is_html_figure = (
                 path.suffix.lower() == ".html"
                 and "figure" in tool["outputs"].get("file", {})

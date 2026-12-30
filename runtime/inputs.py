@@ -1,7 +1,12 @@
 """科研操作的输入记录准备及参数解析。"""
 
+from dataclasses import dataclass, field
+from pathlib import Path
+
 from science.formats.h5ad import can_read_member, read_member
+from science.formats.portable import as_pandas
 from science.formats.readers import read_data
+from science.formats.tables import TABLE_ATTRIBUTES
 from storage.catalog import load_resources
 from storage.objects import load_objects
 
@@ -69,11 +74,25 @@ def make_input_resolver(
     preloaded=None,
     *, whole=None,
 ):
-    """为当前任务创建共用的科研输入解析函数。"""
-    resources_dir = data_root / "resources"
-    members = {}
+    """同批共用一个解析器，递归解析成员时不让闭包持有整批对象。"""
+    return _Resolver(directory, data_root / "resources", objects, resources, loaded,
+                     operations, preloaded, whole)
 
-    def resolve_input(
+
+@dataclass
+class _Resolver:
+    directory: Path
+    resources_dir: Path
+    objects: dict
+    resources: dict
+    loaded: dict
+    operations: dict
+    preloaded: dict | None
+    whole: set | None
+    members: dict = field(default_factory=dict)
+
+    def __call__(
+        self,
         ref,
         definition=None,
         *,
@@ -83,27 +102,31 @@ def make_input_resolver(
         as_path=False,
     ):
         """取得实际科研对象、文件路径或内部成员。"""
+        if field == "$id":
+            if ref not in self.objects or key is not None or parameter is not None or as_path:
+                raise ValueError("$id 只能引用已登记的完整对象编号")
+            return ref
         if parameter is not None:
-            value = operations[ref]["parameters"][parameter]
+            value = self.operations[ref]["parameters"][parameter]
 
             if key is not None:
                 value = value[key]
 
             if isinstance(value, list):
                 return [
-                    str(directory / item)
+                    str(self.directory / item)
                     if isinstance(item, str)
                     else item
                     for item in value
                 ]
 
             if isinstance(value, str):
-                return str(directory / value)
+                return str(self.directory / value)
 
             return value
 
-        record = objects.get(ref) or resources.get(ref)
-        root = directory if ref in objects else resources_dir
+        record = self.objects.get(ref) or self.resources.get(ref)
+        root = self.directory if ref in self.objects else self.resources_dir
 
         if as_path:
             if not record or not record.get("path") or field is not None or key is not None:
@@ -111,10 +134,10 @@ def make_input_resolver(
             return str(root / record["path"])
 
         if field is not None or key is not None:
-            if (whole is not None and ref not in whole and ref not in loaded
-                    and ref not in (preloaded or {}) and can_read_member(record, field, key)):
-                return read_member(root / record["path"], field, key, members.setdefault(ref, {}))
-            value = resolve_input(ref)
+            if (self.whole is not None and ref not in self.whole and ref not in self.loaded
+                    and ref not in (self.preloaded or {}) and can_read_member(record, field, key)):
+                return read_member(root / record["path"], field, key, self.members.setdefault(ref, {}))
+            value = self(ref)
 
             if field is not None:
                 value = getattr(value, field)
@@ -125,7 +148,7 @@ def make_input_resolver(
             return value
 
         if record is None:
-            return loaded[ref]
+            return self.loaded[ref]
 
         path = record["path"]
 
@@ -141,29 +164,29 @@ def make_input_resolver(
             ):
                 return str(root / path)
 
-        if ref in loaded:
-            return loaded[ref]
+        if ref in self.loaded:
+            return self.loaded[ref]
 
-        if preloaded is not None and ref in preloaded:
-            loaded[ref] = preloaded[ref]
-            return loaded[ref]
+        if self.preloaded is not None and ref in self.preloaded:
+            self.loaded[ref] = self.preloaded[ref]
+            return self.loaded[ref]
 
         content = record.get("content")
 
         if is_reference(content):
-            return resolve_input(**content, definition=definition)
+            return self(**content, definition=definition)
 
         if path is None:
-            loaded[ref] = content
+            self.loaded[ref] = content
             return content
 
         props = record.get("properties", {})
         options = {k: props[k] for k in ("csv_schema", "csv_axes") if k in props}
-        loaded[ref] = read_data(root / path, record["format"], record["type"], **options)
-
-        return loaded[ref]
-
-    return resolve_input
+        value = read_data(root / path, record["format"], record["type"], **options)
+        if record["format"] == "csv" and record["type"] == "table":
+            value.attrs.update({k: props[k] for k in TABLE_ATTRIBUTES if k in props})
+        self.loaded[ref] = value
+        return value
 
 
 def map_references(value, transform):
@@ -177,11 +200,28 @@ def map_references(value, transform):
     return value
 
 
-def resolve_parameters(operation, tool, resolve_input):
+def resolve_parameters(operation, tool, resolve_input, loaded=None):
     """将操作参数中的引用替换为原生函数需要的实际值。"""
+    package = tool.get("name", "").partition(".")[0]
+
     def resolve(name, value):
         definition = tool["parameters"].get(name)
-        return map_references(value, lambda ref: resolve_input(**ref, definition=definition))
+        # 自研工具声明的表格输入以 pandas 为公共接口。其余原生包保留原类型。
+        types = (definition or {}).get("type") or ()
+        pandas_input = package == "pandas" or (package == "science" and "table" in types)
+
+        def bind(ref):
+            data = resolve_input(**ref, definition=definition)
+            if not pandas_input:
+                return data
+            frame = as_pandas(data)
+            # 原地方法的后续引用与保存都必须指向实际修改的对象。
+            if (frame is not data and name == "self" and operation["parameters"].get("inplace") is True
+                    and loaded is not None and loaded.get(ref["ref"]) is data):
+                loaded[ref["ref"]] = frame
+            return frame
+
+        return map_references(value, bind)
 
     return {
         name: resolve(name, value)

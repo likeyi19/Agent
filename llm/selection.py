@@ -32,12 +32,14 @@ def overview(context):
         "objects": [
             {
                 **fields(row, "id", "name", "type", "format", "task_id"),
-                "properties": {k: v for k, v in row["properties"].items() if k not in ("source", "matrices", "csv_schema") and v != []},
+                "properties": {k: v for k, v in row["properties"].items() if k not in ("source", "matrices", "csv_schema", "obs_index", "var_index") and v != []},
             }
             for row in context["objects"].values()
         ],
         "tasks": [
             fields(row, "id", "status", "summary")
+            | ({"resume_from": context["parents"][row["id"]]} if row["id"] in context.get("parents", {}) else {})
+            | ({"result_title": row["result_title"]} if row.get("result_title") else {})
             | ({"reply_language": row["reply_language"]} if row.get("reply_language") else {})
             for row in context["tasks"].values()
         ],

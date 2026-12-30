@@ -4,7 +4,7 @@ from .database import decode_json
 from .tasks import list_tasks
 
 
-def read_history(db, conversation_id):
+def read_history(db, conversation_id, current_id=None):
     """读取已有任务、操作、任务相关消息及上一轮交流。"""
     tasks = {
         task["id"]: {
@@ -33,7 +33,7 @@ def read_history(db, conversation_id):
         """
         WITH previous AS (
             SELECT timestamp, rowid AS seq FROM messages
-            WHERE conversation_id = ? AND role = 'user'
+            WHERE conversation_id = ? AND role = 'user' AND id IS NOT ?
             ORDER BY timestamp DESC, rowid DESC LIMIT 1
         )
         SELECT m.id, m.role, m.content,
@@ -45,13 +45,13 @@ def read_history(db, conversation_id):
         FROM messages m
         LEFT JOIN task_messages tm ON tm.message_id = m.id
         WHERE m.conversation_id = ? AND (
-            tm.task_id IS NOT NULL OR
+            m.id = ? OR tm.task_id IS NOT NULL OR
             (m.timestamp, m.rowid) >= (SELECT timestamp, seq FROM previous)
         )
         GROUP BY m.id
         ORDER BY m.timestamp, m.rowid
         """,
-        (conversation_id, conversation_id),
+        (conversation_id, current_id, conversation_id, current_id),
     )
     for row in rows:
         message = dict(row)

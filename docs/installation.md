@@ -23,7 +23,7 @@ agent web
 |---|---|
 | Online 注册和登录 | `python -m pip install -e '.[online]'`，已有 Web 环境仅需补装 `argon2-cffi>=23.1` |
 | Web 和普通文件上传 | `python -m pip install -e .` |
-| AI 规划、科研执行器和基础分析 | `python -m pip install -e '.[science]'`，AI 优先使用本地配置的 `openai_api_key`，留空时读取 `OPENAI_API_KEY` |
+| AI 规划、科研执行器和基础分析 | `python -m pip install -e '.[science]'`，安装后按第 1 节运行 `bash scripts/install_igraph.sh`。AI 优先使用本地配置的 `openai_api_key`，留空时读取 `OPENAI_API_KEY` |
 | 完整 Python 模型环境 | 第 1 节，`requirements.txt` 已包含 Web 和基础分析 |
 | R 和外部程序 | 按需参照第 2、3 节。额外的包名入口需要 Linux Bubblewrap |
 | 工具和资源 | 第 4 节。登记工具不会自动安装依赖或下载数据 |
@@ -45,12 +45,28 @@ python -c 'import torch; print(torch.__version__, torch.version.cuda, torch.comp
 ```bash
 python -m pip install 'https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.7cxx11abiTRUE-cp311-cp311-linux_x86_64.whl'
 python -m pip install -r requirements.txt
+bash scripts/install_igraph.sh
 python -m pip check
 ```
 
 三个可编辑包分别为 EpiAgent 0.0.3、EpiZoo 0.1.0 和 epiScanpy 0.4.0。保留仓库里的实现。项目依赖和静态文件由 `pyproject.toml` 声明。`requirements.txt` 组合项目与三个本地包。当前组合使用 AnnData 0.12.19、Scanpy 1.11.5 和 NumPy 2.4.6。SnapATAC2 2.9 要求 NumPy 2 和 MACS3 3.0 系列。`scikit-image`、`scib` 和聚类后端供工具清单直接调用。
 
 包管理器还会安装 pandas、SciPy、scikit-learn、h5py、pysam、polars、rustworkx、matplotlib、UMAP、statsmodels、POT、faiss-cpu 等依赖。EpiZoo 的 `sequence` 和 `interpret` 分别支持序列与归因分析。已有环境缺包时，在仓库根目录激活 `agent`，运行 `python -m pip install -e './third_party/epizoo[sequence,interpret]'`。SEAM 分词器沿用仓库的 `third_party/epizoo/config/SEAM_config`。若 Louvain 遇到 `pkg_resources` 缺失，可选用本机兼容的 setuptools 80.9.0。
+
+### Leiden 聚类依赖
+
+[上游修复说明](https://igraph.org/2025/09/19/igraph-0.10.17-c.html)记录了 C igraph 0.10.16 在 `n_iterations < 0` 时的停止条件错误。使用该版本的 Leiden 可能提前结束，也可能一直运行。仅看 Python 包版本无法确认修复是否生效。
+
+全新部署按上面的命令安装。已有环境请先停止 Web，激活 `agent`，再从仓库根目录运行以下命令。
+
+```bash
+bash scripts/install_igraph.sh
+python -m pip check
+```
+
+脚本从 PyPI 和 GitHub 获取官方源码，用 C igraph 0.10.17 构建 Python igraph 0.11.9。需要 curl、tar、make、C 和 C++ 编译器以及可用的 Python 构建环境。pip 在临时环境安装构建依赖。脚本先测试新构建的 Leiden 自动收敛行为，通过后才替换当前 Python 环境中的 igraph，保留原有 leidenalg 和 louvain。已是目标组合时直接返回。若重装了默认 igraph wheel，请重新运行脚本。
+
+确认脚本和依赖检查成功后按原方式启动 Web。无需更新数据库或工具清单。旧结果保留原计算值，需更新的分析从首次受影响的 Leiden 聚类及其下游重新计算。
 
 ## 2. 共享 R 环境
 
@@ -186,6 +202,7 @@ python -m web
 conda activate agent
 command -v bwrap R Rscript chromap sea xstreme tomtom fimo macs3 bedtools liftOver
 python -m pip check
+python -c 'import igraph as g; print(g.__version__, g.__igraph_version__)'  # 0.11.9 0.10.17
 python -c 'import torch, flash_attn, scanpy, snapatac2, episcanpy, epiagent, epizoo, scib, anndata2ri; print(torch.cuda.is_available())'
 Rscript --vanilla -e 'for (p in c("ArchR","Signac","chromVAR","motifmatchr","monaLisa","cicero","monocle","edgeR","kBET")) stopifnot(requireNamespace(p, quietly=TRUE))'
 ```

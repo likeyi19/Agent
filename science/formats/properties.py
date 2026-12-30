@@ -9,7 +9,7 @@ from .portable import instance
 
 from .h5ad import matrices
 from .readers import read_data
-from .tables import csv_schema
+from .tables import TABLE_ATTRIBUTES, csv_schema
 
 
 ANNOTATIONS = (
@@ -45,6 +45,9 @@ def get_properties(data, *, saved=False):
 
             if name in ("obs", "var"):
                 properties[name] = list(map(str, value.columns))
+                if isinstance(value, pd.DataFrame):
+                    properties[name + "_index"] = {"name": None if value.index.name is None else str(value.index.name),
+                                                  "examples": list(map(str, value.index[:3]))}
             else:
                 properties[name] = list(map(str, value.keys()))
 
@@ -61,6 +64,8 @@ def get_properties(data, *, saved=False):
         headers = data.columns.nlevels if isinstance(data, pd.DataFrame) else 1
         axes = [data.index.nlevels, headers]
         meta = {"csv_axes": axes} if axes != [1, 1] else {}
+        if isinstance(data, pd.DataFrame):
+            meta.update({k: data.attrs[k] for k in TABLE_ATTRIBUTES if k in data.attrs})
         if saved:
             meta["csv_schema"] = csv_schema(data)
         if isinstance(data, pd.Series):
@@ -104,6 +109,7 @@ def read_properties(path, format, data_type=None):
     format = format.lower()
 
     if format == "h5ad":
+        import hdf5plugin  # 与成员读取共用压缩支持，索引本身也可能压缩。
         with h5py.File(path, "r") as file:
             properties = {"matrices": matrices(file)}
 
@@ -128,9 +134,14 @@ def read_properties(path, format, data_type=None):
                     values = group[index]
 
                     if isinstance(values, h5py.Group):
-                        values = values["codes" if "codes" in values else "values"]
-
-                    dimensions.append(values.shape[0])
+                        dimensions.append(values["codes" if "codes" in values else "values"].shape[0])
+                    else:
+                        dimensions.append(values.shape[0])
+                        # 仅在已打开的文件中读取普通索引的开头，不加载分类字典或整个轴。
+                        properties[name + "_index"] = {
+                            "name": None if index == "_index" else index,
+                            "examples": [text(v) for v in values[:3]],
+                        }
 
                 columns = group.attrs.get("column-order")
 
@@ -206,6 +217,8 @@ def describe(obj, directory, loaded, *, content=False):
     value = obj.get("content")
     actual = {}
 
+    if fmt == "h5ad" and all(k in known for k in (("shape", "matrices", *ANNOTATIONS) if content else ANNOTATIONS)):
+        return {}, None
     if ref in loaded:
         value = loaded[ref]
         actual = get_properties(value)

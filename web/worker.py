@@ -69,7 +69,7 @@ def run(root, chat, body, model, channel, api_key=None):
 
             provider = model.pop("_provider", None)
             base_url = provider or "https://api.openai.com/v1"
-            with OpenAI(base_url=base_url, api_key=api_key, max_retries=0) as connection:
+            with OpenAI(base_url=base_url, api_key=api_key) as connection:
                 if provider:
                     from llm.providers import ChatProvider
                     client = ChatProvider(connection)
@@ -77,11 +77,15 @@ def run(root, chat, body, model, channel, api_key=None):
                     client = connection
                 handle_message(client, model, root, chat["user_id"], chat["id"],
                                body.get("content", ""), body.get("attachments"),
-                               task_id=body.get("task_id"), answers=body.get("answers"))
+                               task_id=body.get("task_id"), answers=body.get("answers"),
+                               message_id=body.get("message_id"), query=body.get("query"),
+                               resume_from=body.get("resume_from"))
     except CancelledError:
         pass
     except Exception as error:
         traceback.print_exc()
+        if isinstance(error, OSError) and error.errno:
+            channel.send(("diagnostic", {"errno": error.errno, "reason": os.strerror(error.errno)}))
         channel.send(("error", f"{type(error).__name__}: {error}"))
     finally:
         channel.close()

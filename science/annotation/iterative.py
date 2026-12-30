@@ -238,6 +238,10 @@ def _annotate(adata, hierarchy):
     result = adata.copy()
     # 再注释时只替换本方法上一次生成的层级列，避免旧的更深层标签残留。
     previous = adata.uns.get("agent_hierarchical_annotation", {})
+    if previous and result.uns.pop("annotation_review", None) is not None:
+        result.obs.drop(columns=["cell_type_report", "annotation_review_status", "cell_type_report_id"],
+                        errors="ignore", inplace=True)
+        result.uns.pop("annotation_evidence", None)
     for level in range(hierarchy["maximum_levels"] + 1, previous.get("maximum_levels", 0) + 1):
         result.obs.drop(
             columns=[f"cell_type_level_{level}", f"annotation_branch_level_{level}"],
@@ -289,6 +293,7 @@ def annotate_scATAC_cell_types(
     activity_kwargs=None,
     local_kwargs=None,
     parameter_selection=None,
+    review=None,
 ):
     """从研究者指定的初始分群进行迭代注释。返回新的 AnnData，保留源矩阵和全局表示。"""
     root = Path(out_dir)
@@ -323,6 +328,10 @@ def annotate_scATAC_cell_types(
                 source, counts if source is adata else source.X, gene_anno, activity_kwargs
             )
             activity = _align(activity, adata.obs_names)
+            # 保留同一细胞的观测元信息，不将 obs 用作评分输入。
+            if not adata.obs_names.is_unique or not activity.obs_names.is_unique:
+                raise ValueError("基因活性和原数据需要唯一的细胞 ID。")
+            activity.obs = adata.obs.copy()
             del source
             # 完成后即可独立下载或用于下一次注释，后续分支失败也保留该结果。
             completed = root / "completed"
@@ -347,7 +356,6 @@ def annotate_scATAC_cell_types(
             progress,
             root,
         )
-        del scores
         hierarchy = dict(
             groupby=groupby,
             maximum_levels=maximum_levels,
@@ -363,11 +371,25 @@ def annotate_scATAC_cell_types(
             parameter_selection=parameter_selection or "auto",
             cell_ids=adata.obs_names.tolist(),
         )
+        if review is not None:
+            scores.projection["candidate_names"] = {k: v.name for k, v in scores.mappings.items()}
+            hierarchy["review"] = review
         _write(root / "hierarchy.json", hierarchy)
         _write(root / "annotations.json", annotations)
         _write(root / "subdivisions.json", subdivisions)
-        del annotations, subdivisions
+        del subdivisions
+        if review is None:
+            del scores
         result = _annotate(adata, hierarchy)
+        if review is not None:
+            from .review import _report, compare_branches
+
+            names = scores.projection["candidate_names"]
+            table = compare_branches(result, hierarchy, annotations, scores.activity, scores.coefficients,
+                                     names, root, **review)
+            table.to_csv(root / "annotation_review.csv", index=False)
+            _report(result, {})
+        del annotations
         if (root / "local_refinement.h5").exists():
             result.uns["agent_hierarchical_annotation"]["evidence_files"][
                 "local_refinement"

@@ -4797,6 +4797,7 @@
   {
     "id": "70be43d069214f0d849efe51616a82f6",
     "name": "operator.getitem",
+    "summary": "按键或位置取值。筛选表格行可传原表 a 和同索引的布尔向量 b，保留匹配的全部记录。",
     "parameters": {
       "a": {
         "type": [
@@ -5173,6 +5174,7 @@
   {
     "id": "36c2e8f3781b466d8664bc5b4be34cd9",
     "name": "pandas.DataFrame.filter",
+    "summary": "按行列标签选择，默认选列。items 要求所选轴标签唯一；按列值保留重复行用 Series.eq 或 isin 生成掩码，再用 operator.getitem。",
     "parameters": {
       "self": {
         "type": "table"
@@ -5461,6 +5463,7 @@
   {
     "id": "d95fc7f0032f4c73b9a2c4aaab0cc1a5",
     "name": "pandas.DataFrame.set_index",
+    "summary": "将列设为行索引，可有重复。按列值筛选无需先设索引。",
     "parameters": {
       "self": {
         "type": "table"
@@ -6267,8 +6270,12 @@
     "parameters": {
       "self": {
         "type": "DataFrameGroupBy"
+      },
+      "func": {
+        "description": "可传函数名、列表或列名到函数名的字典，如 {\"count\":\"sum\",\"score\":\"mean\"}。命名聚合的 kwargs 需要 Python 元组，JSON 列表不适用。"
       }
-    }
+    },
+    "summary": "分组聚合。多列统计用 func 字典指定各列的聚合函数，需改列名时再用 DataFrame.rename。"
   },
   {
     "id": "10bf93871c0140d9a5ad43b3e4faa29d",
@@ -7691,7 +7698,8 @@
           "null"
         ]
       }
-    }
+    },
+    "summary": "按一个或多个分组列汇总特征。结果在 AnnData.layers 中，mean 为均值，count_nonzero 为非零细胞数。"
   },
   {
     "id": "155f7046bf504622a66e442b1b030137",
@@ -7784,7 +7792,8 @@
           "null"
         ]
       }
-    }
+    },
+    "summary": "在细胞连通图上计算特征的全局自相关。二维 vals 为特征乘细胞，按图的细胞顺序对齐。局部聚集也可能来自技术因素或连续梯度。"
   },
   {
     "id": "334d895fbb14487bbb303754dea8e657",
@@ -7825,6 +7834,13 @@
           "table",
           "null"
         ]
+      },
+      "title": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "分组时优先省略图内标题，在结果预览中用 captions 标题，避免遮挡顶部标签。"
       }
     }
   },
@@ -7958,6 +7974,13 @@
           "table",
           "null"
         ]
+      },
+      "title": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "分组时优先省略图内标题，在结果预览中用 captions 标题，避免遮挡顶部标签。"
       }
     }
   },
@@ -8182,6 +8205,13 @@
     "parameters": {
       "adata": {
         "type": "AnnData"
+      },
+      "title": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "分组时优先省略图内标题，在结果预览中用 captions 标题，避免遮挡顶部标签。"
       }
     }
   },
@@ -8795,7 +8825,8 @@
           }
         }
       }
-    }
+    },
+    "summary": "按已有分组概括邻接图中群间连通性，不能单独推断演变方向。"
   },
   {
     "id": "788fe9c61bf44dce84bf68a014a55e04",
@@ -8821,7 +8852,8 @@
           }
         }
       }
-    }
+    },
+    "summary": "对已取对数的表达或基因活性按群做差异排序，明确 reference 和 use_raw。细胞级探索不替代样本级检验。用 scanpy.get.rank_genes_groups_df 提取表格。"
   },
   {
     "id": "ab3b1cb1cc654127a826a3e048cada68",
@@ -8854,7 +8886,8 @@
           }
         }
       }
-    }
+    },
+    "summary": "用匹配背景基因对有共同含义的基因集打分，核对输入尺度与 use_raw。"
   },
   {
     "id": "96b920e2844e4b859a35b346f26ba498",
@@ -8951,9 +8984,214 @@
     }
   },
   {
+    "id": "33960a6dd09145d498f5120b21fba0a0",
+    "name": "science.annotation.evidence.query_markers",
+    "summary": "双向查 Marker Reference，按物种、组织、细胞类型或基因查支持量，按需追溯来源、疾病、方向与文献。",
+    "parameters": {
+      "marker_reference": {
+        "type": "path",
+        "description": "Marker Reference SQLite 资源。"
+      },
+      "species": {
+        "type": [
+          "string",
+          "integer"
+        ],
+        "description": "物种名或 Taxon ID。"
+      },
+      "tissue": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "ICTA 组织范围，可含未指定组织的记录。省略表示全组织。"
+      },
+      "cell_types": {
+        "type": [
+          "string",
+          "list"
+        ],
+        "description": "AGCELL 编号、标准细胞类型名或 CL ID，单值或列表。"
+      },
+      "genes": {
+        "type": [
+          "string",
+          "list",
+          "vector",
+          "Index",
+          "null"
+        ],
+        "description": "基因符号或 ID，支持直接引用差异表的基因列，按基因反查相关身份。"
+      },
+      "evidence": {
+        "type": "boolean",
+        "description": "默认查汇总。true 查原始证据行，宜按类型或基因选择。以下条件会自动切换到证据行，按值匹配。"
+      },
+      "original_tissue": {
+        "type": [
+          "string",
+          "list"
+        ],
+        "description": "来源组织原名或 UBERON ID。"
+      },
+      "direction": {
+        "type": [
+          "string",
+          "list"
+        ],
+        "description": "来源标记方向。"
+      },
+      "disease": {
+        "type": [
+          "string",
+          "list"
+        ],
+        "description": "疾病、疾病分类、条件或本体 ID。"
+      },
+      "source": {
+        "type": [
+          "string",
+          "list"
+        ],
+        "description": "数据库、来源表或参考文献。"
+      }
+    },
+    "outputs": {
+      "return": {
+        "type": "table",
+        "description": "汇总正向及方向未注明的记录数、去重文献数，或取带来源的证据行。未注明组织不代表该组织特异，记录数不等于独立验证。"
+      }
+    }
+  },
+  {
+    "id": "70886af22f0c48e698b8d882e9c6e658",
+    "name": "science.annotation.evidence.cell_type_relations",
+    "summary": "核对 AGCELL 映射、Cell Ontology 上下级、祖先路径与候选共同上位。",
+    "parameters": {
+      "marker_reference": {
+        "type": "path",
+        "description": "Marker Reference SQLite 资源。"
+      },
+      "cell_types": {
+        "type": [
+          "string",
+          "list"
+        ],
+        "description": "AGCELL 编号、标准细胞类型名或 CL ID，单值或列表。"
+      },
+      "relation": {
+        "type": "string",
+        "description": "self 按 AGCELL 编号查本身映射，按 CL 编号查关联身份。children/parents 查直接下级/上级，ancestors 批查严格上位及路径，common 查多项最具体的共同概念（含自身，可多项）。"
+      },
+      "concepts_only": {
+        "type": "boolean",
+        "description": "只核对 CL 概念和上下级传 true，省去映射到该概念的 AGCELL 列表。默认 false。"
+      }
+    },
+    "outputs": {
+      "return": {
+        "type": "table",
+        "description": "query_cl_id 为起点，cl_id 为结果，path 为一条最短 is_a 路径。broader 表示映射到宽类。共同概念仍需数据支持。"
+      }
+    }
+  },
+  {
+    "id": "dc2600bec3934a0aa8ed5919e1433ddf",
+    "name": "science.annotation.evidence.inspect_annotation",
+    "summary": "查 ICTA 分支、局部细分、成员、局部谱表示和原评分，或复核候选 Marker 的背景差异、共享及单基因敏感性。",
+    "parameters": {
+      "hierarchy": {
+        "type": "dict",
+        "description": "hierarchy.json 对象。"
+      },
+      "view": {
+        "type": "string",
+        "description": "branches 查树及最终人数。其余指定 branch。members 查成员，children 查细分，comparisons 查兄弟群双向支持和阈值，后两者需 subdivisions。embedding 取同一父分支局部谱坐标，需 local_refinement。ranking、markers 需 annotations。support 查最终成员的逐基因支持，需 annotations、adata 和 gene_activity。"
+      },
+      "branch": {
+        "type": [
+          "string",
+          "integer",
+          "null",
+          "list"
+        ],
+        "description": "树中 branch_id，不是聚类标签。 support 可一次传多个最终分支编号，分别比较，复用同一投影。省略 candidate 时各查自身候选。"
+      },
+      "annotations": {
+        "type": [
+          "dict",
+          "null"
+        ],
+        "description": "annotations.json 对象。"
+      },
+      "subdivisions": {
+        "type": [
+          "dict",
+          "null"
+        ],
+        "description": "subdivisions.json 对象，可用于成员表附上局部群号，包含未采纳的尝试。"
+      },
+      "candidate": {
+        "type": [
+          "string",
+          "list"
+        ],
+        "description": "AGCELL 编号或列表。ranking 筛选候选，markers 默认查原领先者。support 省略时逐分支查自身候选，显式列表会对每个分支查整张列表，仅在需要共同竞争者时使用。"
+      },
+      "gene_activity": {
+        "type": [
+          "AnnData",
+          "null"
+        ],
+        "description": "markers 可传入本次原始 gene_activity，按细胞 ID 对齐，计算各基因标准化均值和有符号评分贡献。"
+      },
+      "local_cluster": {
+        "type": [
+          "string",
+          "integer",
+          "null"
+        ],
+        "description": "局部群编号。embedding 直接按保存的标签取子集，其他视图按 subdivisions 取成员、比较、排名或 Marker。"
+      },
+      "marker_reference": {
+        "type": "path",
+        "description": "Marker Reference SQLite 资源。"
+      },
+      "adata": {
+        "type": "AnnData",
+        "description": "support 使用同次完整注释对象，含 annotation_branch_id。"
+      },
+      "reference": {
+        "type": [
+          "string",
+          "list",
+          "null"
+        ],
+        "description": "support 默认比较群外其余细胞。可限定其他最终分支 ID 或其列表，检验近缘身份。"
+      },
+      "review": {
+        "type": "dict",
+        "description": "support 默认沿用 hierarchy.review（无则整体比较），可覆盖为 sample_key、match_on、use_counts、n_neighbors 组成的字典。"
+      },
+      "local_refinement": {
+        "type": [
+          "path",
+          "null"
+        ],
+        "description": "同次注释 local_refinement.h5 路径。旧文件按 hierarchy 的父分支 positions 对齐，务必核对来源。embedding 返回以 cell_id 为索引的 X_spectral 表，默认含整个父分支。按表索引取细胞子集，再写入新 obsm 键建图。不同分支独立坐标不可拼接。"
+      }
+    },
+    "outputs": {
+      "return": {
+        "type": "table",
+        "description": "ranking、markers 针对原分支全体。comparisons 的 qualifies 只表示通过签名分离标准。support 给最终成员的原贡献与正贡献占比、共享候选数、可比层加权的活性 Z 差和非零比例差及贡献。member_rank 与 drop_rank 对比所有签名去掉该候选最大正贡献特征并重新归一化前后的最终成员排名，无剩余则空，仅作敏感性检查。 largest_stratum_group/reference/effective 描述目标最多一层的目标数、实际对照数和有效对照数（含无对照层）。min_effective_reference、max_rank_gap_after 只统计可比层。"
+      }
+    }
+  },
+  {
     "id": "e3969e7a592449abb94e5cfd80d230c8",
     "name": "science.annotation.annotate_scATAC_cell_types",
-    "summary": "ICTA 迭代注释 scATAC 细胞类型。按初始分群结合 Gene Activity、Marker Reference 和 Cell Ontology 判定身份，局部细分并交付分层标签及完整证据。",
+    "summary": "ICTA 迭代注释 scATAC 细胞类型，结合 Marker Reference 和 Cell Ontology 给出分层候选。传 review 同时比较各分支和背景并绘制 Marker 支持图。",
     "parameters": {
       "adata": {
         "type": "AnnData",
@@ -9044,18 +9282,28 @@
           "null"
         ],
         "description": "省略时沿用 ICTA 的 ASW 选参，无有效候选时用原生默认。asw 明确要求有效 ASW；native_defaults 直接使用原生参数。"
+      },
+      "review": {
+        "type": [
+          "dict",
+          "null"
+        ],
+        "description": "初注复核传字典。sample_key 为样本 obs 列，match_on 为技术质量列名或列表，use_counts=true 可追加原区域计数矩阵行和作为深度代理，n_neighbors 默认 5，plot 默认 true。空字典做整体群外对照。省略保留原生流程。"
       }
     },
     "outputs": {
       "return": {
         "type": "AnnData",
         "filename": "annotated.h5ad",
-        "description": "保存并复用返回的 annotated.h5ad。按 obs.cell_type_final 做最终统计和绘图，保留 Unknown。annotation_status 区分 assigned、unresolved 与 unassigned。cell_type_level_* 记录各层身份，空值可能是未进入该层，也可能是该层未判定。结合 annotation_depth 和对应 annotation_branch_level_* 区分，不能按层级空值推算最终未解析率。另有 annotation_branch_id、agcell_id、cell_ontology_id 和 uns 分支树。"
+        "description": "保存并复用返回的 annotated.h5ad。obs.cell_type_final 始终是原候选。传 review 时另有 cell_type_report 和 annotation_review_status，初始为候选或未定。结合复核表调用 report_annotation 生成报告。annotation_status 区分 assigned、unresolved 与 unassigned。cell_type_level_* 记录各层身份，空值可能是未进入该层，也可能是该层未判定。结合 annotation_depth 和对应 annotation_branch_level_* 区分，不能按层级空值推算最终未解析率。另有 annotation_branch_id、agcell_id、cell_ontology_id 和 uns 分支树。"
       },
+      "transient": [
+        "annotation_progress.json"
+      ],
       "file": {
         "gene_activity": {
           "type": "AnnData",
-          "description": "新计算时单独保存 completed/gene_activity.h5ad，X 为原始活性计数，可供后续复用。"
+          "description": "新计算时单独保存 completed/gene_activity.h5ad，X 为原始活性计数，可供后续复用。 新生成的活性文件按细胞 ID 附带输入 obs。"
         },
         "hierarchy": {
           "type": "path",
@@ -9069,14 +9317,130 @@
           "type": "path",
           "description": "subdivisions.json 记录局部聚类选参、子群成员、Q3 双向比较和保留依据。Q3 衡量签名分离度，不能解释为准确率。结合分支证据区分原始候选、上位类型和最终身份。"
         },
-        "annotation_progress": {
-          "type": "path",
-          "description": "annotation_progress.json，最近阶段、已处理和已发现的分支数及完成摘要。"
-        },
         "local_refinement": {
           "type": "path",
           "description": "有局部细分时保存 local_refinement.h5。按分支编号记录特征选择及可用计数、谱表示、特征值、邻接距离和 Leiden 标签。"
+        },
+        "annotation_review": {
+          "type": "path",
+          "description": "每个最终分支一行。first/second 为原分支排名，candidate 是初注。support、positive_markers、top_positive_share 为最终成员的主要贡献、正贡献数和最大占比。contrast_top 为群外匹配首选，candidate_rank/delta 为初注排名和差值，按可比目标数加权。comparable/positive/first_strata 为可比、初注正向及排首样本数。largest_sample、largest_sample_top/rank 指目标最多的样本、其首选及初注排名。largest_stratum_group/reference/effective 为该层目标、实际与有效对照数。leave_one_out_changes 为逐次去掉一个可比样本后正向首选集合变化次数，分母 comparable_strata，少于两层为空。仅检验敏感性。"
+        },
+        "annotation_samples": {
+          "type": "path",
+          "description": "annotation_samples.csv 分支逐样本的候选、对照覆盖及匹配前后最大平均秩差。无对照不评分。至少两层可比时，remaining_cells、without_sample_top/rank 为去掉该样本后剩余可比目标数、汇总首选和初注排名。固定投影与分组，未重做聚类。"
+        },
+        "marker_support": {
+          "type": "figure",
+          "description": "有正贡献时提供 marker_support.png，行是分支与原候选，列为每分支首个正贡献基因去重。颜色是同基因各群平均标准化活性的相对尺度，点大小为非零比例。"
         }
+      }
+    }
+  },
+  {
+    "id": "a1cac571-c01d-4586-8e02-33d035ead6cc",
+    "name": "science.annotation.review.review_annotation",
+    "summary": "在旧 ICTA 结果上复核所有分支的最终成员，重用活性与投影，支持同样本质量匹配和 Marker 点图。初注已传 review 时可直接读复核表。",
+    "parameters": {
+      "adata": {
+        "type": "AnnData",
+        "description": "同次注释的完整 annotated.h5ad，保留 annotation_branch_id 与全体细胞。"
+      },
+      "hierarchy": {
+        "type": "dict",
+        "description": "同次 hierarchy.json 对象。"
+      },
+      "annotations": {
+        "type": "dict",
+        "description": "同次 annotations.json 对象。"
+      },
+      "gene_activity": {
+        "type": "AnnData",
+        "description": "同次注释的原始基因活性矩阵，保持完整基因轴。"
+      },
+      "out_dir": {
+        "type": "path",
+        "description": "运行时自动提供的输出目录。"
+      },
+      "marker_reference": {
+        "type": "path",
+        "description": "Marker Reference SQLite。旧评分补全候选名称，报告采用宽类时核对本体。"
+      },
+      "sample_key": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "样本 obs 列，省略为整体比较。"
+      },
+      "match_on": {
+        "type": [
+          "string",
+          "list",
+          "null"
+        ],
+        "description": "可选技术质量 obs 列名或列表，按样本内分位秩匹配。"
+      },
+      "use_counts": {
+        "type": "boolean",
+        "description": "加入原注释矩阵行和作深度代理，仅适用于计数。"
+      },
+      "n_neighbors": {
+        "type": "integer",
+        "description": "匹配时每个目标细胞取同层最近的 k 个对照，默认 5，最多取全层对照。允许复用。"
+      },
+      "plot": {
+        "type": "boolean",
+        "description": "默认提供精简 Marker 支持图。"
+      }
+    },
+    "outputs": {
+      "return": {
+        "type": "table",
+        "filename": "annotation_review.csv",
+        "description": "每个最终分支一行。first/second 为原分支排名，candidate 是初注。support、positive_markers、top_positive_share 为最终成员的主要贡献、正贡献数和最大占比。contrast_top 为群外匹配首选，candidate_rank/delta 为初注排名和差值，按可比目标数加权。comparable/positive/first_strata 为可比、初注正向及排首样本数。largest_sample、largest_sample_top/rank 指目标最多的样本、其首选及初注排名。largest_stratum_group/reference/effective 为该层目标、实际与有效对照数。leave_one_out_changes 为逐次去掉一个可比样本后正向首选集合变化次数，分母 comparable_strata，少于两层为空。仅检验敏感性。"
+      },
+      "file": {
+        "annotation_samples": {
+          "type": "path",
+          "description": "annotation_samples.csv 分支逐样本的候选、对照覆盖及匹配前后最大平均秩差。无对照不评分。至少两层可比时，remaining_cells、without_sample_top/rank 为去掉该样本后剩余可比目标数、汇总首选和初注排名。固定投影与分组，未重做聚类。"
+        },
+        "marker_support": {
+          "type": "figure",
+          "description": "有正贡献时提供 marker_support.png，行是分支与原候选，列为每分支首个正贡献基因去重。颜色是同基因各群平均标准化活性的相对尺度，点大小为非零比例。"
+        }
+      }
+    }
+  },
+  {
+    "id": "cced7c22-7467-4c77-a30c-05693da5d6a5",
+    "name": "science.annotation.review.report_annotation",
+    "summary": "生成报告版 AnnData。分支可保留原身份、采用上位类、据直接比较改判为另一标准身份或未定，保存依据和原始候选。",
+    "parameters": {
+      "adata": {
+        "type": "AnnData",
+        "description": "同次注释的完整 annotated.h5ad，保留 annotation_branch_id 与全体细胞。"
+      },
+      "decisions": {
+        "type": "dict",
+        "description": "按 annotation_branch_id 给 status、reason、evidence（evidence_sources 中的名称或名称列表）。可用 alternative 记候选方向，conflict 记冲突。supported 保留初注。broad 用严格祖先 cl_id（broader 也允许其映射锚点）。revised 指定另一标准 agcell_id 或 cl_id，须引用直接比较并解释原候选不足。unresolved 未定。未列分支维持原状。"
+      },
+      "marker_reference": {
+        "type": "path",
+        "description": "采用 broad 或 revised 时提供同一 Marker Reference SQLite，用于验证标准身份和本体关系。"
+      },
+      "evidence_sources": {
+        "type": [
+          "dict",
+          "null"
+        ],
+        "description": "共享证据字典，按 entries 提供短标题到已有对象编号的引用，如 {\"分样本复核\":{\"ref\":\"对象 UUID\",\"field\":\"$id\"}}。各分支 evidence 只写相应标题，勿填裸 UUID。兼容旧版 id 与 title 结构，省略字典时仍可记录文字出处。"
+      }
+    },
+    "outputs": {
+      "return": {
+        "type": "AnnData",
+        "filename": "reviewed.h5ad",
+        "description": "以 obs.cell_type_report 统计和绘图。cell_type_report_id 为等价或所选 CL ID，无等价映射用 AGCELL ID，候选带前缀，未定为空。annotation_review_status 记录处理方式。uns.annotation_review 保存理由，uns.annotation_evidence 关联证据。保留 cell_type_final 原候选。"
       }
     }
   },
@@ -9960,7 +10324,7 @@
   {
     "id": "582554023c3642fd8e061f9ea36bcc5d",
     "name": "science.atac.fragments.inspect_scATAC_fragments",
-    "summary": "流式检查完整 scATAC fragments 文件，统计条形码、染色体和支持数，可查看 Tabix 索引。",
+    "summary": "单次扫描 fragments，汇总条形码和序列范围。references 可同时核对多个组装的 FAI，返回 contigs 供 chrom_sizes 复用。",
     "parameters": {
       "source": {
         "type": "path",
@@ -9972,11 +10336,20 @@
           "null"
         ],
         "description": "配套的 Tabix 索引文件。"
+      },
+      "references": {
+        "type": ["dict", "null"],
+        "description": "组装名到 FAI 路径引用（as_path=true）的字典。按名称和坐标范围比较，兼容不代表唯一匹配。"
       }
     },
     "outputs": {
       "return": {
-        "description": "summary 为全文件统计，barcodes、contigs 为条形码和染色体计数表。仅比较索引染色体集合。"
+        "members": {
+          "summary": "片段检查摘要",
+          "barcodes": "各条形码的片段记录数",
+          "contigs": "参考序列统计"
+        },
+        "description": "summary 含全文件统计、各候选未匹配序列和记录数、越界序列数及最大越界例。contigs 按序列名索引，含 records、support、max_end。"
       }
     }
   },
@@ -11016,11 +11389,15 @@
   {
     "id": "e5b5e717352d457283ee701c00691010",
     "name": "science.atac.regions.chrom_sizes",
-    "summary": "从 FASTA 索引或染色体长度表取得 SnapATAC2 和 Cicero 可用的长度字典。",
+    "summary": "从参考索引读取序列长度，可用已有 contigs 对齐名称。",
     "parameters": {
       "fai": {
         "type": "path",
         "description": "对应的 FASTA .fai 索引或两列染色体长度表。"
+      },
+      "contigs": {
+        "type": ["table", "array", "null"],
+        "description": "按序列名索引的表或名称列表。仅替换唯一且版本一致的 UCSC / GenBank 别名，保留长度与顺序。"
       }
     },
     "outputs": {
@@ -11032,7 +11409,7 @@
   {
     "id": "5634b126d11945d1be40516db88eca99",
     "name": "science.atac.regions.intervals",
-    "summary": "将 BED 文件、坐标表或 chr:start-end 等区间名转换成 0 基半开区间表，保留附加列。",
+    "summary": "将 BED、pandas 或 Polars 坐标表、区间名转换为 0 基半开区间表或 chr:start-end 列表。",
     "parameters": {
       "regions": {
         "type": [
@@ -11041,7 +11418,47 @@
           "vector",
           "array"
         ],
-        "description": "BED 文件引用、含 chrom/start/end 的表或 chr:start-end 区间名向量。"
+        "description": "BED 文件引用、坐标表（默认用 chrom/start/end，否则按前三列）或区间名向量。"
+      },
+      "columns": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "description": "输入染色体、起点、终点三列名，按此顺序。"
+      },
+      "one_based": {
+        "type": "boolean",
+        "description": "输入起点是否从 1 开始且含终点。"
+      },
+      "as_strings": {
+        "type": "boolean",
+        "description": "为 true 时按原行序返回 chr:start-end 字符串列表，可同批直接引用，仅用于传参时设操作级 save=false。"
+      }
+    },
+    "outputs": {
+      "return": {
+        "description": "默认返回保留附加列的 pandas 坐标表，as_strings=true 时返回区间名列表。"
+      }
+    }
+  },
+  {
+    "id": "a559bf2e-0547-4aec-9434-5833b5b13843",
+    "name": "science.atac.regions.check_region_bounds",
+    "summary": "一次核对区域坐标与多个参考索引的序列名、越界及异常区间。仅检验兼容性。",
+    "parameters": {
+      "regions": {
+        "type": [
+          "path",
+          "table",
+          "vector",
+          "array"
+        ],
+        "description": "BED 文件引用、坐标表（默认用 chrom/start/end，否则按前三列）或区间名向量。"
+      },
+      "references": {
+        "type": "dict",
+        "description": "候选名称到 FASTA .fai 或染色体长度表路径的映射，引用已有文件用 as_path=true。"
       },
       "columns": {
         "type": [
@@ -11057,7 +11474,8 @@
     },
     "outputs": {
       "return": {
-        "description": "将 BED 文件、坐标表或 chr:start-end 等区间名转换成 0 基半开区间表，保留附加列的结果表。"
+        "type": "table",
+        "description": "每个参考一行。unknown_contigs/regions 为未匹配序列和区间数，invalid_regions 为负起点或非正长度，beyond_end 为已知序列越界数，max_excess 为最大超长碱基数。异常可重叠，in_bounds 为实际兼容区间数。全部兼容也不能单独证明版本。"
       }
     }
   },
@@ -11240,6 +11658,43 @@
       }
     },
     "group": "MSBio"
+  },
+  {
+    "id": "b085d93d-2c93-41aa-afe3-9662b9a5efcc",
+    "name": "science.data.clustering.embedding_correlations",
+    "summary": "建图前用 epiScanpy 批量检查 LSI 等嵌入各分量与多项技术指标的整体和样本内 Spearman 相关。只返回表格。",
+    "parameters": {
+      "adata": {
+        "type": "AnnData",
+        "description": "含待建图的坐标，不需要原始矩阵。"
+      },
+      "use_rep": {
+        "type": "string",
+        "description": "obsm 中的二维稠密坐标键，例如 X_lsi。"
+      },
+      "covariates": {
+        "type": [
+          "string",
+          "vector",
+          "list"
+        ],
+        "description": "数值指标 obs 列名或带细胞 ID 的 Series，可传列表。选择实际深度、TSS 富集等，勿用身份标签。"
+      },
+      "sample_key": {
+        "type": [
+          "string",
+          "vector",
+          "null"
+        ],
+        "description": "提供一个样本 obs 列名或 Series 时另按样本内重新计算。"
+      }
+    },
+    "outputs": {
+      "return": {
+        "type": "table",
+        "description": "sample 为空表示全体，n 为细胞数。每项 covariate 的 component 从 1 开始，与 episcanpy.pp.filter_component 一致。rho 为有符号秩相关，常量或单细胞时为空。不能仅据相关删维或判定批次效应。"
+      }
+    }
   },
   {
     "id": "cfb13e7a1494402eb54bfd4c320a51f4",
@@ -11794,6 +12249,135 @@
     "outputs": {
       "return": {
         "description": "字典。subsets 按名称存放保留原行序的 AnnData。assignments 表含 position、cell_id、subset_ordinal、subset_name，指定 field 时另含 label。若拆分是第 1 步，取整张分配表用 {\"ref\":1,\"field\":null,\"key\":\"assignments\",\"parameter\":null}，可直接按列名统计。已保存的表和子集后续用各自的成果 UUID。"
+      }
+    }
+  },
+  {
+    "id": "0a31175a-5041-44c4-8d0d-2051d5322e3c",
+    "name": "science.data.features.compare_features",
+    "summary": "按细胞 ID 对齐，做全轴筛查或指定特征复核，支持人类基因别名、分层匹配和样本敏感性分析。",
+    "parameters": {
+      "adata": {
+        "type": "AnnData",
+        "description": "特征矩阵。发现候选特征用完整轴，验证指定 Marker 可传 features。"
+      },
+      "groupby": {
+        "type": [
+          "string",
+          "vector"
+        ],
+        "description": "obs 列名或以细胞 ID 为索引的分群 Series（可仅含局部成员），如 members 按 cell_id 设索引后的 local_cluster 列。"
+      },
+      "group": {
+        "type": [
+          "string",
+          "integer",
+          "number",
+          "list"
+        ],
+        "description": "目标群，保留分组列实际类型。 列表表示合并为一侧，须与另一侧互斥且保留原值类型。"
+      },
+      "reference": {
+        "type": [
+          "string",
+          "integer",
+          "number",
+          "null",
+          "list"
+        ],
+        "description": "参照群，省略为分组内其余已分组细胞。差值均为目标减参照。 列表表示合并为一侧，须与另一侧互斥且保留原值类型。"
+      },
+      "features": {
+        "type": [
+          "string",
+          "list",
+          "Index",
+          "vector",
+          "null"
+        ],
+        "description": "按 var_names 精确匹配，省略时比较全部。给出完整请求列表，同列只算一次。部分缺失或歧义保留记录，全部无法匹配时报错。"
+      },
+      "strata": {
+        "type": [
+          "string",
+          "list",
+          "vector",
+          "null"
+        ],
+        "description": "按 obs 列名或外部带细胞 ID 的 Series 分层，可传列表组合样本、质量分箱等。省略时合并比较。"
+      },
+      "layer": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "默认使用 X，也可指定 layers 键。"
+      },
+      "target_sum": {
+        "type": [
+          "number",
+          "null"
+        ],
+        "description": "默认沿用输入尺度。原始非负基因活性计数做相对比较时建议传 10000，先按完整特征轴 normalize_total，再对所选列 log1p。已归一化数据勿重复转换。二值可及性通常直接比较检出比例。"
+      },
+      "match_on": {
+        "type": [
+          "string",
+          "list",
+          "vector",
+          "AnnData",
+          "null"
+        ],
+        "description": "按 strata 层内分位秩匹配。字符串只查本次 adata.obs。跨对象请传带细胞 ID 的 Series 或计数 AnnData（取 X 行和），可组合成列表。"
+      },
+      "n_neighbors": {
+        "type": "integer",
+        "description": "匹配时每个目标细胞取同层最近的 k 个对照，默认 5，最多取全层对照。允许复用。"
+      },
+      "aggregate": {
+        "type": "boolean",
+        "description": "默认逐层。true 每特征一行，按可比层目标细胞数加权。分层时 equal_delta_* 为等权差，without_largest_delta_* 为去唯一最大可比目标层后的加权差（并列或无剩余时缺失）。"
+      },
+      "hgnc": {
+        "type": [
+          "path",
+          "null"
+        ],
+        "description": "比较人类基因时传 HGNC complete set TSV 路径。仅在原名缺失时按核准名、别名、曾用名和登录号补查，须唯一对应。其他特征省略。"
+      }
+    },
+    "outputs": {
+      "return": {
+        "type": "table",
+        "description": "feature 为实际列。缺失或歧义特征另列空统计行。by_ 标识层，mean 为均值，fraction 为非零比例。positive/negative/tied/unavailable_strata 为较高、较低、持平和不可比层数，分层汇总另有 fraction_ 方向计数。n_compared 为可比目标数。汇总表属性 comparison_background 含变换、最大目标层规模（可能无对照）、可比层最小有效对照数及最大匹配秩差等，全轴另含转换前平均总信号和检出数。"
+      }
+    }
+  },
+  {
+    "id": "4f32d30b69744677821b0cdb8927b6e1",
+    "name": "science.data.features.summarize_feature_contrasts",
+    "summary": "从 compare_features 汇总表按效应大小双向筛选候选，标明样本分歧和权重反转。",
+    "parameters": {
+      "contrasts": {
+        "type": [
+          "table",
+          "list"
+        ],
+        "description": "aggregate=true 的完整比较表或其列表，保留输入顺序。无需重读细胞矩阵。"
+      },
+      "n": {
+        "type": "integer",
+        "description": "每个比较的升高和降低方向各取前 n 项。零差、缺失和歧义不参与。"
+      },
+      "metric": {
+        "type": "string",
+        "description": "mean 按均值差，fraction 按检出比例差。分层时以等权差确定方向及排序，否则用全体差。两类原始指标均保留。"
+      }
+    },
+    "outputs": {
+      "return": {
+        "type": "table",
+        "description": "contrast 为输入表序号，从 1 起。higher/lower 为目标相对参照。pattern 只作提示，weight_reversal 表示等权差与加权或去最大层后方向相反，mixed 有升有降，no_opposite 未见反向，unassessed 不足两可比层或未分层。排名不代表显著性。"
       }
     }
   },
@@ -17729,7 +18313,11 @@
   {
     "id": "a7c4f6d1b6e046f6ba68eb6156709b73",
     "name": "snapatac2.pp.import_fragments",
+    "summary": "导入 fragments 并计算基础质控指标。保留范围受 min_num_fragments 和 whitelist 影响。",
     "parameters": {
+      "min_num_fragments": {
+        "description": "按每个条形码的唯一片段数过滤。需要保留全部条形码时设为 0，并留意 whitelist。该阈值不代表已做其他质控。"
+      },
       "fragment_file": {
         "type": [
           "path",
@@ -17892,7 +18480,11 @@
   {
     "id": "c420d94c26094af29efba64ae38f6020",
     "name": "snapatac2.pp.make_peak_matrix",
+    "summary": "按给定区间构建计数矩阵。已有 BED 直接传 peak_file，内存区间用 use_rep。按目标选择 counting_strategy。",
     "parameters": {
+      "counting_strategy": {
+        "description": "双端数据中，fragment 按重叠片段计数，insertion 按区间内插入点计数，paired-insertion 在同一片段的两端均落入同一区间时只计一次。单端数据不受此参数影响。"
+      },
       "adata": {
         "type": [
           "AnnData",
@@ -17909,7 +18501,16 @@
         "type": [
           "path",
           "null"
-        ]
+        ],
+        "description": "已有 BED 路径，与 use_rep 互斥。"
+      },
+      "use_rep": {
+        "type": [
+          "string",
+          "array",
+          "null"
+        ],
+        "description": "adata.uns 的键名或 chr:start-end 字符串列表。坐标表可直接引用同批 science.atac.regions.intervals(as_strings=true) 的返回值。"
       }
     },
     "outputs": {
@@ -18326,7 +18927,8 @@
           "null"
         ]
       }
-    }
+    },
+    "summary": "比较两组细胞的差异可及区域，按原生接口选择协变量和特征，明确背景群。"
   },
   {
     "id": "39ef63e63fcc471aa1410485aab0415f",

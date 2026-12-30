@@ -147,6 +147,19 @@ class FormatTest(unittest.TestCase):
         self.assertIn("Plotly.newPlot", html)
         self.assertIn('"y":[1,2]', html)
 
+    def test_plotly_mixed_legends(self):
+        import plotly.express as px
+        from science.visualization import _plotly_spec
+        fig = px.scatter(x=[1, 2], y=[3, 4], color=[0.1, 0.2], symbol=["a", "b"])
+        spec = _plotly_spec(self.save(fig, "figure", "html"))
+        self.assertEqual(spec["layout"]["legend"]["orientation"], "h")
+        self.assertLess(spec["layout"]["legend"]["y"], 0)
+        fig = px.scatter(x=[1, 2], y=[3, 4], color=[0.1, 0.2], symbol=["a", "b"])
+        fig.update_layout(legend_x=0.4)
+        self.save(fig, "figure", "html")
+        self.assertEqual(fig.layout.legend.x, 0.4)
+        self.assertIsNone(fig.layout.legend.orientation)
+
     def test_meme(self):
         path = self.root / "input.meme"
         path.write_text(MEME)

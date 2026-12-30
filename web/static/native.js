@@ -40,11 +40,11 @@ function nativeField(spec) {
     ['library_state_dict','native.libraryCheckpointStateDictionary']);
   formats.push(['output','native.managedOutputFilename'], ['outputDirectory','native.outputDirectory']);
   for (const [key, label] of formats) mode.append(key === 'json' ? nativeOption(key,'JSON') : nativeMessageOption(key, label));
-  if (python) mode.append(nativeOption('tuple','tuple'), nativeOption('mapping','dict · [[key, value], …]'), nativeOption('float32','NumPy float32'));
+  if (python) mode.append(nativeOption('tuple','tuple'), nativeOption('mapping','dict  [[key, value], …]'), nativeOption('float32','NumPy float32'));
   if (r) mode.append(nativeOption('rds','RDS'), nativeOption('vector','vector'), nativeOption('list','list'));
   const modelPackage = ['epiagent','epizoo'].includes(element('native-package').value);
   if (modelPackage) mode.append(nativeMessageOption('weights','native.weights'));
-  if (element('native-package').value === 'epiagent') mode.append(nativeOption('classifier','classifier · JSON'));
+  if (element('native-package').value === 'epiagent') mode.append(nativeOption('classifier','classifier  JSON'));
   const fn = element('native-function').value;
   const trainer = modelPackage && spec.name === 'self' && fn.startsWith('train.');
   const modelInput = ['model','seam_model'].includes(spec.name) || (spec.name === 'self' && modelPackage && !trainer);
@@ -57,7 +57,7 @@ function nativeField(spec) {
   const sequenceTokenizer = spec.input_kind === 'seam_tokenizer';
   if (sequenceTokenizer) { mode.append(nativeMessageOption('seam_tokenizer', 'native.pinnedDnabert2Tokenizer')); mode.value = 'seam_tokenizer'; }
   if (spec.configuration) {
-    mode.append(nativeOption('configuration',spec.configuration + ' · JSON'));
+    mode.append(nativeOption('configuration',spec.configuration + '  JSON'));
     mode.value = 'configuration';
   }
   const sequenceConfig = spec.input_kind === 'seam_config';
@@ -159,7 +159,7 @@ function nativeField(spec) {
   if (genomeInput) {
     bindMessageLabel(genomeChoice, 'native.reference', nativeLanguage());
     genomeChoice.append(nativeMessageOption('', 'native.selectReferenceGenome'),
-      ...(nativeView.genomes || []).map(genome => nativeOption(genome.id, genome.label + ' · ' + genome.assembly)));
+      ...(nativeView.genomes || []).map(genome => nativeOption(genome.id, genome.label + '  ' + genome.assembly)));
   }
   const goOntology = document.createElement('select');
   const goAnnotation = document.createElement('select');
@@ -167,7 +167,7 @@ function nativeField(spec) {
     bindMessageLabel(field, label, nativeLanguage());
     field.append(nativeMessageOption('', kind === 'go_ontology' ? 'native.selectGoOntology' : 'native.selectGoAnnotation'));
     for (const ref of (nativeView.goReferences || []).filter(r => r.kind === kind))
-      field.append(nativeOption(ref.id, ref.label + ' · ' + ref.version));
+      field.append(nativeOption(ref.id, ref.label + '  ' + ref.version));
     field.hidden = !goStudy;
   }
   if (goStudy) {
@@ -550,7 +550,7 @@ function nativeFacts(container, entries) {
 }
 function nativeRenderValue(container, value, image) {
   const type = value.type?.split('.').pop();
-  const identity = [type, value.shape?.join(' × '), value.dtype !== type && value.dtype].filter(Boolean).join(' · ');
+  const identity = [type, value.shape?.join(' × '), value.dtype !== type && value.dtype].filter(Boolean).join('  ');
   if (value.encoding !== 'json' && identity) container.append(nativeText('code', identity));
   if (value.encoding === 'summary') {
     container.append(nativeMessage('p', 'native.typeOnly', 'muted small'));
@@ -622,17 +622,17 @@ async function renderNativeValue(chat,file,section) {
     };
     for (const [name, message] of Object.entries(call.preview.export_errors || {})) {
       section.append(bindLocaleText(nativeText('p', '', 'turn-error'), nativeLanguage(),
-        locale => uiMessage(locale, 'native.exportError') + ' · ' + name + ' · ' + message));
+        locale => uiMessage(locale, 'native.exportError') + '  ' + name + '  ' + message));
     }
     const values = [[null, call.preview.return_value], ...Object.entries(call.preview.modified_inputs || {})];
     const rendered = new Map();
     for (const [name, value] of values) {
       const heading = name === null ? nativeMessage('span', 'native.returnValue')
         : bindLocaleText(nativeText('span', ''), nativeLanguage(),
-          locale => uiMessage(locale, 'native.savedInput') + ' · ' + name);
+          locale => uiMessage(locale, 'native.savedInput') + '  ' + name);
       if (value?.file && rendered.has(value.file)) {
         const original = rendered.get(value.file);
-        original.append(' · ', heading);
+        original.append('  ', heading);
         continue;
       }
       const title = nativeText('h4', '');

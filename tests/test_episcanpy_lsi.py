@@ -55,6 +55,31 @@ class LsiTest(unittest.TestCase):
                 np.testing.assert_allclose(data.layers[key].toarray(), expected.toarray())
                 np.testing.assert_allclose(data.obsm["X_lsi"], coordinates, atol=1e-12)
 
+    def test_embedding_correlations(self):
+        from scipy.stats import spearmanr
+        data = anndata.AnnData(self.counts.copy())
+        coords = np.array([[1, 4], [1, 3], [2, 5], [4, 2], [5, 1]])
+        data.obsm["X_pca"] = coords
+        data.obs["sample"] = ["z", "z", "a", "a", "a"]
+        data.obs["depth"] = [4, 2, 5, 1, 3]
+        data.uns["correlation_components"] = {"old": True}
+        qc = data.obs.depth[::-1].rename("qc")
+        with patch.object(epi.pp, "correlation_component", wraps=epi.pp.correlation_component) as native:
+            table = invoke({"name":"science.data.clustering.embedding_correlations"},
+                           dict(adata=data, use_rep="X_pca", covariates=["depth",qc], sample_key="sample"))
+            self.assertEqual(native.call_count, 6)
+        self.assertEqual(len(table), 12)
+        self.assertEqual(table.component.tolist(), [1, 2]*6)
+        np.testing.assert_allclose(table.rho[:2], spearmanr(coords, data.obs.depth).statistic[:-1,-1])
+        np.testing.assert_allclose(table.rho[:2], table.rho[2:4])
+        self.assertTrue(np.isnan(table.rho[4]))
+        self.assertEqual(table.n.tolist(), [5]*4+[2]*4+[3]*4)
+        self.assertEqual(data.uns["correlation_components"], {"old":True})
+        np.testing.assert_array_equal(data.obsm["X_pca"], coords)
+        with self.assertRaisesRegex(ValueError, "缺"):
+            invoke({"name":"science.data.clustering.embedding_correlations"},
+                   dict(adata=data, use_rep="X_pca", covariates=qc.iloc[1:]))
+
     def test_missing_default(self):
         self.check_lsi({}, recompute=True)
 

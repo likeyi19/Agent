@@ -1,5 +1,7 @@
 """LLM、补参界面和执行回复共用的科研信息。"""
 
+import os
+
 from llm.selection import fields
 from runtime.inputs import input_ids, is_reference, make_input_resolver
 from science.formats.properties import FIELD_GROUPS, describe, result_value
@@ -7,6 +9,25 @@ from science.visualization import figure_preview
 from storage.conversations import conversation_dir
 from storage.database import connect
 from storage.objects import load_objects, update_object
+
+
+# 只控制模型正文。完整科研对象仍以原 UUID 提供给工具和 Web。
+def oversized(obj, directory):
+    if obj.get("path") and obj.get("format") in ("json", "txt", "csv", "tsv", "parquet"):
+        size = (directory / obj["path"]).stat().st_size
+        if size > 256 * 1024:
+            return {"size_bytes": size, "preview_omitted": "请用科研工具按需提取、筛选或汇总完整对象"}
+
+
+class PreviewError(dict):
+    """详细提示用于当前查阅，历史诊断只取异常类型和系统错误。"""
+
+    def __init__(self, error):
+        self.code = type(error).__name__
+        if isinstance(error, OSError) and error.errno:
+            super().__init__(preview_unavailable=self.code, errno=error.errno, reason=os.strerror(error.errno))
+        else:
+            super().__init__(preview_unavailable=str(error) or self.code)
 
 
 def inspect_objects(data_root, conversation, objects, ids, loaded, *, content=False):
@@ -50,14 +71,19 @@ def inspect_objects(data_root, conversation, objects, ids, loaded, *, content=Fa
         if is_reference(obj.get("content")):
             # 成员引用是定位信息，不能把 ref、field、key 当成科研属性。
             continue
-        if content and key not in extra and obj["type"] == "figure" and obj["path"]:
-            try:
+        requested = content and key not in extra
+        try:
+            if requested and (note := oversized(obj, directory)):
+                values[key] = note
+                continue
+            if requested and obj["type"] == "figure" and obj["path"]:
                 values[key] = figure_preview(obj, directory / obj["path"], loaded)
-            except Exception as error:
-                # 可选预览失败不影响已成功的绘图或下载。
-                values[key] = {"preview_unavailable": str(error)}
+                continue
+            props, value = describe(obj, directory, loaded, content=requested)
+        except Exception as error:
+            # 仅降级查阅，真正执行时仍由原生读取器报告错误。
+            values[key] = PreviewError(error)
             continue
-        props, value = describe(obj, directory, loaded, content=content and key not in extra)
         if props:
             additions[key] = props
         if value is not None:
@@ -77,7 +103,7 @@ def inspect_objects(data_root, conversation, objects, ids, loaded, *, content=Fa
 
 
 def table_contents(data_root, conversation, context, ids, *, budget=None):
-    """随执行结果附送时只给预算内的完整表。显式查阅不限制正文。"""
+    """随执行结果附送时只给预算内的完整表。大文件保留引用供工具处理。"""
     directory = conversation_dir(data_root, conversation)
     objects = context["objects"]
     resolve = make_input_resolver(
@@ -89,6 +115,9 @@ def table_contents(data_root, conversation, context, ids, *, budget=None):
             break
         obj = objects[key]
         try:
+            if budget is None and (note := oversized(obj, directory)):
+                values[key] = note
+                continue
             if obj["type"] in ("table", "vector", "Index") or obj["format"] == "parquet":
                 value = result_value(resolve(key))
                 if budget is not None:
@@ -102,7 +131,7 @@ def table_contents(data_root, conversation, context, ids, *, budget=None):
                 values[key] = {"preview_csv": (directory / obj["path"]).read_text(encoding="utf-8-sig")}
         except Exception as error:
             if budget is None:
-                values[key] = {"preview_unavailable": str(error)}
+                values[key] = PreviewError(error)
     return values
 
 
@@ -114,7 +143,8 @@ def messages_for(context, task_ids):
 def operation_info(op, tools):
     return {
         "tool": tools[op["tool_id"]]["name"],
-        **fields(op, "id", "parameters", "save", "save_inputs", "outputs", "status", "error", "result"),
+        **op.get("execution", {}),
+        **fields(op, "id", "purpose", "parameters", "save", "save_inputs", "outputs", "status", "error", "result"),
     }
 
 
@@ -159,7 +189,7 @@ def build_information(context, selected, values, task_id, outputs):
         ],
         "tasks": [
             {
-                **fields(context["tasks"][key], "id", "status", "summary", "messages"),
+                **fields(context["tasks"][key], "id", "status", "summary", "result_title", "messages"),
                 "operations": [operation_info(op, tools) for op in context["plans"][key]],
             }
             for key in sorted(selected["tasks"])

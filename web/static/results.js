@@ -6,30 +6,105 @@ function fold(key, open=false) {
   d.append(label(node("summary"), key));
   return d;
 }
+function stopped(status) {
+  return status==="failed" || status==="canceled";
+}
+function stepStatus(status, ended) {
+  return ended && status==="pending" ? "notRun" : status;
+}
 function statusKey(status) {
   return {completed:"progress.succeeded", pending:"progress.pending", running:"progress.running",
-          failed:"progress.failed", canceled:"web.canceled"}[status] || "progress.ready";
+          failed:"progress.failed", canceled:"web.canceled", notRun:"progress.notRun"}[status] || "progress.ready";
 }
-function stepsView(steps, expanded=false) {
-  const section = fold("progress.stepProgress", expanded);
+function annotationProgress(lang, a) {
+  const key = "annotation."+a.phase;
+  if (!Object.hasOwn(UI_CATALOG.en,key)) return "";
+  const phase = uiMessage(lang,key,a);
+  return a.branch_id && a.processed ? uiMessage(lang,"annotation.processed",{phase,processed:a.processed}) : phase;
+}
+
+function stepsView(task, expanded=false) {
+  const section = node("details");
+  section.open = expanded;
+  section.append(node("summary"));
   section.className = "execution-steps";
   const list = node("ol","compact-list");
+  list.tabIndex = 0;
   section.append(list);
-  for (const step of steps) {
-    const row = node("li");
-    row.append(node("code","",step.name), " · ", label(node("span"),statusKey(step.status)));
-    if (step.started_at) {
-      const duration = (Date.parse(step.completed_at || new Date().toISOString()) - Date.parse(step.started_at))/1000;
-      row.append(" · " + Math.max(0,duration).toFixed(1) + " s");
-    }
-    if (step.error) row.append(node("div","turn-error",step.error));
-    list.append(row);
+  let tick;
+  // 仅让列表内的当前步骤跟随进度，回看较早步骤时不抢滚动位置。
+  function revealProgress() {
+    const current = list.querySelector('[data-status="running"],[data-status="failed"],[data-status="canceled"]');
+    if (!current || !section.open) return;
+    const delta = current.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
+    if (delta > 0) list.scrollTop += delta;
   }
+  section.addEventListener("toggle", revealProgress);
+  section.update = (items, annotation) => {
+    clearTimeout(tick);
+    const active = list.querySelector('[data-status="running"]');
+    const follow = active ? active.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1
+                          : list.scrollTop + list.clientHeight >= list.scrollHeight - 1;
+    const ended = stopped(task.status) || items.some(s=>stopped(s.status));
+    const done = items.filter(s=>s.status==="completed").length;
+    const count = done+" / "+items.length;
+    if (section.dataset.count!==count) {
+      section.dataset.count = count;
+      local(section.firstChild,lang=>uiMessage(lang,"progress.stepProgress")+" "+count);
+    }
+    while (list.children.length>items.length) list.lastChild.remove();
+    items.forEach((step,i)=>{
+      let row = list.children[i];
+      if (!row) {
+        row = node("li");
+        list.append(row);
+      }
+      const status = stepStatus(step.status,ended);
+      if (row.stepId!==step.id || row.status!==status || row.tool!==step.name || row.purpose!==step.purpose) {
+        row.stepId=step.id; row.status=status; row.tool=step.name; row.purpose=step.purpose;
+        row.dataset.status=status;
+        const icon = node("span","step-icon",({completed:"✓",running:"●",pending:"○",failed:"!",canceled:"–",notRun:"–"})[status]);
+        icon.setAttribute("aria-hidden","true");
+        const name = node("code","",step.name);
+        if (step.purpose) name.prepend(node("span","step-purpose",step.purpose));
+        row.replaceChildren(icon,name,label(node("span"),statusKey(status)),node("span","step-time"));
+        if (step.error) row.append(node("div","turn-error",step.error));
+      }
+      if (status==="running") {
+        const note = row.querySelector(".step-note");
+        if (annotation?.phase) {
+          const line = note || node("span","step-note muted");
+          local(line,lang=>annotationProgress(lang,annotation));
+          if (!note) row.append(line);
+        } else note?.remove();
+      }
+      const time=row.children[3];
+      if (step.started_at && step.completed_at) {
+        const seconds=Math.max(0,Date.parse(step.completed_at)-Date.parse(step.started_at))/1000;
+        const text=seconds<0.1 ? "<0.1 s" : seconds.toFixed(1)+" s";
+        if (time.textContent!==text) time.textContent=text;
+      } else if (step.started_at && status==="running") {
+        const start=Date.parse(step.started_at);
+        function refresh() {
+          const ms=Math.max(0,Date.now()-start);
+          const text=Math.floor(ms/1000)+" s";
+          if (time.textContent!==text) time.textContent=text;
+          tick=setTimeout(()=>{if (time.isConnected) refresh();},1000-ms%1000);
+        }
+        refresh();
+      } else time.textContent="";
+    });
+    if (follow) revealProgress();
+  };
+  section.update(task.steps,task.annotation);
   return section;
 }
 
 function download(chat,o) {
-  return resultFileNode({filename:o.name,handle:o.id}, () => o.type || o.format, state.language, fileUrl(chat,o), () => o.label || o.name);
+  const name = previewName(o);
+  return resultFileNode({filename:o.name,handle:o.id,size_bytes:o.size_bytes},
+    () => name===o.name ? (o.format || o.type).toUpperCase() : o.name,
+    state.language, fileUrl(chat,o), () => name);
 }
 
 function inspectFigure(media, title, url) {
@@ -38,6 +113,7 @@ function inspectFigure(media, title, url) {
     const large = media.cloneNode();
     large.id = "figure-content";
     large.loading = "eager";
+    if (media.tagName === "IFRAME") large.src = url;
     element("artifact-title").textContent = title;
     dialog.querySelector(".figure-scroll").replaceChildren(large);
     const link = element("figure-full-size");
@@ -49,12 +125,17 @@ function inspectFigure(media, title, url) {
   });
 }
 
-function preview(chat,o) {
-  const title = o.label || o.name;
+function previewName(o) {
+  return o.label || o.title || o.preview_name || o.name;
+}
+
+function preview(chat,o,showName=true) {
+  const title = previewName(o);
   const block = node("figure");
   block.dataset.object=o.id;
   const header = node("div","figure-tools");
-  header.append(node("h4","", title));
+  const caption=node("h4",!showName ? "visually-hidden" : "",title);
+  header.append(caption);
   block.append(header);
   const url = fileUrl(chat,o)+"?preview=true";
   const problem = error => block.append(node("p","turn-error",error.message || word("web.unavailable")));
@@ -65,7 +146,8 @@ function preview(chat,o) {
     media.loading = "lazy";
     media.title = media.alt = title;
     media.onerror = problem;
-    media.src = url;
+    // 原件继续用于查看和下载，嵌入时只显示图页。
+    media.src = o.format === "pdf" ? url+"#toolbar=0&navpanes=0&view=Fit" : url;
     const zoom = inspectFigure(media,title,url);
     header.append(zoom);
     if (!frame) media.onclick = () => zoom.click();
@@ -96,19 +178,23 @@ function parameterSources(chat, record) {
   for (const obj of chat.objects) names.set(obj.id, lang => fileName(chat,obj,lang));
   for (const r of record.resources) names.set(r.id, () => r.summary);
   record.operations.forEach((op,i) => names.set(op.id, lang =>
-    uiMessage(lang,"editor.stepResult",{step:i+1}) + " · " + op.name));
+    uiMessage(lang,"editor.stepResult",{step:i+1}) + "  " + op.name));
 
   return (value,lang) => {
     if (!value || typeof value !== "object") return null;
     let linked = false;
     function describe(item) {
+      if (typeof item === "string" && names.has(item)) {
+        linked = true;
+        return names.get(item)(lang);
+      }
       const name = names.get(item?.ref);
       if (!name) return item;
       linked = true;
       const {ref, ...parts} = item;
       const suffix = Object.entries(parts).filter(([,v]) => v != null)
         .map(([k,v]) => k+"="+JSON.stringify(v));
-      return [name(lang), ...suffix].join(" · ");
+      return [name(lang), ...suffix].join("  ");
     }
     if (names.has(value.ref)) return describe(value);
     const text = JSON.stringify(value, (_,item) => describe(item));
@@ -116,17 +202,31 @@ function parameterSources(chat, record) {
   };
 }
 
+function resultReplies(chat,task) {
+  const ids=new Set(task.messages);
+  const skip=new Set();
+  for (const m of chat.messages) {
+    if (m.request?.query && m.request.query!=="summary") skip.add(m.request.reply);
+    if (m.request?.progress_reply) skip.add(m.request.progress_reply);
+  }
+  return chat.messages.filter(m=>m.role==="assistant" && ids.has(m.id) && !skip.has(m.id) && m.attachments.length);
+}
+
 function resultContent(chat,task,figures,inventory,methods) {
-  const files = chat.objects.filter(o => o.task_id === task.id);
-  const latest = chat.messages.findLast(m => m.role === "assistant" && task.messages.includes(m.id) && m.attachments.length);
-  const get = ids => ids.map(id => files.find(o => o.id === id)).filter(Boolean);
+  const files = resultFiles(chat,task);
+  const catalog = new Map(files.map(o=>[o.id,o]));
+  const replies = resultReplies(chat,task);
+  const latest = replies.at(-1);
+  const get = ids => [...new Set(ids)].map(id=>catalog.get(id)).filter(Boolean);
   const sequences=files.filter(o=>o.sequence);
   const related=new Set(sequences.flatMap(o=>o.related||[]));
-  const display = latest ? get(latest.display || []) : files.filter(o =>
-    !(related.has(o.id) && o.format==="png") &&
-    ["figure","table","vector","boolean","integer","number","str","dict"].includes(o.type));
-  const main = latest ? get(latest.downloads || []) : files;
-  const other = files.filter(o => !main.includes(o));
+  const canPreview=o=>o.type==="figure" || !o.file || ["csv","tsv","parquet","json"].includes(o.format);
+  const selected=get([...replies].reverse().flatMap(m=>m.display || [])).filter(canPreview);
+  const display=selected.length ? selected : files.filter(o=>o.type==="figure" && !related.has(o.id));
+  const more=files.filter(o=>canPreview(o) && !display.includes(o) && !related.has(o.id) && !o.sequence);
+  const chosen=get(latest?.downloads || []);
+  const main=chosen.length ? chosen : files;
+  const other=files.filter(o=>!main.includes(o));
   figures.classList.add("result-figures");
   figures.replaceChildren(...display.map(o => preview(chat,o)));
   if (sequences.length) figures.prepend(sequenceGallery(chat,sequences));
@@ -144,26 +244,42 @@ function resultContent(chat,task,figures,inventory,methods) {
     });
     figures.append(show);
   }
+  if (figures.childElementCount) figures.prepend(label(node("h3"),"results.preview"));
   inventory.replaceChildren();
-  if (files.length>1) {
-    const link = node("a","download-action","ZIP · "+files.length);
-    link.href = pathFor(chat)+"/tasks/"+task.id+"/archive";
-    link.download = "Agent-"+task.id+".zip";
-    const li=node("li");
-    li.append(link); inventory.append(li);
+  const zip=inventory.id==="artifact-inventory" ? element("result-zip") : node("a","download-action");
+  zip.hidden=files.length<2;
+  if (!zip.hidden) {
+    label(zip,"results.zip",{count:files.length});
+    zip.href=pathFor(chat)+"/tasks/"+task.id+"/archive";
+    zip.download="Agent-"+task.id+".zip";
+    if (!zip.id) { const li=node("li"); li.append(zip); inventory.append(li); }
+  }
+  if (other.length && main.length>1) {
+    const link=label(node("a","download-action"),"results.primaryZip",{count:main.length});
+    link.href=zip.href+"?primary="+encodeURIComponent(latest.id);
+    link.download="Agent-"+task.id+"-main.zip";
+    const li=node("li"); li.append(link); inventory.append(li);
   }
   function add(parent, obj) {
     const li = node("li");
-    li.append(download(chat,obj));
+    const row = download(chat,obj);
+    li.append(row);
+    if (more.includes(obj)) {
+      const panel = node("div","data-preview result-figures");
+      panel.hidden = true;
+      const toggle = action("web.inspect",()=>{
+        panel.hidden = !panel.hidden;
+        if (!panel.childElementCount) panel.append(preview(chat,obj,false));
+        toggle.setAttribute("aria-expanded",String(!panel.hidden));
+        label(toggle,panel.hidden ? "web.inspect" : "workspace.close");
+      },"ghost small");
+      toggle.setAttribute("aria-expanded","false");
+      row.classList.add("with-preview");
+      row.insertBefore(toggle,row.lastElementChild);
+      li.append(panel);
+    }
     if (state.deployment==="local" && obj.format!=="directory")
       li.append(action("access.saveAs",()=>localDialog(chat,obj),"ghost small"));
-    if (!display.includes(obj) && (!obj.file || obj.type==="figure" || ["csv","tsv","parquet","json"].includes(obj.format))) {
-      const detail = fold("web.inspect");
-      detail.ontoggle = () => {
-        if (detail.open && detail.childElementCount === 1) detail.append(preview(chat,obj));
-      };
-      li.append(detail);
-    }
     parent.append(li);
   }
   main.forEach(o => add(inventory,o));
@@ -179,48 +295,116 @@ function resultContent(chat,task,figures,inventory,methods) {
     const data = await api(pathFor(chat)+"/tasks/"+task.id);
     if (details.ontoggle !== load || methods.childElementCount) return;
     const source = parameterSources(chat,data);
+    const active = new Set(task.steps.map(s=>s.id));
+    const older=fold("results.priorSteps");
+    const previous=node("ol","compact-list");
     for (const op of data.operations) {
       const item = node("li");
-      item.append(node("code","",op.name)," · ",label(node("span"),statusKey(op.status)));
+      item.append(node("code","",op.name),"  ",label(node("span"),statusKey(stepStatus(op.status,stopped(task.status)))));
       const params = node("dl","step-parameters");
       for (const [key,value] of Object.entries(op.parameters)) {
         params.append(node("dt","",key),local(node("dd"),lang =>
           source(value,lang) ?? JSON.stringify(value)));
       }
       if (params.childElementCount) item.append(params);
+      const software=op.execution?.software;
+      if (software) item.append(node("div","muted small",software.name+" "+software.version));
+      const defaults=op.execution?.defaults;
+      if (defaults) {
+        const extra=fold("native.default"), list=node("dl","step-parameters");
+        for (const [name,value] of Object.entries(defaults))
+          list.append(node("dt","",name),node("dd","",JSON.stringify(value)));
+        extra.append(list);
+        item.append(extra);
+      }
       if (op.error) item.append(node("p","turn-error",op.error));
-      methods.append(item);
+      (active.has(op.id) ? methods : previous).append(item);
+    }
+    if (previous.children.length) {
+      const li=node("li","archived-steps");
+      older.append(previous); li.append(older); methods.append(li);
     }
   }
   details.ontoggle = load;
   load().catch(reportError => report(reportError));
 }
-function showResult(tid, focus=false) {
+function resultOption(chat, task, option = new Option("",task.id)) {
+  option.dataset.selectionDescription = task.result_title || task.summary || "";
+  return local(option, lang => {
+    option.dataset.selectionPrimary = uiMessage(lang,"results.item")+" "+resultNumber(chat,task.id);
+    return resultCaption(chat,task,lang);
+  });
+}
+
+function showResult(tid) {
   const chat = state.chat;
   const task = chat.results.find(t => t.id === tid) || chat.results.at(-1);
   state.result = task?.id;
   element("research-layout").classList.toggle("has-results", !!task);
-  element("result-navigation").hidden = element("revision-view").hidden = !task;
+  element("result-navigation").hidden = !task;
+  element("revision-view").hidden = !task;
+  element("result-name-form").hidden=true;
+  element("result-title").parentElement.hidden=false;
   element("scientific-empty").hidden = !!task;
   const select = element("result-choice");
-  select.disabled = !task;
-  select.replaceChildren(...chat.results.map((t,i) => {
-    const option = local(new Option("",t.id), language => uiMessage(language,"results.item")+" "+(i+1)+" · "+(t.summary || t.id));
-
-    return option;
-  }));
+  select.disabled = chat.results.length < 2;
+  select.replaceChildren(...chat.results.map(t => resultOption(chat,t)));
+  label(element("result-method"),"results.title");
   if (!task) return;
   select.value = task.id;
-  element("result-title").textContent = task.summary || word("results.item");
-  const explanation = chat.messages.findLast(m=>m.role==="assistant" && task.messages.includes(m.id) && !chat.prompts[task.id]);
-  element("result-facts").replaceChildren(explanation ? assistantText(explanation.content,task.reply_language||"") : stepsView(task.steps));
+  select.refreshSelection?.();
+  const partial = task.status==="pending" && task.steps.some(s=>s.status==="completed");
+  const lastRequest=chat.messages.findLast(m=>m.request && ownsStage(task,m.request.target) && !m.request.query)?.request;
+  const goal = element("result-goal");
+  goal.hidden = !partial;
+  label(element("result-panel-heading"),partial?"results.current":"results.summary");
+  const title = element("result-title");
+  title.textContent = task.result_title || task.summary || word("results.item");
+  element("goal-text").textContent = partial && task.result_title ? task.summary : "";
+  goal.hidden = !partial || !task.result_title;
+  const explanation=resultReplies(chat,task).at(-1);
+  const facts = element("result-facts");
+  facts.replaceChildren();
+  const text=task.result_summary || (!partial && explanation?.content);
+  if (partial) facts.append(partialProgress(task,resultFiles(chat,task).length,lastRequest));
+  if (text) facts.append(assistantText(text,task.reply_language||""));
+  element("result-panel").hidden = facts.hidden = !facts.childElementCount;
   element("evidence-download").href = pathFor(chat)+"/tasks/"+task.id+"?download=true";
   resultContent(chat, task, element("result-figures"),element("artifact-inventory"),element("result-operations"));
   element("scientific-details").scrollTop = 0;
-  if (focus) showWorkspacePanel("results",true);
   saveConveniences();
 }
 element("result-choice").onchange = e => showResult(e.target.value);
+function editResultName(open) {
+  const title=element("result-title"), input=element("result-name");
+  title.parentElement.hidden=open;
+  element("result-name-form").hidden=!open;
+  if (open) {
+    input.value=title.textContent;
+    input.focus(); input.select();
+  }
+}
+element("rename-result").onclick=()=>editResultName(true);
+element("cancel-rename").onclick=()=>editResultName(false);
+element("result-name").onkeydown=e=>{if(e.key==="Escape") editResultName(false);};
+element("result-name-form").onsubmit=async e=>{
+  e.preventDefault();
+  const chat=state.chat, task=chat.results.find(t=>t.id===state.result);
+  const title=element("result-name").value.trim();
+  if (!title || !task) return;
+  const saved=await api(pathFor(chat)+"/tasks/"+task.id+"/rename",{title});
+  task.result_title=saved.title;
+  if (saved.named_conversation && state.chat===chat) {
+    chat.title=saved.title;
+    showConversationTitle(chat);
+  }
+  if (state.chat!==chat || state.result!==task.id) return;
+  element("result-title").textContent=saved.title;
+  const select=element("result-choice");
+  resultOption(chat,task,select.selectedOptions[0]);
+  select.refreshSelection?.();
+  editResultName(false);
+};
 
 function recoverTask(chat,task,native=false) {
   return action("conversation.recoverSavedProgress",async()=>{
@@ -236,7 +420,7 @@ function renderNativeResults() {
   const tasks = chat.tasks;
   const history = element("native-history");
   history.replaceChildren(...tasks.map((t,i) => local(new Option("",t.id),lang=>
-    (i+1)+" · "+t.summary+(t.status==="completed"?"":" · "+uiMessage(lang,statusKey(t.status))))).reverse());
+    (i+1)+". "+t.summary+(t.status==="completed"?"":"  "+uiMessage(lang,statusKey(t.status))))).reverse());
   element("native-history-controls").hidden = !tasks.length;
   const task = tasks.find(t => t.id === state.call) || tasks.at(-1);
   element("native-empty").hidden = !!task || chat.running || !!chat.error;
@@ -250,7 +434,7 @@ function renderNativeResults() {
   const figures = node("div"), files = node("ul","compact-list"), methods = node("ol","compact-list");
   const details = fold("native.callDetails");
   details.append(methods);
-  target.append(stepsView(task.steps),figures,files,details);
+  target.append(stepsView(task),figures,files,details);
   if (task.recoverable) target.prepend(recoverTask(chat,task,true));
   resultContent(chat,task,figures,files,methods);
   const record=chat.objects.find(o=>o.task_id===task.id && o.name==="result.json");
@@ -263,11 +447,16 @@ function renderNativeResults() {
 }
 element("native-history").onchange = e => {state.call = e.target.value; renderNativeResults();};
 
-function activity(chat,native) {
+function activity(chat,native,replay=false) {
   if (!native) {
     // History rendering detaches the activity controls. Reattach before looking them up.
     inlineActivity.hidden = !chat.running;
-    element("conversation-history").append(inlineActivity);
+    const history = element("conversation-history");
+    const latest=chat.messages.findLast(m=>m.role==="user");
+    const turn=(history.contains(inlineActivity) && inlineActivity.closest(".turn")) || [...history.children].find(a=>a.dataset.turnId===latest?.id)
+                || history.querySelector(".turn:last-child") || history;
+    turn.append(inlineActivity);
+    inlineActivity.firstElementChild.hidden = !!turn.querySelector(".assistant:not(#inline-activity)");
   }
   const target = native ? element("native-status") : inlineActivity.querySelector(".activity-stages");
   target.replaceChildren();
@@ -295,12 +484,20 @@ function activity(chat,native) {
         await openSession(chat.id, native, true);
         return;
       }
+      detail.textContent = "";
       cancel.disabled = data.canceling;
       cancel.onclick = async () => { cancel.disabled = true; await api(route+"/cancel",{id:data.id}); };
-      if (!native) label(element("turn-status"),data.steps.length ? "progress.running":"web.thinking");
-      if (data.steps.length) box.replaceChildren(stepsView(data.steps,box.firstChild?.open ?? true));
       const id = data.steps.find(s => s.status==="running")?.id;
-      if (operation !== id) {
+      if (!native) {
+        const stage = data.canceling ? "progress.canceling" : id ? "progress.running" :
+          !data.steps.some(s=>stopped(s.status)) && data.steps.some(s=>s.status==="pending") ? "progress.pending" :
+          data.steps.length ? "progress.reviewing" : replay ? "progress.pending" : "web.thinking";
+        const status = element("turn-status");
+        if (status.dataset.presentationText!==stage) label(status,stage);
+      }
+      if (box.firstChild) box.firstChild.update(data.steps,data.annotation);
+      else if (data.steps.length) box.append(stepsView(data,true));
+      if (operation !== (id || "")) {
         operation = id || "";
         points = []; cursor = 0; detail.textContent = ""; curve.remove();
         checkpoints.hidden=true; checkpoints.dataset.latest="";
@@ -313,7 +510,7 @@ function activity(chat,native) {
           checkpoints.dataset.latest=String(latest);
           const list=node("ul","compact-list");
           for (const row of data.checkpoints) {
-            const li=node("li","",row.step+" · ");
+            const li=node("li","",row.step+". ");
             for (const name of row.files) {
               const link=node("a","download-action",name);
               link.href=route+"/training/"+id+"/"+name;
@@ -329,16 +526,27 @@ function activity(chat,native) {
         const {summary,points:fresh,cursor:next} = data.training;
         cursor = next;
         for (const row of fresh) points.push(row);
-        detail.textContent = summary.phase+" · "+summary.executed_iterations+" / "+summary.requested_iterations;
+        detail.textContent = summary.phase+"  "+summary.executed_iterations+" / "+summary.requested_iterations;
         if (points.length) {
           if (!curve.isConnected) target.append(curve);
           curve.update({attempt:id,history:points},state.language);
         }
-      } else if (data.annotation) {
-        const a = data.annotation;
-        detail.textContent = [a.phase,a.cluster,a.processed+" / "+a.discovered].filter(Boolean).join(" · ");
       }
-    } catch (error) {detail.textContent = error.message;}
+    } catch (error) {
+      if (chat !== (native ? state.native : state.chat)) return;
+      if (native) detail.textContent = error.message;
+      else {
+        // The job may still be running. Only repeat the status request.
+        const retry = action("conversation.retryProvider",()=>{
+          clearTimeout(timer);
+          retry.disabled = true;
+          poll();
+        });
+        detail.replaceChildren(word("conversation.reconnecting")+" ", retry);
+        const timer = setTimeout(()=>{ retry.disabled=true; poll(); }, 1500);
+        return;
+      }
+    }
     setTimeout(poll, 1500);
   }
   poll();

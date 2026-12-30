@@ -39,6 +39,8 @@ MappingValue.model_rebuild()
 class Ask(Model):
     ask: Literal[True]
     question: str | None = None
+    choices: list[Parameter] | None = None
+    group: str | None = None
 
 
 class Argument(Parameter):
@@ -54,6 +56,7 @@ class Operation(Model):
     id: str | None
     tool: str
     parameters: list[Argument] | None
+    purpose: str | None = None
     save: bool | None = None
     save_inputs: list[str] | None = None
     outputs: list[Output] | None = None
@@ -74,14 +77,26 @@ class Execute(Intent):
     operations: list[Operation]
 
 
-class Answer(Intent):
+class Caption(Model):
+    id: str
+    title: str
+
+
+class Result(Intent):
+    captions: list[Caption] | None = None
+    clarification: list[str] | None = None
+    result_title: str | None = None
+    result_summary: str | None = None
+
+
+class Answer(Result):
     message: str
     task_complete: bool
     downloads: list[str]
     display: list[str]
 
 
-class Plan(Intent):
+class Plan(Result):
     message: str | None
     operations: list[Operation]
     more: Details | None
@@ -95,7 +110,10 @@ def parameter_values(parameters, operation_ids, definitions=None, objects=None):
 
     def convert(value):
         if isinstance(value, Ask):
-            return value.model_dump(exclude_none=True)
+            ask = value.model_dump(exclude_none=True, exclude={"choices"})
+            if value.choices:
+                ask["choices"] = parameter_values(value.choices, operation_ids)
+            return ask
 
         if isinstance(value, Reference):
             reference = value.model_dump(exclude_none=True)

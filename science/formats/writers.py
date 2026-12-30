@@ -52,6 +52,9 @@ def write_data(data, path):
         data = data.figure
 
     if isinstance(data, BaseFigure):
+        from ..visualization import space_plotly_legend
+
+        space_plotly_legend(data)
         path = path.with_suffix(".html")
         data.write_html(path)
         return path, "figure", "html"

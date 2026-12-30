@@ -1,6 +1,6 @@
 """用户对话、工作目录及消息管理。"""
 
-from .database import decode_json, new_id, now
+from .database import decode_json, encode_json, new_id, now
 
 
 def conversation_dir(data_root, conversation):
@@ -69,6 +69,14 @@ def list_conversations(db, user_id):
     return [dict(row) for row in rows]
 
 
+def name_from_result(db, conversation_id, title):
+    """仅用首次保存的结果标题填充未命名的科研对话。"""
+    return db.execute(
+        "UPDATE conversations SET title=? WHERE id=? AND workspace='research' AND title=''",
+        (title, conversation_id),
+    ).rowcount > 0
+
+
 def rename_conversation(db, user_id, conversation_id, title):
     """修改当前用户的对话标题。"""
     row = db.execute(
@@ -100,6 +108,7 @@ def append_message(db, conversation_id, role, content, attachments=None, *, down
         attachments = [attachments]
 
     message = dict(row)
+    message.pop("request", None)
     message["attachments"] = attachments if attachments is not None else []
 
     if attachments:
@@ -170,6 +179,9 @@ def read_messages(db, conversation_id, limit=None, offset=0, *, task_id=None):
     messages = []
     for row in db.execute(query, params):
         message = dict(row)
+        request = decode_json(message.pop("request", None))
+        if request:
+            message["request"] = request
         message["attachments"] = decode_json(message["attachments"])
         for kind, key in decode_json(message.pop("presentation")):
             message.setdefault(kind, []).append(key)
@@ -177,6 +189,23 @@ def read_messages(db, conversation_id, limit=None, offset=0, *, task_id=None):
 
     messages.reverse()
     return messages
+
+
+def update_request(db, cid, mid, **changes):
+    """Only Web requests carry state. Keep transport metadata out of model history."""
+    db.execute("""UPDATE messages SET request=json_patch(request, ?)
+                  WHERE conversation_id=? AND id=? AND request IS NOT NULL""",
+               (encode_json(changes), cid, mid))
+
+
+def record_failure(db, cid, mid, code, stage, **details):
+    """只在异常时追加诊断，不记录原始请求、服务响应或密钥。"""
+    event = {"time": now(), "type": code, "stage": stage, **details}
+    changes = {} if details.get("optional") else {"state": "failed", "error": code}
+    db.execute("""UPDATE messages SET request=json_set(json_patch(request, ?),
+                  '$.failures',json_insert(coalesce(json_extract(request,'$.failures'),'[]'),'$[#]',json(?)))
+                  WHERE id=? AND conversation_id=? AND request IS NOT NULL""",
+               (encode_json(changes), encode_json(event), mid, cid))
 
 
 def delete_conversation(db, user_id, cid):

@@ -70,6 +70,15 @@ class RuntimeInputsTest(unittest.TestCase):
         self.addCleanup(self.db.set_trace_callback, None)
         return statements
 
+    def test_resolver_does_not_retain_results(self):
+        import weakref
+        value = np.arange(5)
+        ref = weakref.ref(value)
+        resolve = inputs.make_input_resolver(self.root, self.directory, {}, {}, {"tmp":value}, {})
+        self.assertIs(resolve("tmp"), value)
+        del value, resolve
+        self.assertIsNone(ref())
+
     def test_complete_planning_records_need_no_queries_or_reads(self):
         source = self.cells()
         model = self.resource("model.npy")

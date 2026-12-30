@@ -18,7 +18,7 @@ def create_agent(config_path=DEFAULT_CONFIG):
     from openai import OpenAI
 
     config = load_config(config_path)
-    client = OpenAI(base_url="https://api.openai.com/v1", api_key=config.get("openai_api_key") or None, max_retries=0)
+    client = OpenAI(base_url="https://api.openai.com/v1", api_key=config.get("openai_api_key") or None)
     name = config.get("model") or DEFAULT_MODEL
     effort = config.get("reasoning_effort")
     if not effort and name in OPENAI_MODELS:
@@ -31,7 +31,7 @@ def create_agent(config_path=DEFAULT_CONFIG):
 
 
 def handle_message(client, model, data_root, user_id, conversation_id, content="",
-                   attachments=None, *, task_id=None, answers=None, preloaded=None):
+                   attachments=None, *, task_id=None, answers=None, preloaded=None, message_id=None, query=None, resume_from=None):
     """单独指定 task_id 表示只询问该任务。带 answers 时用于补参。"""
     direct = answers is not None and not content.strip() and not attachments
     operations = None
@@ -39,19 +39,44 @@ def handle_message(client, model, data_root, user_id, conversation_id, content="
         conversation = get_conversation(db, user_id, conversation_id)
         if conversation is None:
             raise LookupError("当前用户没有此对话")
-        context = read_context(db, conversation_id)
+        context = read_context(db, conversation_id, message_id)
+        current = None
+        if message_id:
+            context["web"] = True
+            messages = context["messages"]
+            index = next(i for i, m in enumerate(messages) if m["id"] == message_id)
+            current = messages[index]
+            request = db.execute("SELECT request FROM messages WHERE id=?", (message_id,)).fetchone()
+            from storage.database import decode_json
+            request = decode_json(request[0]) or {}
+            del messages[index:]
         if task_id is not None and task_id not in context["tasks"]:
             raise LookupError("当前对话中没有指定任务")
         if direct:
-            operations = supply_parameters(db, context, task_id, answers)
+            operations = supply_parameters(db, context, task_id, answers, current)
         else:
             if answers is not None:
                 content += "\n" + encode_json(dict(task_id=task_id, answers=answers))
                 task_id = None
-            current = append_message(db, conversation_id, "user", content, attachments)
+            if current is None:
+                current = append_message(db, conversation_id, "user", content, attachments)
+                if task_id is not None:
+                    query = "ask"
             context["current"] = fields(current, "id", "role", "content", "attachments")
-            if task_id is not None:
-                context["current"].update(task_id=task_id, query="ask")
+            if query:
+                context["current"].update(task_id=task_id, query=query)
+    if message_id and task_id and not context["current"].get("content"):
+        context["current"]["content"] = context["tasks"][task_id].get("summary") or ""
+    if message_id and task_id and not query:
+        if request.get("recovered_from"):
+            context["current"]["resume_from"] = request["recovered_from"]
+            context["recovered"] = True
+        elif request.get("variant_of"):
+            context["current"].update(variant_of=request["variant_of"], edits=request.get("edits") or {})
+        elif request.get("clarification_id"):
+            context["current"]["clarification_answer"] = True
+        elif not direct:
+            context["current"]["resume_from"] = resume_from or task_id
     if preloaded is not None:
         context["loaded"] = preloaded
     return research(client, model, data_root, conversation, context, task_id, operations)

@@ -107,6 +107,7 @@ def subdivide(adata, counts, positions, options, policy, progress, evidence_file
             branch_id,
             dict(
                 **feature_stats,
+                cell_ids=local.obs_names.to_numpy(dtype=object),
                 X_spectral=local.obsm["X_spectral"],
                 spectral_eigenvalue=local.uns["spectral_eigenvalue"],
                 distances=local.obsp["distances"],

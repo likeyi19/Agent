@@ -2,6 +2,7 @@ import anndata as ad
 import torch
 from torch.utils.data import DataLoader
 
+from science.progress import batches as track_batches
 from . import epiagent
 from .history import directory
 from .inputs import encode, matching_data, read_pairs, signals
@@ -191,7 +192,7 @@ def infer_reference_embeddings(
     test = TestCellDatasetForRDI(sentences, max_length=max_length, is_random=True, batch_ids=ids.tolist())
     loader = DataLoader(test, batch_size=batch_size, collate_fn=collate_fn_for_RDI_test)
     out = ad.AnnData(obs=adata.obs.copy())
-    out.obsm[key_added] = infer_cell_embeddings_for_RDI(model, device, loader)
+    out.obsm[key_added] = infer_cell_embeddings_for_RDI(model, device, track_batches(loader))
     if unconditioned_key:
         out.obsm[unconditioned_key] = epiagent.embed(model, sentences, device, max_length, batch_size)
     return out
@@ -218,5 +219,5 @@ def infer_query_embeddings(
     _, sentences = signals(adata, frequency, vocabulary, layer, input_scale, sentence_key, sequence_only=True)
     model = load_model(weights, config.get("architecture", config), device, from_backbone=False)
     out = ad.AnnData(obs=adata.obs.copy())
-    out.obsm[key_added] = epiagent.embed(model, sentences, device, max_length, batch_size)
+    out.obsm[key_added] = epiagent.embed(model, sentences, device, max_length, batch_size, progress=True)
     return out

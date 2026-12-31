@@ -185,6 +185,8 @@ class Job:
                     event, value = reader.recv()
                     if event == "diagnostic":
                         diagnostic = value
+                    elif event == "progress":
+                        self.progress = value
                     elif event == "ready":
                         self.ready = True
                         if self.cancelled:

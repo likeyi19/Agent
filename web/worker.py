@@ -58,6 +58,8 @@ def run(root, chat, body, model, channel, api_key=None):
         raise CancelledError()
 
     signal.signal(signal.SIGTERM, interrupt)
+    from science.progress import observer
+    observer.set(channel.send)
     channel.send(("ready", None))
     try:
         with exclusive(conversations.conversation_dir(root, chat)):

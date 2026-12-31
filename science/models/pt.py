@@ -9,6 +9,7 @@ import pandas as pd
 import torch
 from science.data.targets import gene_names
 
+from science.progress import batches
 from . import epiagent
 from .history import directory
 from .inference import feature_indices, inference_loader, write_batch
@@ -326,7 +327,7 @@ def predict_pt_response(
     ):
         genes = model.gene_representations()
         start = 0
-        for gene in requested:
+        for gene in batches(requested):
             condition = genes[graph["genes"].index(gene)]
             offset = 0
             for batch in loader:

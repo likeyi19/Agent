@@ -5,10 +5,14 @@ from contextlib import ExitStack
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+import math
 import sys
 from threading import Lock
 
-from science.visualization import configure_fonts, space_legends
+import numpy as np
+
+from science import progress
+from science.visualization import configure_fonts, figure_scope, panel_palette, space_legends
 from storage.catalog import load_tools
 from storage.conversations import conversation_dir
 from storage.database import connect, new_id, now
@@ -66,6 +70,11 @@ def _invoke(tool, parameters, output_dir):
         return invoke(tool, parameters)
 
     from scanpy import settings
+
+    if tool["name"] in ("scanpy.pl.embedding", "scanpy.pl.umap") and parameters.get("palette") is None:
+        palette = panel_palette(parameters["adata"], parameters.get("color"))
+        if palette:
+            parameters = dict(parameters, palette=palette)
 
     with _scanpy_plot_lock:
         if isinstance(parameters.get("save"), str):
@@ -190,7 +199,8 @@ def execute_task(
                         update_operation(db, task_id, operation_id, parameters=operation["parameters"])
                         db.commit()
                     invoking = True
-                    loaded[operation_id] = _invoke(tool, parameters, operation_dir)
+                    with progress.operation(operation_id), figure_scope():
+                        loaded[operation_id] = _invoke(tool, parameters, operation_dir)
                     if paths:
                         track_output_files(files, loaded[operation_id], operation_dir)
                 except (CancelledError, Exception) as error:
@@ -215,6 +225,12 @@ def execute_task(
 
                 if invoking:
                     facts = execution_info(tool, parameters)
+                    if not operation.get("save", True) and operation_id in loaded:
+                        value = loaded[operation_id]
+                        if isinstance(value, np.generic):
+                            value = value.item()
+                        if isinstance(value, (str, bool, int)) or isinstance(value, float) and math.isfinite(value):
+                            operation["result"] = facts["result"] = value
                     if facts:
                         changes["execution"] = facts
                 update_operation(db, task_id, operation_id, **changes)

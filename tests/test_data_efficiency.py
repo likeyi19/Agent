@@ -115,6 +115,7 @@ class EfficiencyTest(RuntimeFixture, unittest.TestCase):
         self.db.commit()
         self.assertEqual(run_batch(self.root, self.chat, task, plan, ctx, {}), [])
         self.assertEqual(plan[0]["result"], 3)
+        self.assertEqual(operations.get_operation(self.db, self.task, oid)["execution"]["result"], 3)
         self.assertEqual(objects.list_objects(self.db, self.cid), [])
         retry = tasks.create_task(self.db, self.cid)["id"]
         copy_operations(self.db, self.task, retry, ctx)

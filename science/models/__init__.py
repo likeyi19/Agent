@@ -201,9 +201,7 @@ def _train(
         scheduler=scheduler,
     )
     if cancer:
-        parameters = dict(warmup_steps=min(steps // 5, 200), log_steps=50, save_steps=steps) | parameters
-        if "learning_rate" not in parameters:
-            parameters.setdefault("lr", 5e-5)
+        parameters = cancer_defaults(steps, parameters)
     common = dict(
         steps=steps,
         device=device,
@@ -350,6 +348,45 @@ def impute_accessibility(
     return _infer("imputation", **locals())
 
 
+def review_defaults(source, params):
+    """从实际训练签名或配置类读取包装函数转交给原生包的选项。"""
+    from inspect import signature
+    from pkgutil import resolve_name
+
+    method = params.get("method")
+    defaults = {}
+    if isinstance(source, dict):
+        if not isinstance(method, str):
+            return defaults
+        defaults["batch_size"] = default_batch_size(method)
+        source = source.get(method)
+        if method == "epizoo_cancer":
+            # 预热与保存间隔会随用户修改的总步数改变，保留自动值。
+            defaults.update(cancer_defaults(None, {}))
+    if isinstance(source, str):
+        defaults.update({k: p.default for k, p in signature(resolve_name(source)).parameters.items()
+                         if p.default is not p.empty})
+    options = params.get("native_options")
+    if isinstance(options, dict):
+        defaults.update(options)
+    if "lr" in defaults:
+        defaults.setdefault("learning_rate", defaults["lr"])
+    return defaults
+
+
+def cancer_defaults(steps, options):
+    values = dict(log_steps=50)
+    if steps is not None:
+        values.update(warmup_steps=min(steps // 5, 200), save_steps=steps)
+    if "learning_rate" not in options:
+        values["lr"] = 5e-5
+    return values | options
+
+
+def default_batch_size(method):
+    return 4 if method == "epizoo_cancer" else 2
+
+
 def fine_tune_foundation_model(
     adata,
     method,
@@ -382,7 +419,7 @@ def fine_tune_foundation_model(
     cancer_column=None,
 ):
     if batch_size is None:
-        batch_size = 4 if method == "epizoo_cancer" else 2
+        batch_size = default_batch_size(method)
     return _train("foundation", **locals())
 
 

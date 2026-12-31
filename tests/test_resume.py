@@ -93,6 +93,37 @@ class Resume(unittest.TestCase):
         history = self.client.get("/api/chats").json()
         self.assertEqual(next(c["title"] for c in history if c["id"] == self.cid), expected)
 
+    def test_model_confirmation_and_reopen(self):
+        from catalog import registered
+        from storage.catalog import insert_tools
+        from test_unified import decision as plan, op
+        import anndata as ad
+        import numpy as np
+
+        name = "science.models.extract_cell_embeddings"
+        with connect(self.root) as db:
+            insert_tools(db, [t for t in registered() if t["name"] == name], update=True)
+        req = self.submit("review", content="提取细胞表示")
+        proposed = plan(op(name, adata="data", weights="weights", method="epiagent", seed=99))
+        proposed.task_summary = "提取细胞表示"
+        with patch("runtime.execute.invoke", return_value=ad.AnnData(X=np.ones((2,2)))) as call:
+            self.run_request(req, proposed)
+            call.assert_not_called()
+            self.client = self.open()
+            view = self.client.get(self.url).json()
+            tid, = view["prompts"]
+            group, = view["prompts"][tid]["review"]
+            params = {v["name"]: v["initial"] for v in group["fields"]}
+            self.assertEqual(params, dict(batch_size=4, seed=99, device="cuda", max_length=8192))
+            params["batch_size"] = 7
+            oid = group["fields"][0]["operation_id"]
+            submitted = self.submit("confirm", task_id=tid, answers={oid:params})
+            self.assertEqual(len(self.run_request(submitted, decision())), 1)
+            call.assert_called_once()
+            self.assertEqual(call.call_args.args[1]["batch_size"], 7)
+            self.assertNotIn("max_length", call.call_args.args[1])
+            self.assertFalse(self.client.get(self.url).json()["prompts"])
+
     def test_first_result_names_chat_once(self):
         mid, _, _, _ = self.seed()
         self.assert_chat_title("")

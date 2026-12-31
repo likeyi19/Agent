@@ -222,10 +222,10 @@ function choiceButtons(choices,choose) {
   return row;
 }
 
-function questions(task, {missing,inputs}, files) {
+function questions(task, {missing,inputs,review=[]}, files) {
   const block = node("div","clarification-choices");
   const send = answers => sendMessage({task_id:task.id,answers});
-  if (missing.length===1 && missing[0].choices?.length) {
+  if (!review.length && missing.length===1 && missing[0].choices?.length) {
     const item=missing[0];
     return choiceButtons(item.choices,value=>send({[item.operation_id]:{[item.name]:value}}));
   }
@@ -248,10 +248,35 @@ function questions(task, {missing,inputs}, files) {
     block.append(input.row);
     return [item,input];
   });
-  const submit = action("editor.applyAndContinue", async () => {
+  for (const [index, group] of review.entries()) {
+    const box=node("fieldset","model-review");
+    if (review.length > 1) box.append(node("legend","",`${index+1}. ${group.fields[0].tool}`));
+    for (const item of group.fields) {
+      const {name,definition,initial}=item;
+      const row=node("label"), input=node("input");
+      const numeric=[definition.type].flat().some(t=>t==="integer" || t==="number");
+      if (numeric) {
+        input.type="number";
+        input.step=[definition.type].flat().includes("integer") ? "1" : "any";
+      }
+      input.value=initial ?? "";
+      input.required=initial!=null;
+      if (initial==null) input.placeholder=word("native.nativeDefault");
+      row.title=definition.description || "";
+      row.append(node("code","",name),input);
+      box.append(row);
+      fields.push([item,{read:()=>{
+        if (!input.reportValidity()) return undefined;
+        return input.value==="" ? null : numeric ? input.valueAsNumber : input.value;
+      }}]);
+    }
+    block.append(box);
+  }
+  const submit = action(review.length ? "editor.confirmRun" : "editor.applyAndContinue", async () => {
     const answers = {};
     for (const [item,field] of fields) {
       const value = field.read();
+      if (value === undefined && review.length) return report(word("editor.supplyRequestedParameter"));
       if (value !== undefined) (answers[item.operation_id] ??= {})[item.name] = value;
     }
     if (Object.keys(answers).length) await send(answers);

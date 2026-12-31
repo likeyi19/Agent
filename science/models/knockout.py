@@ -13,6 +13,7 @@ from .inputs import matrix
 from .training import seed_all
 from .weights import model_state, read_json
 from science.evaluation.knockout import describe
+from science.progress import batches
 
 
 def frequencies(counts, global_weights=None):
@@ -134,7 +135,7 @@ def simulate_ccre_knockout(
     root = Path(out_dir)
     summaries, labels = [], []
     rng = np.random.default_rng(seed)
-    for name, values in groups.items():
+    for name, values in batches(groups.items()):
         scenario_type = "joint" if name == "joint" else "single"
         if combinations and name in combinations:
             scenario_type = "custom"

@@ -38,7 +38,8 @@ def embedding_correlations(adata, use_rep, covariates, sample_key=None):
 
 
 def search_leiden_resolution(
-    adata, target_cluster_count, *, neighbors_key=None, seed=0, resolutions=None, subdivisions=50, options=None
+    adata, target_cluster_count, *, neighbors_key=None, seed=0, resolutions=None, subdivisions=50, options=None,
+    inplace=False, key_added=None
 ):
     import scanpy as sc
 
@@ -46,6 +47,8 @@ def search_leiden_resolution(
     graph = adata.obsp[key]
     view = ad.AnnData(obs=pd.DataFrame(index=adata.obs_names))
     params = dict(flavor="leidenalg", random_state=seed) | (options or {})
+    if key_added is not None:
+        params["key_added"] = key_added
     trials = []
 
     def search():
@@ -64,5 +67,14 @@ def search_leiden_resolution(
         count = int(labels.nunique())
         trials.append(dict(resolution=float(resolution), n_clusters=count))
         if count == target_cluster_count:
-            return dict(labels=labels.to_frame(), matched=trials[-1], trials=pd.DataFrame(trials))
+            result = dict(matched=trials[-1], trials=pd.DataFrame(trials))
+            if inplace:
+                name = params.get("key_added", "leiden")
+                adata.obs[name] = labels
+                if name in view.uns:
+                    adata.uns[name] = view.uns[name]
+                adata.uns.pop(name + "_colors", None)
+            else:
+                result["labels"] = labels.to_frame()
+            return result
     return dict(matched=False, trials=pd.DataFrame(trials))

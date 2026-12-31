@@ -133,6 +133,14 @@ class _Resolver:
                 raise ValueError("文件路径需要已有文件对象或资源")
             return str(root / record["path"])
 
+        if field and "." in field:
+            # 先走原有成员读取路径，连续属性不影响带点的实际键名。
+            first, *rest = field.split(".")
+            value = self(ref, field=first)
+            for attr in rest:
+                value = getattr(value, attr)
+            return value if key is None else value[key]
+
         if field is not None or key is not None:
             if (self.whole is not None and ref not in self.whole and ref not in self.loaded
                     and ref not in (self.preloaded or {}) and can_read_member(record, field, key)):

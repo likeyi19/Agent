@@ -2,6 +2,22 @@
 
 import json
 from functools import cache
+from contextlib import contextmanager
+import sys
+
+
+@contextmanager
+def figure_scope():
+    """解除本次调用新画布与 pyplot 的关联，返回的 Figure/Axes 仍可保存或显式续画。"""
+    plt = sys.modules.get("matplotlib.pyplot")
+    before = set(plt.get_fignums()) if plt else set()
+    try:
+        yield
+    finally:
+        plt = sys.modules.get("matplotlib.pyplot")
+        if plt:
+            for number in set(plt.get_fignums()) - before:
+                plt.close(number)
 
 
 @cache
@@ -108,3 +124,32 @@ def figure_preview(obj, path, loaded):
             figure = _plotly_spec(path)
         return "png", pio.to_image(figure, format="png")
     raise ValueError(f"无法直接预览 {fmt}")
+
+
+def panel_palette(adata, color):
+    """多列离散着色共享标签到颜色的映射，保留已有配色。"""
+    if not isinstance(color, (list, tuple)) or len(color) < 2:
+        return None
+    from scanpy.pl import palettes
+    import pandas as pd
+
+    labels = {}
+    for key in color:
+        if key not in adata.obs:
+            continue
+        series = adata.obs[key]
+        if not isinstance(series.dtype, pd.CategoricalDtype) and not pd.api.types.is_string_dtype(series):
+            continue
+        cats = pd.Categorical(series).categories
+        prior = adata.uns.get(f"{key}_colors", ())
+        for i, name in enumerate(cats):
+            if i < len(prior):
+                labels[name] = prior[i]
+            else:
+                labels.setdefault(name, None)
+    if labels and len(labels) <= len(palettes.default_102):
+        pool = next(p for p in (palettes.default_20, palettes.default_28, palettes.default_102)
+                    if len(p) >= len(labels))
+        available = iter(c for c in pool if c not in labels.values())
+        return {key: value if value is not None else next(available) for key, value in labels.items()}
+    return None

@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 from torch.utils.data import DataLoader
 
+from science.progress import batches
 from .weights import read_json
 
 
@@ -25,6 +26,7 @@ def inference_loader(method, sentences, species, max_length, batch_size):
 
 
 def embed(adata, model, method, loader, device):
+    loader = batches(loader)
     if method == "epiagent":
         from epiagent.inference import infer_cell_embeddings
 
@@ -37,6 +39,7 @@ def embed(adata, model, method, loader, device):
 
 
 def classify(adata, model, method, loader, device, classes, embeddings, rare_threshold):
+    loader = batches(loader)
     if method == "epiagent":
         from epiagent.inference import infer_cell_types, filter_rare_cell_types
 
@@ -114,7 +117,7 @@ def impute(
     path = Path(out_dir) / "imputed.h5ad"
     output.write_h5ad(path)
     with h5py.File(path, "r+") as h:
-        for start in range(0, data.n_obs, batch_size):
+        for start in batches(range(0, data.n_obs, batch_size)):
             end = min(start + batch_size, data.n_obs)
             loader = inference_loader(method, sentences[start:end], species, max_length, batch_size)
             if method == "epiagent":

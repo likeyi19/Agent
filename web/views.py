@@ -208,7 +208,7 @@ def view(db, chat, job, root):
                 from agent.interaction import missing_parameters, parameter_form
                 plan = operations.list_operations(db, task["id"], status="pending")
                 definitions = catalog.load_tools(db, [op["tool_id"] for op in plan])
-                missing = missing_parameters(plan, definitions)
+                missing = missing_parameters(plan, definitions, review=True)
                 if missing:
                     prompts[task["id"]] = parameter_form(
                         plan, missing, lambda ids: objects.load_objects(db, cid, ids),
@@ -255,11 +255,17 @@ def running(db, chat, job, root, cursor=0, operation=None):
     data = dict(running=True, id=job.id, task_id=tid, steps=getattr(job,"previous_steps",[]) + steps,
                 canceling=job.cancelled)
     active = next((s for s in steps if s["status"] == "running"), None)
+    op_id, fraction = getattr(job, "progress", (None, None))
+    if active and op_id == active["id"]:
+        active["progress"] = fraction
     if active and active["directory"]:
         path = conversations.conversation_dir(root, chat) / active["directory"]
         if (path / "completed/training_summary.json").is_file():
             from science.models.history import read_training, training_finished
             data["training"] = read_training(path, cursor if operation == active["id"] else 0)
+            summary = data["training"]["summary"]
+            if summary.get("requested_iterations"):
+                active["progress"] = summary["executed_iterations"] / summary["requested_iterations"]
             from .downloads import checkpoints
             data["checkpoints"] = checkpoints(path)
             data["finishing"] = (

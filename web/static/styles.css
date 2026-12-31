@@ -342,7 +342,9 @@ summary::-webkit-details-marker { display: none; }
 .factual-report { overflow-wrap: anywhere; font: inherit; line-height: 1.65; }
 .factual-report .scientific-table { margin: 12px 0; }
 .analysis-figure, .scientific-file > img, .sequence-profile img, .sequence-alignment img { background: var(--plate); }
-#result-figures .analysis-figure { max-height: none; margin: 0; width: 100%; box-sizing: border-box; outline-offset: -1px; }
+#result-figures .analysis-figure { margin: 0 auto; box-sizing: border-box; outline-offset: -1px; }
+#result-figures img.analysis-figure { max-height: 65vh; width: auto; }
+#result-figures iframe.analysis-figure { width: 100%; max-height: none; }
 .result-figures .analysis-figure { outline: 1px solid var(--line); }
 .analysis-figure { display: block; max-width: 100%; max-height: min(560px, 48vh); width: auto; height: auto; margin: 12px auto 20px; object-fit: contain; }
 .revision-metadata, .candidate-metadata { display: block; color: var(--muted); font-size: 11px; margin-top: 6px; overflow-wrap: anywhere; }
@@ -1204,6 +1206,14 @@ dialog.auth-page { width: min(25rem, calc(100vw - 32px)); border-color: var(--li
 .execution-steps .turn-error, .execution-steps .step-note { grid-column: 2 / -1; margin: 0; }
 .execution-steps .step-note { font-weight: 400; overflow-wrap: anywhere; }
 .execution-steps .step-note:empty { display: none; }
+.step-progress { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; font-size: .9em; font-weight: 400; font-variant-numeric: tabular-nums; }
+.step-progress progress { flex: 1; min-width: 0; height: 6px; border: 0; border-radius: 4px; overflow: hidden; background: var(--line); accent-color: currentColor; }
+.step-progress progress::-webkit-progress-bar { background: var(--line); }
+.step-progress progress::-webkit-progress-value { background: currentColor; border-radius: 4px; }
+.step-value { display: block; overflow-wrap: anywhere; }
+.model-review legend { font-weight: 600; padding: 0; }
+.model-review label { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; margin-block: 4px; }
+.model-review input { width: 100%; min-width: 0; box-sizing: border-box; }
 @media (max-width: 520px) {
   .execution-steps .compact-list li { grid-template-columns: 1em 1fr auto; }
   .execution-steps code { grid-column: 2 / -1; }

@@ -13,6 +13,7 @@ from scipy import sparse
 import torch
 from torch.utils.data import DataLoader
 
+from science.progress import batches
 from .epizoo import train_and_save
 from .epizoox import regions, names
 from .history import directory
@@ -94,7 +95,7 @@ def extract_sequence_embeddings(
     # 分段读取参考序列，沿用相同的 tokenizer，不在内存保留全词表 DNA。
     size = max(batch_size, 4096)
     loader = None
-    for start in range(0, len(data), size):
+    for start in batches(range(0, len(data), size)):
         part = data.iloc[start : start + size]
         seq = (_dna(part, genome, fai) if genome is not None else part).sequence.tolist()
         if loader is None:
@@ -394,7 +395,7 @@ def predict_regulatory_sequences(
     lengths = np.empty(len(table), dtype=int)
     loader = _loader(table.sequence.tolist(), batch_size, limit, lengths=lengths)
     selected, indices = _groups(meta, groups)
-    values = predict_seq_accessibility(model, loader, device=device, use_amp=use_amp, show_progress=False)
+    values = predict_seq_accessibility(model, batches(loader), device=device, use_amp=use_amp, show_progress=False)
     table["token_count"] = lengths
     table["used_tokens"] = table.token_count.clip(upper=limit)
     return dict(
@@ -485,7 +486,8 @@ def interpret_regulatory_sequences(
     model.to(device).eval()
     tokenizer = AutoTokenizer.from_pretrained(CONFIG, trust_remote_code=True)
     frames = []
-    for row in _dna(sequences, genome, fai).itertuples():
+    data = _dna(sequences, genome, fai)
+    for row in batches(data.itertuples(), len(data)):
         out = run_seq_attribution(
             model,
             tokenizer,

@@ -172,6 +172,8 @@ def inplace_refs(op, tool, objects, result, *, potential=False):
         rules = rules | explicit if potential else explicit
     for name, rule in rules.items():
         when = rule.get("when", {})
+        if not potential and rule.get("result_key") and not (result or {}).get(rule["result_key"]):
+            continue
         if "return" in when and result is not None:
             continue
         if any(
@@ -319,8 +321,17 @@ def save_outputs(
     skip_ids = set()
     for op in operations:
         oid = op["id"]
-        if oid in sources and operation_tools[oid]["name"].startswith("scanpy.pl."):
-            plot = saved_plot(loaded.get(oid), output_dir / oid, op["parameters"].get("save"))
+        if oid not in sources:
+            continue
+        tool = operation_tools[oid]
+        params = op["parameters"]
+        save = params.get("save") if tool["name"].startswith("scanpy.pl.") else None
+        for spec in tool["outputs"].get("file", {}).values():
+            if spec.get("type") == "figure" and (path := params.get(spec.get("path_parameter"))):
+                save = Path(path).name if isinstance(path, str) else path
+                break
+        if save:
+            plot = saved_plot(loaded.get(oid), output_dir / oid, save, formats=("png", "svg"))
             if plot:
                 skip_ids.add(id(plot[0]))
     unsafe_paths = set()

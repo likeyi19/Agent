@@ -3,6 +3,7 @@
 import torch
 from torch.utils.data import DataLoader
 
+from science.progress import batches
 from .training import run_native
 from .weights import human_config, model_state
 
@@ -96,13 +97,13 @@ def fit(
     run_native(train, model, loader, root, metadata, parameters, resume=resume)
 
 
-def embed(model, sentences, device, max_length, batch_size):
+def embed(model, sentences, device, max_length, batch_size, *, progress=False):
     from epiagent.inference import infer_cell_embeddings
 
     from .inference import inference_loader
 
     loader = inference_loader("epiagent", sentences, "human", max_length, batch_size)
-    return infer_cell_embeddings(model, device, loader)
+    return infer_cell_embeddings(model, device, batches(loader) if progress else loader)
 
 
 def training_options(native_options, **values):

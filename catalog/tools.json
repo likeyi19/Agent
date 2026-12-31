@@ -323,7 +323,7 @@
   {
     "id": "0ac698a61d334634b619883ffdcce1fd",
     "name": "epiagent.preprocessing.global_TFIDF",
-    "summary": "用 EpiAgent 模型的完整文档频率计算稀疏全局 TF-IDF。",
+    "summary": "独立生成 EpiAgent 全局 TF-IDF。模型入口已支持计数与文档频率，无需重复转换。",
     "parameters": {
       "adata": {
         "type": "AnnData",
@@ -1373,7 +1373,7 @@
   {
     "id": "b72c2a3686bf4531b5ff791f0853af6b",
     "name": "episcanpy.pl.overlap_heatmap",
-    "summary": "从两列细胞标签直接绘制交叉计数或行内比例热图。",
+    "summary": "epiScanpy 原生两列交叉计数或行比例图。已有计数表或需双向比例用 plot_label_overlap。",
     "parameters": {
       "adata": {
         "type": "AnnData",
@@ -4017,6 +4017,193 @@
         "description": "位点及碱基分数表。"
       }
     }
+  },
+  {
+    "id": "c41fe8c05a1b4941b776874bb254f1cb",
+    "name": "epizoo.visualization.density.plot_density_scatter",
+    "summary": "EpiZoo 原生实测与预测密度图。非负化后 log1p，仅显示实测正值，口径不同的全量 PCC 应单独注明。",
+    "parameters": {
+      "preds": {
+        "type": [
+          "array",
+          "vector",
+          "matrix"
+        ]
+      },
+      "targets": {
+        "type": [
+          "array",
+          "vector",
+          "matrix"
+        ]
+      },
+      "title": {
+        "type": "string"
+      },
+      "cmap": {
+        "type": "string"
+      },
+      "downsample_size": {
+        "type": "integer",
+        "description": "仅作用于 KDE 拟合。"
+      },
+      "save_path": {
+        "type": [
+          "path",
+          "null"
+        ]
+      },
+      "figsize": {
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "outputs": {
+      "return": {
+        "description": "原生 Figure 和 Axes。"
+      },
+      "file": {
+        "figure": {
+          "type": "figure",
+          "path_parameter": "save_path",
+          "description": "可选原生图文件。"
+        }
+      }
+    },
+    "native": true
+  },
+  {
+    "id": "f0dd8929007a4e0c9dd4e7fa9c9c6708",
+    "name": "epizoo.visualization.heatmap.plot_confusion_heatmap",
+    "summary": "EpiZoo 原生同一类别体系下的分类混淆矩阵。",
+    "parameters": {
+      "labels": {
+        "type": [
+          "array",
+          "vector"
+        ],
+        "description": "真实类别 ID。"
+      },
+      "preds": {
+        "type": [
+          "array",
+          "vector"
+        ],
+        "description": "对应预测类别 ID。"
+      },
+      "class_ids": {
+        "type": [
+          "array",
+          "vector",
+          "null"
+        ]
+      },
+      "class_names": {
+        "type": [
+          "array",
+          "vector",
+          "null"
+        ],
+        "description": "按 class_ids 顺序。"
+      },
+      "normalize": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "按真实、预测、总体或不归一化。",
+        "choices": [
+          "true",
+          "pred",
+          "all",
+          null
+        ]
+      },
+      "annot": {
+        "type": "boolean"
+      },
+      "output_file": {
+        "type": [
+          "path",
+          "null"
+        ]
+      },
+      "title": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "show": {
+        "type": "boolean"
+      },
+      "figsize": {
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "outputs": {
+      "return": {
+        "description": "Matplotlib Axes。"
+      },
+      "file": {
+        "figure": {
+          "type": "figure",
+          "path_parameter": "output_file",
+          "description": "可选原生图文件。"
+        }
+      }
+    },
+    "native": true
+  },
+  {
+    "id": "396e3a22aa5e476e9aaf455e6ea339d3",
+    "name": "epizoo.visualization.violin.plot_correlation_violin",
+    "summary": "用已有的逐细胞、逐特征等相关系数绘制 EpiZoo 原生小提琴图。",
+    "parameters": {
+      "correlations": {
+        "type": "dict",
+        "description": "指标名到相关系数向量的映射，各向量长度可不同。"
+      },
+      "output_file": {
+        "type": [
+          "path",
+          "null"
+        ]
+      },
+      "title": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "show": {
+        "type": "boolean"
+      },
+      "figsize": {
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "outputs": {
+      "return": {
+        "description": "Matplotlib Axes。"
+      },
+      "file": {
+        "figure": {
+          "type": "figure",
+          "path_parameter": "output_file",
+          "description": "可选原生图文件。"
+        }
+      }
+    },
+    "native": true
   },
   {
     "id": "d2e78e7cf3874d55adbd000ed17bd92d",
@@ -7906,7 +8093,8 @@
           "null"
         ]
       }
-    }
+    },
+    "summary": "按已有坐标着色。多面板用 color 列名列表、show=false、return_fig=true，默认处理图例间距。"
   },
   {
     "id": "24131b4cb6f84017b07c597efeeda68c",
@@ -11699,7 +11887,7 @@
   {
     "id": "cfb13e7a1494402eb54bfd4c320a51f4",
     "name": "science.data.clustering.search_leiden_resolution",
-    "summary": "在既有邻居图中按独立目标簇数搜索 Scanpy Leiden 分辨率。固定分辨率直接用 scanpy.tl.leiden。",
+    "summary": "复用已有邻居图按目标簇数搜索 Leiden。需继续作图或交付 AnnData 时用 inplace=true，固定分辨率直接用 scanpy.tl.leiden。",
     "parameters": {
       "adata": {
         "type": "AnnData",
@@ -11738,11 +11926,30 @@
           "null"
         ],
         "description": "原生 Scanpy Leiden 选项，例如 flavor、n_iterations。"
+      },
+      "inplace": {
+        "type": "boolean",
+        "description": "仅命中时将标签和原生参数写入输入 AnnData，复用该输入继续作图，无需再聚类。"
+      },
+      "key_added": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "写入 obs 和 uns 的键，优先于 options.key_added，默认 leiden。"
       }
     },
     "outputs": {
       "return": {
-        "description": "trials 为真实试探顺序和簇数。命中时 matched 含分辨率与簇数，labels 为细胞标签表，未命中时 matched=false。"
+        "description": "trials 保留每次分辨率和簇数。matched 为首次命中的试验或 false。仅非原地命中时另返 labels。"
+      },
+      "inplace": {
+        "adata": {
+          "when": {
+            "inplace": true
+          },
+          "result_key": "matched"
+        }
       }
     }
   },
@@ -12516,7 +12723,7 @@
       },
       "classification_mode": {
         "type": "string",
-        "description": "original 仅按原值，standardized 增加统一身份，hierarchical 另按 CL is_a 分析关系。保留原始分数，分列较宽兼容、较细未证实、未解析和不相容。画图复用返回的计数、行比例或逐类指标，桑基图用计数。"
+        "description": "original 仅按原值，standardized 增加统一身份，hierarchical 另按 CL is_a 分析关系。保留原始分数，分列较宽兼容、较细未证实、未解析和不相容。已有计数表直接交给 plot_label_overlap 或 plot_label_flow。"
       },
       "marker_reference": {
         "type": [
@@ -12668,7 +12875,7 @@
     },
     "outputs": {
       "return": {
-        "description": "字典，cells、features、summary 分别是带索引的逐细胞、逐特征及汇总表。"
+        "description": "cells 含 cell_corr 和可选 cell_type_corr，features 含 feature_corr，summary 为汇总。可将所需列按名称交给 plot_correlation_violin。"
       }
     }
   },
@@ -13042,7 +13249,8 @@
           "description": "frequency.npy，在未提供全局频率时保存本次估计值，供同尺度复用。"
         }
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "c22e697f511c4a208cdde5382663d006",
@@ -13223,7 +13431,8 @@
           "description": "joint-members.tsv.gz 每个原始成员与联合 token 的对应表，配套分侧 tokens.npy。"
         }
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "23b19fdc4a4c4ed9a042f15908e42c3a",
@@ -13379,7 +13588,8 @@
           "description": "按需保留 mapping.tsv.gz、lifted.bed.gz 和 overlap.tsv.gz。"
         }
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "47d3674ceb374908a0ed1181be8e3c6b",
@@ -13555,12 +13765,13 @@
           "description": "joint-members.tsv.gz 每个原始成员与联合 token 的对应表，配套分侧 tokens.npy。"
         }
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "46af86e4e05743148f10f6dae274ed74",
     "name": "science.models.extract_cell_embeddings",
-    "summary": "提取 EpiAgent、EpiZoo、EpiZooCancer 或 EpiZooX 细胞表示。联合模型按物种分别提取。",
+    "summary": "提取 EpiAgent、EpiZoo、EpiZooCancer 或 EpiZooX 细胞表示。可直接传计数与配套频率，内部完成原生 TF-IDF。联合模型按物种分别提取。",
     "parameters": {
       "adata": {
         "type": "AnnData",
@@ -13700,7 +13911,8 @@
       "return": {
         "description": "AnnData，保留 obs。EpiAgent 用 obsm.X_epiagent，EpiZoo、EpiZooX 和 EpiZooCancer 用 obsm.X_epizoo。"
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "d189d8b8005b489094dff48ea118c55d",
@@ -13908,6 +14120,10 @@
           "description": "training_summary.json 含实际迭代、优化器更新、跳步、最新测量及结束原因。"
         }
       }
+    },
+    "review": {
+      "epiagent": "epiagent.train.fine_tune_epiagent_for_UFE",
+      "epizoo": "epizoo.train.finetune.FineTuneConfig"
     }
   },
   {
@@ -14058,7 +14274,8 @@
           "description": "imputed.h5ad，X 为预测 TF-IDF，不是计数。可选 obsm.X_epiagent 或 X_epizoo。"
         }
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "67e362c32e1146a599413042b2e2f905",
@@ -14144,7 +14361,8 @@
       "return": {
         "description": "仅含 obs 和表示的 AnnData，默认 X_epiagent_rdi，便于直接和参考拼接。"
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "fec0b163cbba4f07900b08e14c84b6dd",
@@ -14251,7 +14469,8 @@
       "return": {
         "description": "仅含 obs 和表示的 AnnData，默认 X_epiagent_rdi。"
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "317a8bbd47fb424ea9e0e03117845971",
@@ -14394,7 +14613,8 @@
       "return": {
         "description": "AnnData，obs 中有 {method}_predicted_cell_type、{method}_confidence 等；obsm 的 {method}_class_probabilities 与 uns 的 {method}_classifier.classes 同序；可选 X_{method}_classifier。"
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "dda2e4f63672427a94bc831121b52d92",
@@ -14504,7 +14724,8 @@
           "description": "predicted.h5ad，X 为预测 TF-IDF，obsm.X_epiagent_resting 和 X_epiagent_osp 为配对表示。"
         }
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "196c6f1ef7414261963d0f7ccf5afa96",
@@ -14625,7 +14846,8 @@
           "description": "predicted.h5ad，逐基因逐细胞的预测 TF-IDF，obs 含 query_cell_id、target_gene 和已知训练角色，obsm 含 X_epiagent_control、X_epiagent_pt。"
         }
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "fbd832757c7f490ebde242e3ed27b103",
@@ -14760,7 +14982,7 @@
     },
     "outputs": {
       "return": {
-        "description": "metrics 相关与样本数，matched 实际用于评价的匹配表。"
+        "description": "metrics 含相关与样本数，matched 为实际匹配记录。离散 PCC 对非负化值先乘 multiplier 再 log1p，包含零值。"
       }
     }
   },
@@ -14818,7 +15040,8 @@
       "return": {
         "description": "AnnData，每条序列一行，obsm.X_seam。"
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "cd4ed48e3630422cb821e58bcc7cef71",
@@ -14898,7 +15121,8 @@
       "return": {
         "description": "逐碱基表，含 score、selected、represented、unknown 和 informative。"
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "644deffd08534b8a8a17684182343817",
@@ -15056,7 +15280,8 @@
       "return": {
         "description": "track 为位置×分组，coverage 为覆盖数，windows 含正链 sequence、反链 reverse_sequences 和坐标，可直接取正链窗口做归因。另有 forward、reverse、averaged 和 context。"
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "fefc98dcd01f4864b0f326c102a5ffda",
@@ -15122,7 +15347,8 @@
       "return": {
         "description": "predictions 为序列×分组预测表，sequences 含输入与编码长度，context 保存模型口径。"
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "45e15cf2d1014510b6d9a49cac379487",
@@ -15342,7 +15568,8 @@
           "description": "regions.tsv.gz 训练及留出区域，按细胞分组时另有 cells.tsv.gz。"
         }
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "c919c901d3bb4edcad55bba030128214",
@@ -15469,7 +15696,8 @@
           "description": "group_coverage.csv，可选分组覆盖。"
         }
       }
-    }
+    },
+    "review": true
   },
   {
     "id": "3ad0a62579e74f3290ccb547ba142324",
@@ -15700,6 +15928,10 @@
           "description": "training_summary.json 含实际迭代、优化器更新、跳步、最新测量及结束原因。"
         }
       }
+    },
+    "review": {
+      "epiagent": "epiagent.train.fine_tune_epiagent_for_SCA",
+      "epizoo": "epizoo.train.annotation.AnnotationTrainConfig"
     }
   },
   {
@@ -15897,6 +16129,10 @@
           "description": "training_summary.json 含实际迭代、优化器更新、跳步、最新测量及结束原因。"
         }
       }
+    },
+    "review": {
+      "epiagent": "epiagent.train.fine_tune_epiagent_for_UFE",
+      "epizoo": "epizoo.train.finetune.FineTuneConfig"
     }
   },
   {
@@ -16101,7 +16337,8 @@
           "description": "classifier.pth 和周期辅助分类头。"
         }
       }
-    }
+    },
+    "review": "epiagent.train.fine_tune_epiagent_for_OSP"
   },
   {
     "id": "f3c2bb974fb04063a4a97ace2d97eae2",
@@ -16345,7 +16582,8 @@
           "description": "decoder.tsv.gz，输出 cCRE 顺序与原词表位置。"
         }
       }
-    }
+    },
+    "review": "epiagent.train.fine_tune_epiagent_for_UFE"
   },
   {
     "id": "2693d90dbcbf42ff81fe5d1b828cd33d",
@@ -16553,7 +16791,8 @@
           "description": "classifier.pth 和周期辅助分类头。"
         }
       }
-    }
+    },
+    "review": "epiagent.train.fine_tune_epiagent_for_RDI"
   },
   {
     "id": "d98eebae42b94b269882d539fc80b468",
@@ -16788,6 +17027,70 @@
           "type": "path",
           "description": "variant-evidence.json 匹配、排除及编码证据。"
         }
+      }
+    },
+    "review": true
+  },
+  {
+    "id": "d71bae9d1cd2401a8670d8b6f713e495",
+    "name": "science.visualization.flows.plot_label_overlap",
+    "summary": "已有交叉计数表的标签热图，支持聚类、注释或跨物种映射的矩形表。",
+    "parameters": {
+      "counts": {
+        "type": "table",
+        "description": "行和列分别为两套标签，值为原始计数。可用 pandas.crosstab。"
+      },
+      "normalize": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "row 看行标签的去向，column 看列标签的组成，both 并排，null 显示计数。",
+        "choices": [
+          "row",
+          "column",
+          "both",
+          null
+        ]
+      },
+      "source": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "纵轴含义，默认用行索引名。"
+      },
+      "target": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "横轴含义，默认用列索引名。"
+      },
+      "show_totals": {
+        "type": "boolean",
+        "description": "标注归一化分母。"
+      },
+      "annot": {
+        "type": [
+          "boolean",
+          "null"
+        ],
+        "description": "在格内标注数值，默认仅小矩阵。"
+      },
+      "cmap": {
+        "type": "string"
+      },
+      "figsize": {
+        "type": [
+          "array",
+          "null"
+        ]
+      }
+    },
+    "outputs": {
+      "return": {
+        "description": "Matplotlib Figure。相同标签顺序，比例共用百分比色标，零分母留空。"
       }
     }
   },

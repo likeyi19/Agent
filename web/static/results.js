@@ -71,6 +71,18 @@ function stepsView(task, expanded=false) {
         if (step.error) row.append(node("div","turn-error",step.error));
       }
       if (status==="running") {
+        let meter = row.querySelector(".step-progress");
+        if (Number.isFinite(step.progress)) {
+          if (!meter) {
+            meter=node("div","step-progress");
+            meter.append(node("progress"),node("span"));
+            row.append(meter);
+          }
+          const fraction=Math.max(0,Math.min(1,step.progress));
+          meter.firstChild.value=fraction;
+          meter.firstChild.setAttribute("aria-label",step.purpose || step.name);
+          meter.lastChild.textContent=Math.floor(fraction*100)+"%";
+        } else meter?.remove();
         const note = row.querySelector(".step-note");
         if (annotation?.phase) {
           const line = note || node("span","step-note muted");
@@ -307,6 +319,8 @@ function resultContent(chat,task,figures,inventory,methods) {
           source(value,lang) ?? JSON.stringify(value)));
       }
       if (params.childElementCount) item.append(params);
+      if (op.execution && Object.hasOwn(op.execution,"result"))
+        item.append(node("code","step-value"," = "+JSON.stringify(op.execution.result)));
       const software=op.execution?.software;
       if (software) item.append(node("div","muted small",software.name+" "+software.version));
       const defaults=op.execution?.defaults;
@@ -523,10 +537,9 @@ function activity(chat,native,replay=false) {
         }
         finish.disabled = data.finishing;
         finish.onclick = async () => {finish.disabled=true; await api(route+"/finish",{operation:id});};
-        const {summary,points:fresh,cursor:next} = data.training;
+        const {points:fresh,cursor:next} = data.training;
         cursor = next;
         for (const row of fresh) points.push(row);
-        detail.textContent = summary.phase+"  "+summary.executed_iterations+" / "+summary.requested_iterations;
         if (points.length) {
           if (!curve.isConnected) target.append(curve);
           curve.update({attempt:id,history:points},state.language);

@@ -6,6 +6,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
+from science.progress import batches
 from . import epiagent
 from .history import directory
 from .inference import write_batch
@@ -204,7 +205,7 @@ def predict_osp_response(
     path = Path(out_dir) / "predicted.h5ad"
     output.write_h5ad(path)
     with h5py.File(path, "r+") as h:
-        for start in range(0, len(sentences), batch_size):
+        for start in batches(range(0, len(sentences), batch_size)):
             batch = sentences[start : start + batch_size]
             ds = TestCellDatasetForOSP(
                 batch, perturbation_labels=labels, max_length=max_length, is_random=True

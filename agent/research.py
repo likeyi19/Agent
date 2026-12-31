@@ -334,12 +334,14 @@ def research(client, model, root, conversation, context, task_id=None, operation
             operations = [op for op in plan if op["status"] == "pending"] or None
         if batches:
             operations = next(batches, None)
+    confirmed = operations if current.get("parameter_submission") else None
     repair = None
     conflict = False
     replayed, previews = [], {}
     while True:
         if operations is not None:
-            missing = missing_parameters(operations, context["tools"])
+            review = context.get("web") and not (variant or batches) and operations is not confirmed
+            missing = missing_parameters(operations, context["tools"], review=review)
             if missing:
                 return ask_parameters(root, conversation, task, operations, missing,
                                       context["objects"], context["loaded"], current=current)

@@ -2,8 +2,7 @@
 
 from math import prod
 
-import numpy as np
-
+from catalog import tools as tool_index
 from llm.selection import fields
 from runtime.execute import execute_task
 from runtime.inputs import input_ids
@@ -50,13 +49,23 @@ def reply(db, cid, task, text, *, current=None, complete=False, summary=None,
     return result
 
 
-def missing_parameters(operations, tools):
+# 只在清单标注的耗时操作上展示实际支持的运行参数。
+RUN_SETTINGS = {"device", "internal_batch_size", "n_steps", "warmup_epochs", "steps", "epochs", "batch_size", "max_length", "max_tokens", "seed",
+                "learning_rate", "classifier_learning_rate", "warmup_steps", "log_steps", "save_steps"}
+
+
+def missing_parameters(operations, tools, *, review=False):
     """省略和显式传入 null、false、0 含义不同。"""
     missing = {}
     for op in operations:
         tool = tools[op["tool_id"]]
         params = op["parameters"]
         automatic = automatic_parameters(tool)
+        confirm = review and tool_index().get(tool["name"], {}).get("review")
+        defaults = {}
+        if confirm and "steps" in tool["parameters"]:
+            from science.models import review_defaults
+            defaults = review_defaults(confirm, params)
         requested = {k: v for k, v in params.items() if isinstance(v, dict)
                      and v.get("ask") is True and v.keys() <= {"ask", "question", "choices", "group"}}
         for name in requested:
@@ -65,6 +74,12 @@ def missing_parameters(operations, tools):
         for name, definition in tool["parameters"].items():
             required = definition.get("required") and "default" not in definition
             if name not in requested and (name in params or name in automatic or not required):
+                value = params.get(name, definition.get("default"))
+                if confirm and name in RUN_SETTINGS and not isinstance(value, (dict, list)):
+                    if value is None:
+                        value = defaults.get(name)
+                    missing[op["id"], name] = dict(operation_id=op["id"], tool=tool["name"],
+                        name=name, definition=definition, initial=value)
                 continue
             item = {
                 "operation_id": op["id"], "tool": tool["name"],
@@ -88,7 +103,7 @@ def missing_parameters(operations, tools):
 
 def parameter_form(operations, missing, load_inputs):
     """首次提问和重新打开会话共用同一份表单结构，字段按输入对象分组。"""
-    need_fields = {op_id for (op_id, _), item in missing.items() if "choices" not in item}
+    need_fields = {op_id for (op_id, _), item in missing.items() if "choices" not in item and "initial" not in item}
     refs = {
         op["id"]: list(dict.fromkeys(input_ids(op["parameters"])))
         for op in operations if op["id"] in need_fields
@@ -101,14 +116,19 @@ def parameter_form(operations, missing, load_inputs):
         groups[key] = {"name": obj["name"], "fields": {
             k: v for k, v in options.items() if isinstance(v, list) and v
         }}
-    for (op_id, _), item in missing.items():
-        if "choices" not in item:
-            item["inputs"] = [key for key in refs[op_id] if key in groups]
-    # 同一问题可为不同工具绑定不同的原生值。只合并显式同组、选项一致的字段。
-    questions = {}
+    questions, review = {}, {}
     for key, item in missing.items():
-        questions.setdefault(question_key(key, item), item)
-    return {"missing": list(questions.values()), "inputs": groups}
+        op_id = key[0]
+        if "initial" in item:
+            review.setdefault(op_id, {"fields": []})["fields"].append(item)
+        else:
+            if "choices" not in item:
+                item["inputs"] = [k for k in refs[op_id] if k in groups]
+            questions.setdefault(question_key(key, item), item)
+    form = {"missing": list(questions.values()), "inputs": groups}
+    if review:
+        form["review"] = list(review.values())
+    return form
 
 
 def question_key(key, item):
@@ -133,7 +153,9 @@ def ask_parameters(data_root, conversation, task, operations, missing, objects, 
         if line not in lines:
             lines.append(line)
 
-    if not all(item.get("question") for item in missing.values()):
+    if form.get("review"):
+        lines.insert(0, notice(task.get("reply_language"), "review"))
+    elif not all(item.get("question") for item in missing.values()):
         lines.insert(0, notice(task.get("reply_language"), "parameters"))
     with connect(data_root) as db:
         result = reply(db, conversation["id"], task, "\n".join(lines), current=current)
@@ -141,7 +163,7 @@ def ask_parameters(data_root, conversation, task, operations, missing, objects, 
 
 
 def supply_parameters(db, context, task_id, answers, current=None):
-    """只填本任务仍缺的参数。提交的选择也作为用户消息关联到任务。"""
+    """将补充或确认的参数绑定回待执行操作，保留省略的原生默认值。"""
     task = context["tasks"].get(task_id)
     if not task or task["status"] != "pending":
         raise ValueError("没有可补参的待执行任务")
@@ -151,7 +173,7 @@ def supply_parameters(db, context, task_id, answers, current=None):
     by_id = {op["id"]: op for op in operations}
     tools = load_tools(db, list({op["tool_id"] for op in operations}))
     context["tools"].update(tools)
-    missing = missing_parameters(operations, tools)
+    missing = missing_parameters(operations, tools, review=context.get("web"))
     lines = []
     supplied = {}
     for op_id, values in answers.items():
@@ -170,8 +192,11 @@ def supply_parameters(db, context, task_id, answers, current=None):
         value = supplied[group]
         if item.get("bound"):
             value = params[name]["choices"][value]
-        params[name] = value
-        changed.add(op_id)
+        if "initial" in item and value is None and item["initial"] is None:
+            continue
+        if "initial" not in item or value != item["initial"]:
+            params[name] = value
+            changed.add(op_id)
         lines.append(f"{item['tool']}  {name} = {encode_json(value)}")
     for op_id in changed:
         update_operation(db, task_id, op_id, parameters=by_id[op_id]["parameters"])
@@ -199,14 +224,6 @@ def run_batch(data_root, conversation, task, operations, context, values):
         context["objects"], context["resources"], loaded=loaded,
         preloaded=context["loaded"], finalize=False,
     )
-    # 临时标量供本次回答使用，不创建文件、对象或跨批引用。
-    for op in operations:
-        if not op.get("save", True):
-            value = loaded.get(op["id"])
-            if isinstance(value, np.generic):
-                value = value.item()
-            if isinstance(value, (bool, int, float, str)):
-                op["result"] = value
     if any(op["status"] == "failed" for op in operations):
         task["status"] = "failed"
     plan = context["plans"][task["id"]]

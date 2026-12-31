@@ -24,7 +24,7 @@ conda activate agent
 python -m web
 ```
 
-默认地址为 [http://127.0.0.1:8000](http://127.0.0.1:8000)。远程使用 SSH 转发，见 [Web 使用说明](web/README.md)。Native Functions 无需模型凭据，AI Research 优先使用服务器本地 `config.json` 的 `openai_api_key`，留空时使用 `OPENAI_API_KEY`。请勿提交或分享含密钥的配置文件。
+默认地址为 [http://127.0.0.1:8000](http://127.0.0.1:8000)。远程可用 [SSH 转发](web/README.md) 或[受控的 HTTPS 反向代理](docs/installation.md#通过域名访问)。Native Functions 无需模型凭据，AI Research 优先使用服务器本地 `config.json` 的 `openai_api_key`，留空时使用 `OPENAI_API_KEY`。请勿提交或分享含密钥的配置文件。
 
 ## 首次部署
 

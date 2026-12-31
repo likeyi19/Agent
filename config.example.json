@@ -1,5 +1,6 @@
 {
   "mode": "local",
+  "allowed_hosts": [],
   "data_root": "../agent-data",
   "openai_api_key": ""
 }

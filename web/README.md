@@ -6,7 +6,7 @@
 python -m web --config /path/to/config.json --port 8000
 ```
 
-默认配置为仓库根目录的 `config.json`。首次部署先按[安装指南](../docs/installation.md)运行 `python -m scripts.initialize`，指定其他配置时两条命令使用同一个 `--config`。Web 会创建缺少的表和工作目录，不导入清单。隔离验收请使用独立的 `data_root`。
+默认配置为仓库根目录的 `config.json`。首次部署先按[安装指南](../docs/installation.md)运行 `agent init`，指定其他配置时两条命令使用同一个 `--config`。Web 会创建缺少的表和工作目录，不导入清单。隔离验收请使用独立的 `data_root`。
 
 ## 选择部署方式
 
@@ -25,7 +25,7 @@ ssh -N -L 18000:127.0.0.1:8000 Lab
 
 保持隧道连接，在本机浏览器打开 [http://127.0.0.1:18000](http://127.0.0.1:18000)。启动和上传无需模型凭据，AI Research 优先读取服务端 `config.json` 的 `openai_api_key`，留空时使用环境变量 `OPENAI_API_KEY`。
 
-**部署边界**　服务只监听本机，保留单进程和 SSH 隧道。Local 允许访问启动用户可读写的文件。Online 按账号检查 Web 请求和文件访问，AI Research 和清单函数仍使用启动用户的系统权限。部分原生包入口使用 Linux Bubblewrap。完整的进程、文件系统及资源隔离尚未实现。Online 目前仅供可信团队内测，请勿向不可信用户开放注册或直接暴露公网。停止服务前先结束运行中的任务。
+**部署边界**　Web 单进程监听本机。除 SSH 隧道外，也可[通过受控的反向代理访问](../docs/installation.md#通过域名访问)。Local 允许访问启动用户可读写的文件。Online 按账号检查 Web 请求和文件访问，AI Research 和清单函数仍使用启动用户的系统权限。部分原生包入口使用 Linux Bubblewrap。完整的进程、文件系统及资源隔离尚未实现。Online 目前仅供可信团队内测，请勿向不可信用户开放注册或直接暴露公网。停止服务前先结束运行中的任务。
 
 ## 两个工作区
 

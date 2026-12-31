@@ -68,7 +68,13 @@ def create_app(config):
                 job.cancel()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]", "testserver"])
+    hosts = config.get("allowed_hosts", [])
+    if not isinstance(hosts, list) or any(
+        not isinstance(h, str) or not h or any(c in h for c in "*/: ") for h in hosts
+    ):
+        raise ValueError("allowed_hosts must be a list of hostnames without schemes, ports or wildcards")
+    app.add_middleware(TrustedHostMiddleware, www_redirect=False,
+                       allowed_hosts=["localhost", "127.0.0.1", "[::1]", "testserver", *hosts])
     app.mount("/static", StaticFiles(directory=STATIC))
 
     @app.middleware("http")

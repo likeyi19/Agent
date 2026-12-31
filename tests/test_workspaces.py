@@ -23,6 +23,21 @@ class Workspaces(unittest.TestCase):
         app = create_app(dict(data_root=self.root, **settings))
         return self.enterContext(TestClient(app))
 
+    def test_proxy_hosts_and_origin(self):
+        host = "agent.example.org"
+        url = f"https://{host}:8443"
+        self.assertEqual(self.client().get(url).status_code, 400)
+        client = self.client(allowed_hosts=[host, "research.example.org"])
+        for base in ("http://127.0.0.1:8000", "http://localhost", url, "https://research.example.org"):
+            self.assertEqual(client.get(base + "/api/config").status_code, 200)
+        self.assertEqual(client.get("https://other.example.org/").status_code, 400)
+        route = url + "/api/chats"
+        self.assertEqual(client.post(route, json={}, headers={"Origin": url}).status_code, 200)
+        self.assertEqual(client.post(route, json={}, headers={"Origin": "https://research.example.org"}).status_code, 403)
+        for invalid in (host, ["*"], [url]):
+            with self.assertRaisesRegex(ValueError, "allowed_hosts"):
+                self.client(allowed_hosts=invalid)
+
     def test_preview_names_use_declared_members_without_renaming_files(self):
         from storage.catalog import insert_tools
         from storage.operations import create_operation
